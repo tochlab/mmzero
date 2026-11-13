@@ -1,0 +1,1381 @@
+//! Channel history, thread view, composer and message widgets.
+//!
+//! The two central screens share the message card and the scroll rules: history
+//! sticks to the bottom while the user is reading the latest messages, and an
+//! older page keeps the previously visible post in place.
+
+use eframe::egui;
+
+use crate::display;
+use crate::images::{ImageCache, ImageKey, ImageSlot, fit_attachment_size};
+use crate::markdown;
+use crate::mattermost::{FileAttachment, Post};
+use crate::state::Action;
+use crate::ui;
+
+use super::App;
+use super::images::attachment_size;
+use super::navigation::text_input_has_focus;
+
+/// What the user asked to do with a message card.
+#[derive(Debug, Clone, PartialEq, Default)]
+enum MessageAction {
+    #[default]
+    None,
+    /// Open the thread of the message.
+    OpenThread,
+    /// Show the message context menu at the given pointer position.
+    ShowThreadMenu { pos: egui::Pos2 },
+    /// Open the attached image in the full-screen viewer.
+    OpenImage(FileAttachment),
+    /// Save the attached file to the downloads directory.
+    DownloadFile(FileAttachment),
+}
+
+/// Open message context menu: the post it belongs to, its channel and where it
+/// is drawn. `fresh` suppresses the outside-click check on the first frame,
+/// because the menu is created by the very click that would close it.
+#[derive(Debug, Clone)]
+pub(super) struct ThreadMenu {
+    post_id: String,
+    channel_id: String,
+    /// Text of the message the menu belongs to.
+    message: String,
+    pos: egui::Pos2,
+    fresh: bool,
+}
+
+impl App {
+    pub(super) fn show_composer(&mut self, ctx: &egui::Context) {
+        let hint = if self.state.selected_channel.is_none() {
+            "Сначала выберите канал…"
+        } else {
+            "Написать сообщение…"
+        };
+        let enabled = self.state.selected_channel.is_some()
+            && self.state.thread.selected_thread.is_none()
+            && !self.state.busy
+            && !self.state.draft.trim().is_empty();
+        let ctrl_enter = ctx.input(ctrl_enter_pressed);
+        let mut send = false;
+        egui::TopBottomPanel::bottom(ui::COMPOSER_PANEL_ID)
+            .default_height(ui::composer_panel_height(ctx))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(ui.visuals().faint_bg_color)
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        connection_indicator_row(
+                            ui,
+                            self.state.ws_connected,
+                            self.state.unread.unread_initialized,
+                        );
+                        send = ui::composer_row(
+                            ui,
+                            &mut self.state.draft,
+                            hint,
+                            "Отправить",
+                            enabled,
+                            ctrl_enter,
+                        );
+                    });
+            });
+        if send && let Some(channel_id) = self.state.selected_channel.clone() {
+            let message = self.state.draft.clone();
+            self.handle_action(Action::SendPost {
+                channel_id,
+                root_id: None,
+                message,
+            });
+        }
+    }
+
+    pub(super) fn show_thread_screen(&mut self, ctx: &egui::Context) {
+        let Some(root_id) = self.state.thread.selected_thread.clone() else {
+            return;
+        };
+        let root_post = self.state.thread.thread_root_post.clone().or_else(|| {
+            self.state
+                .posts
+                .posts
+                .iter()
+                .find(|post| post.id == root_id)
+                .cloned()
+        });
+        let reply_channel = self
+            .state
+            .thread
+            .thread_channel_id
+            .clone()
+            .or_else(|| self.state.selected_channel.clone());
+        let channel_label = self
+            .state
+            .thread
+            .thread_channel_id
+            .as_deref()
+            .map(|channel_id| self.state.channel_label(channel_id).to_owned())
+            .filter(|label| !label.is_empty());
+        let reply_count = self
+            .state
+            .thread
+            .thread_root_post
+            .as_ref()
+            .map(|post| post.reply_count)
+            .unwrap_or(self.state.thread.thread_posts.len() as i64);
+        let can_load_older = self.state.thread.can_load_older_thread && !self.state.busy;
+        let stick =
+            self.state.thread.thread_viewing_latest || self.state.thread.thread_jump_to_latest;
+        let force_bottom = self.state.thread.thread_jump_to_latest;
+        let send_enabled = !self.state.busy && !self.state.thread.thread_draft.trim().is_empty();
+        let ctrl_enter = ctx.input(ctrl_enter_pressed);
+        let mut close = false;
+        let mut load_older = false;
+        let mut send_reply = false;
+        let mut reached_latest = false;
+        let mut jump_to_latest = false;
+        let mut open_image = None;
+        let mut download_file = None;
+        let scroll_anchor = self.state.thread.thread_scroll_anchor_post_id.clone();
+        // Consume the key so nothing else reacts to the same press, and ignore it
+        // while a text field is focused: there `Esc` is left to the editor.
+        let esc_pressed = !text_input_has_focus(ctx)
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        egui::TopBottomPanel::bottom(ui::COMPOSER_PANEL_ID)
+            .default_height(ui::composer_panel_height(ctx))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(ui.visuals().faint_bg_color)
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        connection_indicator_row(
+                            ui,
+                            self.state.ws_connected,
+                            self.state.unread.unread_initialized,
+                        );
+                        send_reply = ui::composer_row(
+                            ui,
+                            &mut self.state.thread.thread_draft,
+                            "Ответить в треде…",
+                            "Ответить",
+                            send_enabled,
+                            ctrl_enter,
+                        );
+                    });
+            });
+        let current_user_id = self.state.current_user_id().map(str::to_owned);
+        let busy = self.state.busy;
+        let thread_posts = &self.state.thread.thread_posts;
+        let load_images = self.image_viewer.is_none();
+        let images = &mut self.images;
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("← Назад к каналу").clicked() {
+                    close = true;
+                }
+                ui.heading("Тред");
+                if let Some(label) = channel_label.as_deref() {
+                    ui.label(egui::RichText::new(label).weak());
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(display::reply_count_label(reply_count));
+                });
+            });
+            ui.separator();
+
+            let root_scroll_id = ("thread-root", root_id.as_str());
+            egui::ScrollArea::vertical()
+                .id_salt(root_scroll_id)
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    if let Some(root) = root_post.as_ref() {
+                        let own = current_user_id.as_deref() == Some(root.user_id.as_str());
+                        // Already inside the thread: no button and no context menu.
+                        match message_card(ui, root, false, own, images, load_images) {
+                            MessageAction::OpenImage(file) => open_image = Some(file),
+                            MessageAction::DownloadFile(file) => download_file = Some(file),
+                            _ => {}
+                        }
+                    } else {
+                        ui.label("Исходное сообщение не найдено в текущей истории");
+                    }
+                });
+            ui.separator();
+
+            ui.horizontal(|ui| {
+                if can_load_older && ui.button("Показать более ранние ответы").clicked()
+                {
+                    load_older = true;
+                }
+                if !stick && ui.button("↓ К последним ответам").clicked() {
+                    jump_to_latest = true;
+                }
+            });
+
+            let area = ui.available_rect_before_wrap();
+            let key_scrolled = ui::keyboard_scroll_in(ui, area, area.height());
+            let output = egui::ScrollArea::vertical()
+                .id_salt(("thread-replies", root_id.as_str()))
+                .auto_shrink([false, false])
+                .stick_to_bottom(stick)
+                .animated(!force_bottom && !key_scrolled)
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width());
+                    if thread_posts.is_empty() {
+                        ui.label(if busy {
+                            "Загрузка ответов…"
+                        } else {
+                            "Ответов пока нет"
+                        });
+                    }
+                    for post in thread_posts {
+                        let own = current_user_id.as_deref() == Some(post.user_id.as_str());
+                        let action = if scroll_anchor.as_deref() == Some(post.id.as_str()) {
+                            let rendered = ui.scope(|ui| {
+                                message_card(ui, post, false, own, images, load_images)
+                            });
+                            rendered.response.scroll_to_me(Some(egui::Align::TOP));
+                            rendered.inner
+                        } else {
+                            message_card(ui, post, false, own, images, load_images)
+                        };
+                        match action {
+                            MessageAction::OpenImage(file) => open_image = Some(file),
+                            MessageAction::DownloadFile(file) => download_file = Some(file),
+                            _ => {}
+                        }
+                    }
+                    if force_bottom {
+                        ui.scroll_to_cursor_animation(
+                            Some(egui::Align::BOTTOM),
+                            egui::style::ScrollAnimation::none(),
+                        );
+                    }
+                });
+            reached_latest =
+                output.state.offset.y + output.inner_rect.height() >= output.content_size.y - 12.0;
+        });
+        self.state.thread.thread_scroll_anchor_post_id = None;
+
+        if close || esc_pressed {
+            self.close_thread_view();
+            return;
+        }
+        if let Some(file) = open_image {
+            self.open_image_viewer(file);
+        }
+        if let Some(file) = download_file {
+            self.start_download(file);
+        }
+        if jump_to_latest {
+            self.state.thread.thread_viewing_latest = true;
+            self.state.thread.thread_jump_to_latest = true;
+        } else if load_older {
+            self.handle_action(Action::LoadOlderThread);
+        } else {
+            self.state.thread.thread_viewing_latest = reached_latest;
+            self.state.thread.thread_jump_to_latest = false;
+        }
+        if !load_older && let Some(action) = self.state.mark_current_thread_read() {
+            self.handle_action(action);
+        }
+        if send_reply && let Some(channel_id) = reply_channel {
+            let message = self.state.thread.thread_draft.clone();
+            self.handle_action(Action::SendPost {
+                channel_id,
+                root_id: Some(root_id),
+                message,
+            });
+        }
+    }
+
+    pub(super) fn show_channel(&mut self, ctx: &egui::Context) {
+        let channel_id = self.state.selected_channel.clone();
+        let mut open_thread = None;
+        let mut open_image = None;
+        let mut download_file = None;
+        let mut menu_request = None;
+        let mut load_older = false;
+        let mut jump_to_latest = false;
+        let mut reached_latest = false;
+
+        let label = channel_id
+            .as_deref()
+            .map(|channel_id| {
+                let label = self.state.channel_label(channel_id);
+                if label.is_empty() {
+                    "Канал".to_owned()
+                } else {
+                    label.to_owned()
+                }
+            })
+            .unwrap_or_default();
+        let stick = self.state.posts.viewing_latest_messages || self.state.posts.jump_to_latest;
+        let force_bottom = self.state.posts.jump_to_latest;
+        let unread_marker = channel_id.as_deref().and_then(|channel_id| {
+            let unread = self.state.unread_for(channel_id)?;
+            if !unread.is_unread() {
+                return None;
+            }
+            Some(
+                self.read_markers
+                    .get(channel_id)
+                    .copied()
+                    .unwrap_or(unread.last_viewed_at),
+            )
+        });
+        let busy = self.state.busy;
+        let can_load_older = self.state.posts.can_load_older;
+        let viewing_latest = self.state.posts.viewing_latest_messages;
+        let current_user_id = self.state.current_user_id().map(str::to_owned);
+        let posts = &self.state.posts.posts;
+        let posts_empty = posts.is_empty();
+        let scroll_anchor = self.state.posts.scroll_anchor_post_id.clone();
+        let load_images = self.image_viewer.is_none();
+        let images = &mut self.images;
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let Some(channel_id) = channel_id.as_deref() else {
+                ui.centered_and_justified(|ui| {
+                    ui.label(if busy {
+                        "Загрузка…"
+                    } else {
+                        "Выберите канал"
+                    });
+                });
+                return;
+            };
+
+            ui.horizontal(|ui| {
+                ui.heading(&label);
+            });
+            ui.separator();
+
+            ui.horizontal(|ui| {
+                if can_load_older
+                    && !busy
+                    && !posts_empty
+                    && ui.button("Загрузить предыдущие сообщения").clicked()
+                {
+                    load_older = true;
+                }
+                if !viewing_latest
+                    && !posts_empty
+                    && ui.button("↓ К последним сообщениям").clicked()
+                {
+                    jump_to_latest = true;
+                }
+            });
+
+            let key_scrolled = ui::keyboard_scroll(ui, ui.available_height());
+            let output = egui::ScrollArea::vertical()
+                .id_salt(("channel-message-history", channel_id))
+                .auto_shrink([false, false])
+                .stick_to_bottom(stick)
+                .animated(!force_bottom && !key_scrolled)
+                .show(ui, |ui| {
+                    if posts_empty {
+                        ui.label(if busy {
+                            "Загрузка сообщений…"
+                        } else {
+                            "В этом канале пока нет сообщений"
+                        });
+                        return;
+                    }
+                    let mut current_day = None;
+                    let mut divider_shown = unread_marker.is_none();
+                    for post in posts {
+                        let day = display::local_day(post.create_at);
+                        if day != current_day {
+                            current_day = day;
+                            if day.is_some() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(display::format_date_local(post.create_at))
+                                        .strong()
+                                        .color(ui.visuals().weak_text_color()),
+                                );
+                            }
+                        }
+                        if !divider_shown
+                            && unread_marker.is_some_and(|marker| post.create_at > marker)
+                        {
+                            divider_shown = true;
+                            ui.horizontal(|ui| {
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new("Непрочитанные")
+                                        .strong()
+                                        .color(ui.visuals().warn_fg_color),
+                                );
+                                ui.separator();
+                            });
+                        }
+                        let own = current_user_id.as_deref() == Some(post.user_id.as_str());
+                        let action = if scroll_anchor.as_deref() == Some(post.id.as_str()) {
+                            // Keep the message that was at the top before the
+                            // older page arrived in place, otherwise egui
+                            // anchors the viewport at the newly prepended text.
+                            let rendered = ui
+                                .scope(|ui| message_card(ui, post, true, own, images, load_images));
+                            rendered.response.scroll_to_me(Some(egui::Align::TOP));
+                            rendered.inner
+                        } else {
+                            message_card(ui, post, true, own, images, load_images)
+                        };
+                        match action {
+                            MessageAction::OpenThread => open_thread = Some(post.id.clone()),
+                            MessageAction::ShowThreadMenu { pos } => {
+                                menu_request = Some(ThreadMenu {
+                                    post_id: post.id.clone(),
+                                    channel_id: channel_id.to_owned(),
+                                    message: post.message.clone(),
+                                    pos,
+                                    fresh: true,
+                                });
+                            }
+                            MessageAction::OpenImage(file) => open_image = Some(file),
+                            MessageAction::DownloadFile(file) => download_file = Some(file),
+                            MessageAction::None => {}
+                        }
+                    }
+                    if force_bottom {
+                        ui.scroll_to_cursor_animation(
+                            Some(egui::Align::BOTTOM),
+                            egui::style::ScrollAnimation::none(),
+                        );
+                    }
+                });
+            reached_latest =
+                output.state.offset.y + output.inner_rect.height() >= output.content_size.y - 12.0;
+        });
+        self.state.posts.scroll_anchor_post_id = None;
+
+        if load_older {
+            self.handle_action(Action::LoadOlderPosts);
+        }
+        // The flag is consumed by the scroll area only when the history has
+        // been rendered; keep it while the posts are still loading so the
+        // first page also jumps to the latest message.
+        if jump_to_latest {
+            self.state.posts.jump_to_latest = true;
+        } else if !posts_empty {
+            self.state.posts.jump_to_latest = false;
+        }
+        if let Some(menu) = menu_request {
+            self.thread_menu = Some(menu);
+        }
+        if let Some(file) = open_image {
+            self.open_image_viewer(file);
+        }
+        if let Some(file) = download_file {
+            self.start_download(file);
+        }
+        if let Some(post_id) = open_thread {
+            self.handle_action(Action::LoadThread(post_id));
+            return;
+        }
+        // Loading an older page keeps the user's current position instead of
+        // re-classifying the view as "at the latest message".
+        if channel_id.is_some() && !load_older {
+            self.state.posts.viewing_latest_messages = reached_latest;
+            if reached_latest {
+                if let Some(action) = self.state.mark_current_channel_read() {
+                    self.handle_action(action);
+                } else if let Some(delay) = self.state.channel_read_retry_delay() {
+                    self.events.request_repaint_after(delay);
+                }
+            }
+        }
+    }
+
+    /// Draws the message context menu and opens the chosen thread. The menu
+    /// belongs to one channel and to the channel view.
+    pub(super) fn show_thread_context_menu(&mut self, ctx: &egui::Context) {
+        if self.state.thread.selected_thread.is_some()
+            || self.thread_menu.as_ref().is_some_and(|menu| {
+                self.state.selected_channel.as_deref() != Some(menu.channel_id.as_str())
+            })
+        {
+            self.thread_menu = None;
+            return;
+        }
+        if let Some(post_id) = thread_context_menu(ctx, &mut self.thread_menu) {
+            self.handle_action(Action::LoadThread(post_id));
+        }
+    }
+}
+
+/// Symbol, colour and tooltip of the realtime connection dot. Shared by the
+/// header and the composer so both always tell the same story.
+pub(super) fn connection_dot(
+    ui: &egui::Ui,
+    ws_connected: bool,
+    unread_initialized: bool,
+) -> (&'static str, egui::Color32, &'static str) {
+    if ws_connected {
+        (
+            "●",
+            egui::Color32::from_rgb(48, 170, 115),
+            if unread_initialized {
+                "Соединение активно"
+            } else {
+                "Соединение активно; загружается статус непрочитанных"
+            },
+        )
+    } else {
+        (
+            "○",
+            ui.visuals().weak_text_color(),
+            "Нет realtime-соединения; выполняется переподключение",
+        )
+    }
+}
+
+/// Always-present status slot next to the composer. A fixed-size dot reserves
+/// space so the input does not jump when the realtime connection drops or
+/// resumes; an explanatory label appears only while disconnected.
+fn connection_indicator_row(ui: &mut egui::Ui, ws_connected: bool, unread_initialized: bool) {
+    ui.horizontal(|ui| {
+        let (symbol, color, tooltip) = connection_dot(ui, ws_connected, unread_initialized);
+        ui.add_sized(
+            egui::vec2(18.0, 14.0),
+            egui::Label::new(egui::RichText::new(symbol).color(color)),
+        )
+        .on_hover_text(tooltip);
+        if !ws_connected {
+            ui.weak(if unread_initialized {
+                "Нет соединения"
+            } else {
+                "Нет соединения; статус непрочитанных ещё не получен"
+            });
+        }
+    });
+}
+
+/// Renders one message and reports what the user asked to do with it.
+fn message_card(
+    ui: &mut egui::Ui,
+    post: &Post,
+    can_open_thread: bool,
+    is_own: bool,
+    images: &mut ImageCache,
+    load_images: bool,
+) -> MessageAction {
+    let opens_thread = can_open_thread && post.root_id.is_empty();
+    // Message text is made of selectable labels, which sense clicks themselves
+    // and therefore consume a right click. The raw pointer is inspected instead:
+    // a secondary click anywhere on the card belongs to the message.
+    let secondary_click = if opens_thread {
+        ui.input(|input| {
+            input
+                .pointer
+                .button_clicked(egui::PointerButton::Secondary)
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        })
+    } else {
+        None
+    };
+    let mut action = MessageAction::None;
+    ui.push_id(&post.id, |ui| {
+        let fill = if is_own {
+            ui.visuals().selection.bg_fill.gamma_multiply(0.48)
+        } else {
+            ui.visuals().faint_bg_color
+        };
+        let card = egui::Frame::new()
+            .fill(fill)
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(if post.username.is_empty() {
+                        "Неизвестный пользователь"
+                    } else {
+                        &post.username
+                    });
+                    ui.small(display::format_timestamp_local(post.create_at))
+                        .on_hover_text(display::format_full_local(post.create_at));
+                });
+                markdown::render_message(ui, &post.message);
+                for file in &post.metadata.files {
+                    ui.add_space(4.0);
+                    if file.is_displayable_image() {
+                        if image_attachment(ui, file, images, load_images) {
+                            action = MessageAction::OpenImage(file.clone());
+                        }
+                    } else if attachment_row(ui, file) {
+                        action = MessageAction::DownloadFile(file.clone());
+                    }
+                }
+                // A thread that already has replies keeps a visible entry point
+                // with the reply count. An empty thread is opened from the
+                // context menu, so the extra button does not crowd the text.
+                if opens_thread
+                    && post.reply_count > 0
+                    && ui
+                        .button(display::reply_count_label(post.reply_count))
+                        .clicked()
+                {
+                    action = MessageAction::OpenThread;
+                }
+            });
+        if let Some(pos) = secondary_click.filter(|pos| card.response.rect.contains(*pos)) {
+            action = MessageAction::ShowThreadMenu { pos };
+        }
+    });
+    action
+}
+
+/// Draws one image attachment and returns true when the user clicked it.
+///
+/// `load_images` is false while the full-screen viewer covers the conversation.
+/// The cards are still laid out behind the modal, so they must not refresh the
+/// LRU or start new downloads until the viewer closes.
+fn image_attachment(
+    ui: &mut egui::Ui,
+    file: &FileAttachment,
+    images: &mut ImageCache,
+    load_images: bool,
+) -> bool {
+    let key = ImageKey::preview(&file.id);
+    let available_width = ui.available_width();
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    let placeholder_size = attachment_size(file, available_width, pixels_per_point);
+    // ScrollArea lays out all cards, so most attachments are outside the
+    // viewport. Only visible cards may refresh the LRU or start downloads;
+    // otherwise a long channel would keep offscreen textures alive and evict
+    // the pictures the user is actually looking at. The full-screen viewer
+    // covers the whole conversation, so cards behind it are not visible either.
+    let placeholder_rect = egui::Rect::from_min_size(ui.next_widget_position(), placeholder_size);
+    let visible = load_images && ui.clip_rect().intersects(placeholder_rect.expand(160.0));
+    let mut request = false;
+    let mut retry = false;
+    let open;
+    let slot = if visible {
+        images.slot(&key)
+    } else {
+        images.peek(&key)
+    };
+    match slot {
+        ImageSlot::Ready(texture) => {
+            // The server preview may be auto-oriented or otherwise differ from
+            // FileInfo dimensions. Sizing by the decoded texture keeps the
+            // aspect ratio correct instead of stretching the picture.
+            let [width, height] = texture.size();
+            let size = fit_attachment_size(
+                (width as u32, height as u32),
+                available_width,
+                pixels_per_point,
+            );
+            return ui
+                .add(
+                    egui::Image::new(egui::load::SizedTexture::new(texture.id(), size))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_text(file.display_name())
+                .clicked();
+        }
+        ImageSlot::Failed => {
+            // A failed preview must not make the attachment unclickable: the
+            // original may still load in the viewer. Retry the preview as
+            // well, because the viewer falls back to it while the original is
+            // on the way.
+            open = image_placeholder(ui, placeholder_size, "Не удалось загрузить изображение")
+                .on_hover_text(file.display_name())
+                .clicked();
+            retry = open;
+        }
+        ImageSlot::Loading => {
+            // Clicking before the preview arrives should open the viewer
+            // instead of doing nothing while the network is slow.
+            open = image_placeholder(ui, placeholder_size, "Загрузка изображения…")
+                .on_hover_text(file.display_name())
+                .clicked();
+        }
+        ImageSlot::Missing => {
+            let (rect, response) = ui.allocate_exact_size(placeholder_size, egui::Sense::click());
+            draw_image_placeholder(ui, rect, "Изображение");
+            open = response.on_hover_text(file.display_name()).clicked();
+            request = visible;
+        }
+    }
+    if retry {
+        images.retry(&key);
+        images.request(key);
+    } else if request {
+        images.request(key);
+    }
+    open
+}
+
+fn attachment_row(ui: &mut egui::Ui, file: &FileAttachment) -> bool {
+    let mut download = false;
+    ui.horizontal(|ui| {
+        // Pin the action to the right edge so a long file name is truncated
+        // instead of pushing the button outside the card.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            download = ui
+                .small_button("Скачать")
+                .on_hover_text("Сохранить файл в папку загрузок")
+                .clicked();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new("Вложение:").weak());
+                let name = if file.name.trim().is_empty() {
+                    "Без имени"
+                } else {
+                    file.name.trim()
+                };
+                let size = display::format_file_size(file.size);
+                let text = if size.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{name} · {size}")
+                };
+                ui.add(egui::Label::new(text).truncate())
+                    .on_hover_text(name);
+            });
+        });
+    });
+    download
+}
+
+fn image_placeholder(ui: &mut egui::Ui, size: egui::Vec2, text: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    draw_image_placeholder(ui, rect, text);
+    response
+}
+
+fn draw_image_placeholder(ui: &egui::Ui, rect: egui::Rect, text: &str) {
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius::same(8),
+        ui.visuals().faint_bg_color,
+    );
+    ui.painter().rect_stroke(
+        rect,
+        egui::CornerRadius::same(8),
+        ui.visuals().widgets.noninteractive.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(12.0),
+        ui.visuals().weak_text_color(),
+    );
+}
+
+/// Draws the message context menu and returns the post whose thread the user
+/// asked to open. Clears `menu` when the menu is dismissed.
+fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Option<String> {
+    let current = menu.as_mut()?;
+    let fresh = std::mem::replace(&mut current.fresh, false);
+    let open_thread = std::cell::Cell::new(false);
+    let copy_text = std::cell::Cell::new(false);
+    let area = egui::Area::new(egui::Id::new("message-context-menu"))
+        .kind(egui::UiKind::Menu)
+        .order(egui::Order::Foreground)
+        .fixed_pos(current.pos)
+        .default_width(ctx.style().spacing.menu_width)
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                    if ui.button("Открыть тред").clicked() {
+                        open_thread.set(true);
+                    }
+                    if ui.button("Скопировать сообщение").clicked() {
+                        copy_text.set(true);
+                    }
+                });
+            });
+        });
+
+    let pointer = ctx.input(|input| input.pointer.interact_pos());
+    let clicked_outside = !fresh
+        && ctx.input(|input| input.pointer.any_click())
+        && !pointer.is_some_and(|pos| area.response.rect.contains(pos));
+    let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    if open_thread.get() {
+        return menu.take().map(|menu| menu.post_id);
+    }
+    if copy_text.get() {
+        if let Some(menu) = menu.take() {
+            ctx.copy_text(menu.message);
+        }
+        return None;
+    }
+    if clicked_outside || escaped {
+        *menu = None;
+    }
+    None
+}
+
+fn ctrl_enter_pressed(input: &egui::InputState) -> bool {
+    // `command` is Ctrl on Linux/Windows and Cmd on macOS.
+    input.key_pressed(egui::Key::Enter) && input.modifiers.command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_post(reply_count: i64) -> Post {
+        Post {
+            id: "post-1".to_owned(),
+            user_id: "user-1".to_owned(),
+            channel_id: "channel-1".to_owned(),
+            message: "Привет".to_owned(),
+            create_at: 1_700_000_000_000,
+            root_id: String::new(),
+            reply_count,
+            file_ids: Vec::new(),
+            metadata: crate::mattermost::PostMetadata::default(),
+            post_type: String::new(),
+            username: "Алиса".to_owned(),
+        }
+    }
+
+    /// A rendered text shape: the text itself, its position and its size.
+    type RenderedText = (String, egui::Pos2, egui::Vec2);
+
+    fn raw_input(events: Vec<egui::Event>) -> egui::RawInput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(360.0, 220.0),
+            )),
+            ..Default::default()
+        };
+        input.events.extend(events);
+        input
+    }
+
+    fn collect_texts(shape: &egui::epaint::Shape, texts: &mut Vec<RenderedText>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => {
+                texts.push((text.galley.text().to_owned(), text.pos, text.galley.size()))
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_texts(shape, texts);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn rendered_texts(output: &egui::FullOutput) -> Vec<RenderedText> {
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_texts(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn copied_text(output: &egui::FullOutput) -> Option<String> {
+        output
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+    }
+
+    fn has_text(texts: &[RenderedText], needle: &str) -> bool {
+        texts.iter().any(|(text, _, _)| text == needle)
+    }
+
+    fn text_rect(texts: &[RenderedText], needle: &str) -> egui::Rect {
+        texts
+            .iter()
+            .find(|(text, _, _)| text == needle)
+            .map(|(_, pos, size)| egui::Rect::from_min_size(*pos, *size))
+            .unwrap_or_else(|| panic!("{needle:?} was not rendered: {texts:?}"))
+    }
+
+    fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn secondary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Renders one frame of a message card and returns the rendered texts, the
+    /// action the card asked for, and text the app copied to the clipboard.
+    fn message_frame(
+        ctx: &egui::Context,
+        post: &Post,
+        can_open_thread: bool,
+        events: Vec<egui::Event>,
+    ) -> (Vec<RenderedText>, MessageAction, Option<String>) {
+        let mut images = ImageCache::default();
+        message_frame_with_images(ctx, post, can_open_thread, events, &mut images, true)
+    }
+
+    fn message_frame_with_images(
+        ctx: &egui::Context,
+        post: &Post,
+        can_open_thread: bool,
+        events: Vec<egui::Event>,
+        images: &mut ImageCache,
+        load_images: bool,
+    ) -> (Vec<RenderedText>, MessageAction, Option<String>) {
+        let action = std::cell::RefCell::new(MessageAction::None);
+        let output = ctx.run(raw_input(events), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                action.replace(message_card(
+                    ui,
+                    post,
+                    can_open_thread,
+                    false,
+                    images,
+                    load_images,
+                ));
+            });
+        });
+        (
+            rendered_texts(&output),
+            action.into_inner(),
+            copied_text(&output),
+        )
+    }
+
+    fn image_post() -> (Post, FileAttachment) {
+        let mut post = sample_post(0);
+        let file = FileAttachment {
+            id: "file-1".to_owned(),
+            name: "photo.jpg".to_owned(),
+            extension: "jpg".to_owned(),
+            mime_type: "image/jpeg".to_owned(),
+            size: 2048,
+            width: 800,
+            height: 600,
+            has_preview_image: true,
+        };
+        post.metadata.files.push(file.clone());
+        (post, file)
+    }
+
+    #[test]
+    fn an_image_attachment_reserves_a_placeholder() {
+        let ctx = egui::Context::default();
+        let (post, _) = image_post();
+        let (texts, action, _) = message_frame(&ctx, &post, true, Vec::new());
+        assert!(has_text(&texts, "Изображение"), "{texts:?}");
+        assert_eq!(action, MessageAction::None);
+    }
+
+    #[test]
+    fn a_covered_conversation_does_not_start_image_loads() {
+        let ctx = egui::Context::default();
+        let (post, file) = image_post();
+        let mut images = ImageCache::default();
+        let key = ImageKey::preview(&file.id);
+        let (texts, action, _) =
+            message_frame_with_images(&ctx, &post, true, Vec::new(), &mut images, false);
+        assert!(has_text(&texts, "Изображение"), "{texts:?}");
+        assert_eq!(action, MessageAction::None);
+        assert!(
+            matches!(images.peek(&key), ImageSlot::Missing),
+            "an image behind the viewer was requested"
+        );
+    }
+
+    #[test]
+    fn clicking_an_unloaded_image_placeholder_opens_the_viewer() {
+        // The preview may still be downloading, especially on slow links.
+        // Clicking the reserved area must not be a no-op: the viewer can show
+        // its loading state and fetch the original in the meantime.
+        let ctx = egui::Context::default();
+        let (post, file) = image_post();
+        let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+        let pos = text_rect(&texts, "Изображение").center();
+        message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+        message_frame(&ctx, &post, true, vec![primary(pos, true)]);
+        let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(pos, false)]);
+        assert_eq!(action, MessageAction::OpenImage(file));
+    }
+
+    #[test]
+    fn clicking_a_loading_placeholder_opens_the_viewer() {
+        let ctx = egui::Context::default();
+        let (post, file) = image_post();
+        let mut images = ImageCache::default();
+        let key = ImageKey::preview(&file.id);
+        assert!(images.request(key));
+        let (texts, _, _) =
+            message_frame_with_images(&ctx, &post, true, Vec::new(), &mut images, true);
+        let pos = text_rect(&texts, "Загрузка изображения…").center();
+        message_frame_with_images(
+            &ctx,
+            &post,
+            true,
+            vec![egui::Event::PointerMoved(pos)],
+            &mut images,
+            true,
+        );
+        message_frame_with_images(
+            &ctx,
+            &post,
+            true,
+            vec![primary(pos, true)],
+            &mut images,
+            true,
+        );
+        let (_, action, _) = message_frame_with_images(
+            &ctx,
+            &post,
+            true,
+            vec![primary(pos, false)],
+            &mut images,
+            true,
+        );
+        assert_eq!(action, MessageAction::OpenImage(file));
+    }
+
+    #[test]
+    fn clicking_a_failed_placeholder_opens_the_viewer_and_retries() {
+        let ctx = egui::Context::default();
+        let (post, file) = image_post();
+        let mut images = ImageCache::default();
+        let key = ImageKey::preview(&file.id);
+        assert!(images.request(key.clone()));
+        images.fail(key.clone());
+        let (texts, _, _) =
+            message_frame_with_images(&ctx, &post, true, Vec::new(), &mut images, true);
+        let pos = text_rect(&texts, "Не удалось загрузить изображение").center();
+        message_frame_with_images(
+            &ctx,
+            &post,
+            true,
+            vec![egui::Event::PointerMoved(pos)],
+            &mut images,
+            true,
+        );
+        message_frame_with_images(
+            &ctx,
+            &post,
+            true,
+            vec![primary(pos, true)],
+            &mut images,
+            true,
+        );
+        let (_, action, _) = message_frame_with_images(
+            &ctx,
+            &post,
+            true,
+            vec![primary(pos, false)],
+            &mut images,
+            true,
+        );
+        assert_eq!(action, MessageAction::OpenImage(file));
+        assert!(
+            matches!(images.peek(&key), ImageSlot::Loading),
+            "the failed preview was not retried"
+        );
+    }
+
+    #[test]
+    fn a_non_image_attachment_is_listed_with_its_size() {
+        let ctx = egui::Context::default();
+        let mut post = sample_post(0);
+        post.metadata.files.push(FileAttachment {
+            id: "file-1".to_owned(),
+            name: "report.pdf".to_owned(),
+            extension: "pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+            size: 2048,
+            ..FileAttachment::default()
+        });
+        let (texts, action, _) = message_frame(&ctx, &post, true, Vec::new());
+        assert!(
+            texts.iter().any(|(text, _, _)| text.contains("report.pdf")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|(text, _, _)| text.contains("2.0 КиБ")),
+            "{texts:?}"
+        );
+        assert_eq!(action, MessageAction::None);
+    }
+
+    #[test]
+    fn clicking_download_requests_the_non_image_attachment() {
+        let ctx = egui::Context::default();
+        let mut post = sample_post(0);
+        let file = FileAttachment {
+            id: "file-1".to_owned(),
+            name: "report.pdf".to_owned(),
+            extension: "pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+            size: 2048,
+            ..FileAttachment::default()
+        };
+        post.metadata.files.push(file.clone());
+        let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+        let pos = text_rect(&texts, "Скачать").center();
+        message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+        message_frame(&ctx, &post, true, vec![primary(pos, true)]);
+        let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(pos, false)]);
+        assert_eq!(action, MessageAction::DownloadFile(file));
+    }
+
+    #[test]
+    fn forced_bottom_scroll_reaches_the_latest_content() {
+        let ctx = egui::Context::default();
+        for frame in 0..3 {
+            let mut reached_latest = false;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let output = egui::ScrollArea::vertical()
+                        .id_salt("forced-bottom-test")
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .animated(false)
+                        .show(ui, |ui| {
+                            for index in 0..200 {
+                                ui.label(format!("message {index}"));
+                            }
+                            ui.scroll_to_cursor_animation(
+                                Some(egui::Align::BOTTOM),
+                                egui::style::ScrollAnimation::none(),
+                            );
+                        });
+                    reached_latest = output.state.offset.y + output.inner_rect.height()
+                        >= output.content_size.y - 12.0;
+                });
+            });
+            assert!(
+                reached_latest,
+                "frame {frame}: scroll area did not reach the bottom"
+            );
+        }
+    }
+
+    #[test]
+    fn thread_screen_composer_and_reply_controls_fit_first_frame() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 650.0));
+        let mut composer_rect = None;
+        let mut back_rect = None;
+        let mut draft = String::new();
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::TopBottomPanel::bottom("thread-screen-test-composer")
+                .default_height(ui::composer_panel_height(ctx))
+                .show(ctx, |ui| {
+                    let _ = ui::composer_row(
+                        ui,
+                        &mut draft,
+                        "Ответить в треде…",
+                        "Ответить",
+                        true,
+                        false,
+                    );
+                    composer_rect = Some(ui.min_rect());
+                });
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    back_rect = Some(ui.button("← Назад к каналу").rect);
+                });
+                ui.separator();
+                ui.add_space(240.0);
+                let _ = ui.button("Показать более ранние ответы");
+            });
+        });
+        assert!(screen.contains_rect(composer_rect.unwrap()));
+        assert!(screen.contains_rect(back_rect.unwrap()));
+    }
+
+    #[test]
+    fn a_thread_with_replies_keeps_the_reply_count_button() {
+        let ctx = egui::Context::default();
+        let (texts, action, _) = message_frame(&ctx, &sample_post(3), true, Vec::new());
+        assert!(has_text(&texts, "3 ответа"), "{texts:?}");
+        assert_eq!(action, MessageAction::None);
+    }
+
+    /// Regression test: an empty thread has no visible "Открыть тред" button any
+    /// more, it is only reachable through the message context menu.
+    #[test]
+    fn an_empty_thread_has_no_open_thread_button() {
+        let ctx = egui::Context::default();
+        let (texts, action, _) = message_frame(&ctx, &sample_post(0), true, Vec::new());
+        assert!(!has_text(&texts, "Открыть тред"), "{texts:?}");
+        assert_eq!(action, MessageAction::None);
+    }
+
+    /// A right click over the message text has to reach the card even though the
+    /// label itself senses clicks for text selection.
+    #[test]
+    fn right_clicking_the_message_text_requests_the_thread_menu() {
+        let ctx = egui::Context::default();
+        let post = sample_post(0);
+        let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+        let pos = text_rect(&texts, "Привет").left_center();
+        message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+        message_frame(&ctx, &post, true, vec![secondary(pos, true)]);
+        let (_, action, _) = message_frame(&ctx, &post, true, vec![secondary(pos, false)]);
+        assert_eq!(action, MessageAction::ShowThreadMenu { pos });
+    }
+
+    /// Message text stays selectable: dragging over it and pressing Ctrl+C copies
+    /// the selected text.
+    #[test]
+    fn dragging_over_the_message_text_copies_the_selection() {
+        let ctx = egui::Context::default();
+        let post = sample_post(0);
+        let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+        let rect = text_rect(&texts, "Привет");
+        let from = rect.left_center() + egui::vec2(1.0, 0.0);
+        let to = rect.right_center() - egui::vec2(1.0, 0.0);
+        message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(from)]);
+        message_frame(&ctx, &post, true, vec![primary(from, true)]);
+        message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(to)]);
+        message_frame(&ctx, &post, true, vec![primary(to, false)]);
+        let (_, _, copied) = message_frame(&ctx, &post, true, vec![egui::Event::Copy]);
+        assert_eq!(copied.as_deref(), Some("Привет"));
+    }
+
+    /// The reply count button must keep receiving its own left clicks.
+    #[test]
+    fn the_reply_count_button_opens_the_thread() {
+        let ctx = egui::Context::default();
+        let post = sample_post(3);
+        let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+        let center = text_rect(&texts, "3 ответа").center();
+        message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(center)]);
+        message_frame(&ctx, &post, true, vec![primary(center, true)]);
+        let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(center, false)]);
+        assert_eq!(action, MessageAction::OpenThread);
+    }
+
+    fn sample_menu() -> Option<ThreadMenu> {
+        Some(ThreadMenu {
+            post_id: "post-1".to_owned(),
+            channel_id: "channel-1".to_owned(),
+            message: "Привет".to_owned(),
+            pos: egui::pos2(80.0, 80.0),
+            fresh: true,
+        })
+    }
+
+    /// Returns the rendered texts, the thread the menu opened and the text it
+    /// copied.
+    fn menu_frame(
+        ctx: &egui::Context,
+        menu: &mut Option<ThreadMenu>,
+        events: Vec<egui::Event>,
+    ) -> (Vec<RenderedText>, Option<String>, Option<String>) {
+        let mut opened = None;
+        let output = ctx.run(raw_input(events), |ctx| {
+            opened = thread_context_menu(ctx, menu);
+        });
+        (rendered_texts(&output), opened, copied_text(&output))
+    }
+
+    /// The first frame of an `Area` is a sizing pass that paints nothing, so the
+    /// menu has to be shown twice before its content appears.
+    fn open_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Vec<RenderedText> {
+        menu_frame(ctx, menu, Vec::new());
+        menu_frame(ctx, menu, Vec::new()).0
+    }
+
+    #[test]
+    fn the_message_menu_opens_the_thread() {
+        let ctx = egui::Context::default();
+        let mut menu = sample_menu();
+        let texts = open_menu(&ctx, &mut menu);
+        assert!(has_text(&texts, "Открыть тред"), "{texts:?}");
+        assert!(menu.is_some());
+
+        let center = text_rect(&texts, "Открыть тред").center();
+        menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+        menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+        let (_, opened, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+        assert_eq!(opened.as_deref(), Some("post-1"));
+        assert!(menu.is_none(), "the menu must close after the click");
+    }
+
+    #[test]
+    fn the_message_menu_copies_the_whole_message() {
+        let ctx = egui::Context::default();
+        let mut menu = sample_menu();
+        let texts = open_menu(&ctx, &mut menu);
+        assert!(has_text(&texts, "Скопировать сообщение"), "{texts:?}");
+
+        let center = text_rect(&texts, "Скопировать сообщение").center();
+        menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+        menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+        let (_, opened, copied) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+        assert!(opened.is_none(), "copying must not open the thread");
+        assert_eq!(copied.as_deref(), Some("Привет"));
+        assert!(menu.is_none(), "the menu must close after the click");
+    }
+
+    #[test]
+    fn the_message_menu_stays_open_until_it_is_dismissed() {
+        let ctx = egui::Context::default();
+        let mut menu = sample_menu();
+        let texts = open_menu(&ctx, &mut menu);
+        let outside = text_rect(&texts, "Открыть тред").left_top() - egui::vec2(40.0, 40.0);
+
+        // A plain frame must not close the menu.
+        menu_frame(&ctx, &mut menu, Vec::new());
+        assert!(menu.is_some());
+
+        menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(outside)]);
+        menu_frame(&ctx, &mut menu, vec![primary(outside, true)]);
+        menu_frame(&ctx, &mut menu, vec![primary(outside, false)]);
+        assert!(menu.is_none(), "a click outside must close the menu");
+    }
+
+    #[test]
+    fn the_message_menu_closes_on_escape() {
+        let ctx = egui::Context::default();
+        let mut menu = sample_menu();
+        menu_frame(&ctx, &mut menu, Vec::new());
+        let (_, opened, _) = menu_frame(
+            &ctx,
+            &mut menu,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(opened.is_none());
+        assert!(menu.is_none(), "Escape must close the menu");
+    }
+}

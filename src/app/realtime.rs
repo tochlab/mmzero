@@ -1,0 +1,216 @@
+//! WebSocket realtime loop: connect, fan out events, reconnect with backoff.
+//!
+//! Author lookups for incoming posts are hydrated in parallel under a semaphore
+//! so a burst of realtime events cannot spawn an unbounded number of requests.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::Semaphore;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+use crate::mattermost::{ApiClient, ApiError, Post, RealtimeEvent, parse_realtime_event};
+use crate::state::UiEvent;
+
+use super::App;
+use super::events::EventSender;
+
+const MAX_REALTIME_BACKOFF: Duration = Duration::from_secs(30);
+/// A connection that survived this long is considered stable, so the next
+/// reconnect starts from the shortest delay again.
+const REALTIME_STABLE_CONNECTION: Duration = Duration::from_secs(30);
+/// Mattermost sends periodic pings; a silent socket for this long is dead.
+const WEBSOCKET_READ_TIMEOUT: Duration = Duration::from_secs(90);
+const HYDRATION_PARALLELISM: usize = 4;
+
+impl App {
+    pub(super) fn start_realtime(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let _ = self.realtime_stop.send(true);
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        self.realtime_stop = stop_tx;
+        let events = self.sender();
+        let hydration = Arc::new(Semaphore::new(HYDRATION_PARALLELISM));
+        self.runtime.spawn(async move {
+            let mut had_connection = false;
+            let mut reconnect_delay = Duration::from_secs(1);
+            loop {
+                if *stop_rx.borrow() {
+                    return;
+                }
+                let connection = tokio::select! {
+                    _ = stop_rx.changed() => return,
+                    result = api.connect_websocket() => result,
+                };
+                let mut socket = match connection {
+                    Ok(socket) => socket,
+                    Err(ApiError::Unauthorized) => {
+                        events.send(UiEvent::WebSocketDisconnected {
+                            message: "Mattermost-сессия истекла".to_owned(),
+                            unauthorized: true,
+                        });
+                        return;
+                    }
+                    Err(error) => {
+                        events.send(UiEvent::WebSocketDisconnected {
+                            message: error.to_string(),
+                            unauthorized: false,
+                        });
+                        if wait_or_stop(&mut stop_rx, with_jitter(reconnect_delay)).await {
+                            return;
+                        }
+                        reconnect_delay = (reconnect_delay * 2).min(MAX_REALTIME_BACKOFF);
+                        continue;
+                    }
+                };
+                reconnect_delay = Duration::from_secs(1);
+                events.send(UiEvent::WebSocketConnected {
+                    reconnect: had_connection,
+                });
+                had_connection = true;
+
+                let connected_at = tokio::time::Instant::now();
+                let mut close_reason = None;
+                loop {
+                    let incoming = tokio::select! {
+                        _ = stop_rx.changed() => return,
+                        message = tokio::time::timeout(WEBSOCKET_READ_TIMEOUT, socket.next()) => {
+                            match message {
+                                Ok(message) => message,
+                                Err(_) => {
+                                    close_reason = Some(
+                                        "таймаут ожидания данных WebSocket".to_owned(),
+                                    );
+                                    break;
+                                }
+                            }
+                        },
+                    };
+                    match incoming {
+                        Some(Ok(WsMessage::Text(text))) => match parse_realtime_event(&text) {
+                            Some(RealtimeEvent::Posted(post)) => {
+                                hydrate_post(
+                                    api.clone(),
+                                    events.clone(),
+                                    hydration.clone(),
+                                    post,
+                                    false,
+                                );
+                            }
+                            Some(RealtimeEvent::PostEdited(post)) => {
+                                hydrate_post(
+                                    api.clone(),
+                                    events.clone(),
+                                    hydration.clone(),
+                                    post,
+                                    true,
+                                );
+                            }
+                            Some(RealtimeEvent::PostDeleted {
+                                post_id,
+                                channel_id,
+                            }) => {
+                                events.send(UiEvent::PostDeleted {
+                                    post_id,
+                                    channel_id,
+                                });
+                            }
+                            Some(RealtimeEvent::ChannelsChanged) => {
+                                events.send(UiEvent::ChannelsChanged);
+                            }
+                            Some(RealtimeEvent::UserAdded { user_id }) => {
+                                events.send(UiEvent::UserAdded { user_id });
+                            }
+                            Some(RealtimeEvent::UserRemoved { user_id }) => {
+                                events.send(UiEvent::UserRemoved { user_id });
+                            }
+                            Some(RealtimeEvent::ThreadsChanged) => {
+                                events.send(UiEvent::ThreadsChanged);
+                            }
+                            None => {}
+                        },
+                        Some(Ok(WsMessage::Ping(payload))) => {
+                            if socket.send(WsMessage::Pong(payload)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(Ok(WsMessage::Close(_))) | None => break,
+                        Some(Err(error)) => {
+                            close_reason = Some(error.to_string());
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+
+                events.send(UiEvent::WebSocketDisconnected {
+                    message: close_reason.unwrap_or_else(|| "соединение закрыто".to_owned()),
+                    unauthorized: false,
+                });
+                if connected_at.elapsed() >= REALTIME_STABLE_CONNECTION {
+                    reconnect_delay = Duration::from_secs(1);
+                }
+                if wait_or_stop(&mut stop_rx, with_jitter(reconnect_delay)).await {
+                    return;
+                }
+                reconnect_delay = (reconnect_delay * 2).min(MAX_REALTIME_BACKOFF);
+            }
+        });
+    }
+}
+
+fn hydrate_post(
+    api: ApiClient,
+    events: EventSender,
+    hydration: Arc<Semaphore>,
+    post: Post,
+    edited: bool,
+) {
+    tokio::spawn(async move {
+        // Acquire the permit inside the spawned task so the WebSocket read loop
+        // never blocks: a burst of posts whose author lookups are slow must not
+        // starve the server's pings and drop the connection.
+        let permit = match hydration.acquire_owned().await {
+            Ok(permit) => permit,
+            Err(_) => return,
+        };
+        let _permit = permit;
+        match api.hydrate_post(post.clone()).await {
+            Ok(post) => events.send(UiEvent::WebSocketPost { post, edited }),
+            Err(error) if error.is_unauthorized() => {
+                events.send(UiEvent::WebSocketDisconnected {
+                    message: error.to_string(),
+                    unauthorized: true,
+                });
+            }
+            Err(error) => {
+                // The post itself is valid; only the author lookup failed.
+                // Dropping it would lose the message from the channel, so show
+                // it with the neutral fallback name and keep the warning.
+                events.send(UiEvent::WebSocketPost { post, edited });
+                events.send(UiEvent::RealtimeWarning {
+                    message: format!("не удалось загрузить автора сообщения: {error}"),
+                });
+            }
+        }
+    });
+}
+
+async fn wait_or_stop(stop: &mut tokio::sync::watch::Receiver<bool>, delay: Duration) -> bool {
+    tokio::select! {
+        _ = tokio::time::sleep(delay) => false,
+        _ = stop.changed() => true,
+    }
+}
+
+fn with_jitter(delay: Duration) -> Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos();
+    let jitter = Duration::from_millis(u64::from(nanos % 500));
+    (delay + jitter).min(MAX_REALTIME_BACKOFF + Duration::from_millis(500))
+}

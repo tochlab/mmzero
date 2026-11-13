@@ -1,0 +1,32 @@
+[package]
+name = "mmzero"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+configparser = "3.3"
+eframe = { version = "0.31", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+futures-util = "0.3"
+# 0.25.10 raised the MSRV to 1.88; 0.25.9 is the last release compatible
+# with the project's Rust 1.85. Keep the exact pin until the MSRV is raised.
+image = { version = "=0.25.9", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "rustls-tls-native-roots", "system-proxy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+url = "2"
+zeroize = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.6" }
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.24", default-features = false }
+
+[profile.release]
+codegen-units = 1
+strip = true

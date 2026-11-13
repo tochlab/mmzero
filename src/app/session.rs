@@ -1,0 +1,506 @@
+//! Session lifecycle and outbound requests.
+//!
+//! Everything here either starts a request task (login, channel/history/thread
+//! loads, read receipts, sending a post) or tears the session down. The results
+//! come back as [`UiEvent`]s handled by [`super::events`].
+
+use std::time::Duration;
+
+use crate::mattermost::{ApiClient, ApiError, ChannelUnread, THREADS_PAGE_SIZE, UserThread};
+use crate::state::{LoginData, OperationKind, UiEvent};
+
+use super::App;
+use super::events::TaskKind;
+
+/// Several server events can arrive in one burst; refresh the thread list once
+/// after the burst instead of starting a request per event.
+const THREADS_REFRESH_DEBOUNCE: Duration = Duration::from_millis(750);
+/// How long the client waits for the server to confirm logout on exit.
+const EXIT_LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
+
+impl App {
+    pub(super) fn login(&mut self) {
+        let url = self.state.server_url.clone();
+        let username = self.state.username.clone();
+        // Keep the password in the field so a failed attempt can be corrected
+        // without retyping it; it is cleared once the session is established.
+        let password = self.state.password.clone();
+        self.cancel_task(TaskKind::Login);
+        let generation = self.state.begin_login();
+        let events = self.sender();
+        self.spawn_task(TaskKind::Login, async move {
+            let result = async {
+                let mut client = ApiClient::new(&url)?;
+                client.login(&username, &password).await?;
+                events.send(UiEvent::CredentialsAccepted);
+                let teams = client.teams().await?;
+                // Direct conversations are secondary navigation. A failure
+                // there must not prevent a valid login; an expired session is
+                // the only error that has to abort it.
+                let direct_channels = match client.direct_channels().await {
+                    Ok(channels) => channels,
+                    Err(error) if error.is_unauthorized() => return Err(error),
+                    Err(_) => Vec::new(),
+                };
+                Ok::<_, ApiError>(LoginData {
+                    api: client,
+                    teams,
+                    direct_channels,
+                })
+            }
+            .await;
+            events.send(UiEvent::LoggedIn { generation, result });
+        });
+    }
+
+    pub(super) fn load_channels(&mut self, team_id: String) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        for kind in [
+            TaskKind::Channels,
+            TaskKind::Posts,
+            TaskKind::OlderPosts,
+            TaskKind::Thread,
+        ] {
+            self.cancel_task(kind);
+        }
+        // Conversations from the previous team are no longer visible. Let
+        // in-flight loads finish so their textures can be reused, but do not
+        // start queued previews for the old team.
+        self.images.cancel_queued();
+        let generation = self.state.prepare_load_channels(team_id.clone());
+        self.state.preferred_team_id = team_id.clone();
+        self.settings.team_id = team_id.clone();
+        let events = self.sender();
+        self.spawn_task(TaskKind::Channels, async move {
+            let result = api
+                .channels(&team_id)
+                .await
+                .map(|channels| (generation, channels));
+            events.send(UiEvent::ChannelsLoaded(result));
+        });
+    }
+
+    pub(super) fn load_posts(&mut self, channel_id: String) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        for kind in [TaskKind::Posts, TaskKind::OlderPosts, TaskKind::Thread] {
+            self.cancel_task(kind);
+        }
+        // Images from the previous conversation that have not started yet are
+        // no longer visible. In-flight loads are allowed to finish so their
+        // textures can be reused when the user returns.
+        self.images.cancel_queued();
+        let generation = self.state.prepare_load_posts(channel_id.clone());
+        let events = self.sender();
+        self.spawn_task(TaskKind::Posts, async move {
+            let result = api.posts(&channel_id).await.map(|page| (generation, page));
+            events.send(UiEvent::PostsLoaded(result));
+        });
+    }
+
+    pub(super) fn refresh_posts(&mut self, channel_id: String) {
+        if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        self.cancel_task(TaskKind::RefreshPosts);
+        let generation = {
+            self.state.data_generation = self.state.data_generation.wrapping_add(1);
+            self.state.data_generation
+        };
+        let events = self.sender();
+        self.spawn_task(TaskKind::RefreshPosts, async move {
+            let result = api.posts(&channel_id).await.map(|page| (generation, page));
+            events.send(UiEvent::PostsRefreshed(result));
+        });
+    }
+
+    pub(super) fn load_thread(&mut self, root_id: String) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        self.cancel_task(TaskKind::Thread);
+        self.images.cancel_queued();
+        let generation = self.state.prepare_load_thread(root_id.clone());
+        let events = self.sender();
+        self.spawn_task(TaskKind::Thread, async move {
+            let result = api
+                .thread_posts(&root_id)
+                .await
+                .map(|page| (generation, root_id, page));
+            events.send(UiEvent::ThreadLoaded(result));
+        });
+    }
+
+    pub(super) fn load_older_posts(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        self.cancel_task(TaskKind::OlderPosts);
+        let Some((generation, channel_id, oldest)) = self.state.prepare_older_posts() else {
+            return;
+        };
+        let events = self.sender();
+        self.spawn_task(TaskKind::OlderPosts, async move {
+            let result = api
+                .older_posts(&channel_id, &oldest)
+                .await
+                .map(|posts| (generation, posts));
+            events.send(UiEvent::OlderPostsLoaded(result));
+        });
+    }
+
+    pub(super) fn load_older_thread(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        if !self.state.thread.can_load_older_thread
+            || self.state.thread.selected_thread.is_none()
+            || self.state.thread.thread_posts.is_empty()
+        {
+            return;
+        }
+        self.cancel_task(TaskKind::Thread);
+        let Some((generation, root_id, oldest, oldest_create_at)) =
+            self.state.prepare_older_thread()
+        else {
+            return;
+        };
+        let events = self.sender();
+        self.spawn_task(TaskKind::Thread, async move {
+            let result = api
+                .older_thread_posts(&root_id, &oldest, oldest_create_at)
+                .await
+                .map(|page| (generation, root_id, page));
+            events.send(UiEvent::OlderThreadLoaded(result));
+        });
+    }
+
+    pub(super) fn refresh_unread(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let mut channels = self.state.channels.clone();
+        channels.extend(self.state.direct_channels.clone());
+        let team_id = self.state.selected_team.clone();
+        self.cancel_task(TaskKind::Unread);
+        let generation = self.state.begin_unread_refresh();
+        let events = self.sender();
+        self.spawn_task(TaskKind::Unread, async move {
+            let result = api
+                .unread_snapshot(&channels, team_id.as_deref())
+                .await
+                .map(|snapshot| (generation, snapshot));
+            events.send(UiEvent::UnreadRefreshed(result));
+        });
+        self.refresh_tray_threads();
+    }
+
+    /// The visible threads list is limited to the selected team and one page.
+    /// The tray needs a server-side yes/no across all followed threads, so it
+    /// asks every team (the endpoint also covers DM/GM threads).
+    pub(super) fn refresh_tray_threads(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let team_ids = self
+            .state
+            .teams
+            .iter()
+            .map(|team| team.id.clone())
+            .collect::<Vec<_>>();
+        self.cancel_task(TaskKind::TrayThreads);
+        let events = self.sender();
+        self.spawn_task(TaskKind::TrayThreads, async move {
+            let result = api.has_unread_threads(&team_ids).await;
+            events.send(UiEvent::TrayThreadsUnread(result));
+        });
+    }
+
+    pub(super) fn refresh_navigation(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let Some(team_id) = self.state.selected_team.clone() else {
+            return;
+        };
+        self.cancel_task(TaskKind::Navigation);
+        let generation = self.state.begin_navigation_refresh();
+        let events = self.sender();
+        self.spawn_task(TaskKind::Navigation, async move {
+            let result = async {
+                let channels = api.channels(&team_id).await?;
+                let direct_channels = api.direct_channels().await?;
+                Ok::<_, ApiError>((channels, direct_channels))
+            }
+            .await
+            .map(|(channels, direct_channels)| (generation, channels, direct_channels));
+            events.send(UiEvent::NavigationLoaded(result));
+        });
+    }
+
+    pub(super) fn refresh_threads(&mut self, reset: bool) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let Some(team_id) = self.state.selected_team.clone() else {
+            return;
+        };
+        let Some((generation, before)) = self.state.begin_threads_load(reset) else {
+            return;
+        };
+        self.cancel_task(TaskKind::Threads);
+        let events = self.sender();
+        self.spawn_task(TaskKind::Threads, async move {
+            let result = api
+                .user_threads(&team_id, THREADS_PAGE_SIZE, before.as_deref())
+                .await
+                .map(|page| (generation, reset, page));
+            events.send(UiEvent::ThreadsLoaded(result));
+        });
+    }
+
+    /// Coalesces a burst of thread-related realtime events into one refresh.
+    pub(super) fn schedule_threads_refresh(&mut self) {
+        let now = std::time::Instant::now();
+        if self
+            .last_threads_refresh
+            .is_some_and(|last| now.duration_since(last) < THREADS_REFRESH_DEBOUNCE)
+        {
+            self.threads_refresh_due = Some(now + THREADS_REFRESH_DEBOUNCE);
+            self.events.request_repaint_after(THREADS_REFRESH_DEBOUNCE);
+        } else {
+            self.last_threads_refresh = Some(now);
+            self.threads_refresh_due = None;
+            self.refresh_threads(true);
+            self.refresh_tray_threads();
+        }
+    }
+
+    pub(super) fn run_due_threads_refresh(&mut self) {
+        if self
+            .threads_refresh_due
+            .is_some_and(|due| std::time::Instant::now() >= due)
+        {
+            self.threads_refresh_due = None;
+            self.last_threads_refresh = Some(std::time::Instant::now());
+            self.refresh_threads(true);
+            self.refresh_tray_threads();
+        }
+    }
+
+    pub(super) fn mark_thread_read(&mut self, thread_id: String, timestamp: i64) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let Some(team_id) = self.state.selected_team.clone() else {
+            return;
+        };
+        let events = self.sender();
+        // Spawned directly on the runtime, not via `spawn_task`: it is not
+        // registered in `Tasks`, so `tasks.abort_all()` on logout does not stop
+        // it. The task runs to completion, but its event is dropped by the
+        // session-generation check / `api.is_none()` once the session is gone.
+        self.runtime.spawn(async move {
+            match api.mark_thread_read(&team_id, &thread_id, timestamp).await {
+                Ok(()) => events.send(UiEvent::ThreadMarkedRead {
+                    thread_id,
+                    timestamp,
+                }),
+                // No membership means there is nothing to mark: the thread is
+                // neither followed nor participated in.
+                Err(error) if error.is_not_found() => events.send(UiEvent::ThreadMarkedRead {
+                    thread_id,
+                    timestamp,
+                }),
+                Err(error) => events.send(UiEvent::ThreadMarkFailed {
+                    thread_id,
+                    timestamp,
+                    error,
+                }),
+            }
+        });
+    }
+
+    /// Opens a thread from the threads list: switches the central channel to
+    /// the one the thread belongs to, then shows the thread panel.
+    pub(super) fn open_thread(&mut self, thread: UserThread) {
+        let root_id = thread.id.clone();
+        let channel_id = thread.post.channel_id.clone();
+        if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
+            self.load_posts(channel_id);
+        }
+        self.state.select_thread(thread);
+        self.load_thread(root_id);
+    }
+
+    /// Closes an open thread and returns to its owning channel. The navigation
+    /// filter and the search query are deliberately left untouched: opening a
+    /// thread from a filtered list must not discard the user's context.
+    pub(super) fn close_thread_view(&mut self) {
+        self.state.close_thread();
+        // Replies of the closed thread are no longer on screen. Queued
+        // previews for them would otherwise keep loading while the channel is
+        // shown instead.
+        self.images.cancel_queued();
+    }
+
+    pub(super) fn mark_channel_read(
+        &mut self,
+        channel_id: String,
+        previous_channel_id: Option<String>,
+        post_id: String,
+        create_at: i64,
+    ) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let events = self.sender();
+        // Spawned directly on the runtime, not via `spawn_task` (see
+        // `mark_thread_read`): not aborted on logout, and its completion event
+        // is discarded by the generation check after the session ends.
+        self.runtime.spawn(async move {
+            match api
+                .mark_channel_viewed(&channel_id, previous_channel_id.as_deref())
+                .await
+            {
+                Ok(()) => events.send(UiEvent::ReadMarkSucceeded {
+                    channel_id,
+                    post_id,
+                    create_at,
+                }),
+                Err(error) => events.send(UiEvent::ReadMarkFailed {
+                    channel_id,
+                    post_id,
+                    error,
+                }),
+            }
+        });
+        // A read request was throttled in state until the next second; repaint
+        // then so a message that arrived during the interval is not left
+        // unmarked while the user is already at the bottom.
+        self.events.request_repaint_after(Duration::from_secs(1));
+    }
+
+    pub(super) fn mark_section_read(&mut self, channel_ids: Vec<String>) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        // Only channels that still show unread need a request. Before the
+        // first unread snapshot the local state is unknown, so mark them all.
+        let channel_ids = if self.state.unread.unread_initialized {
+            channel_ids
+                .into_iter()
+                .filter(|channel_id| {
+                    self.state
+                        .unread_for(channel_id)
+                        .is_none_or(ChannelUnread::is_unread)
+                })
+                .collect()
+        } else {
+            channel_ids
+        };
+        // The followed-threads list is separate from channel unread state. It
+        // may still contain unread replies, or not be fully loaded yet, so an
+        // empty channel list alone must not skip the thread request.
+        let threads_may_be_unread = !self.state.threads.threads_loaded
+            || self.state.threads.threads_load_failed
+            || self.state.threads.threads_has_more
+            || self.state.threads.threads.iter().any(UserThread::is_unread);
+        if channel_ids.is_empty() && !threads_may_be_unread {
+            return;
+        }
+        self.cancel_task(TaskKind::MarkSectionRead);
+        self.state.begin_operation(OperationKind::MarkSectionRead);
+        self.state.set_status("Помечаем раздел прочитанным…");
+        let team_id = self.state.selected_team.clone();
+        let events = self.sender();
+        self.spawn_task(TaskKind::MarkSectionRead, async move {
+            let channels = api.mark_channels_viewed(&channel_ids).await;
+            let threads = match team_id.as_deref() {
+                Some(team_id) => Some(api.mark_threads_read(team_id).await),
+                None => None,
+            };
+            events.send(UiEvent::SectionMarkedRead { channels, threads });
+        });
+    }
+
+    pub(super) fn send_post(
+        &mut self,
+        channel_id: String,
+        root_id: Option<String>,
+        message: String,
+    ) {
+        let message = message.trim().to_owned();
+        if message.is_empty() {
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        self.cancel_task(TaskKind::SendPost);
+        self.state.begin_operation(OperationKind::SendPost);
+        let events = self.sender();
+        self.spawn_task(TaskKind::SendPost, async move {
+            let result = match root_id.as_deref() {
+                Some(root_id) => api.reply_to_post(&channel_id, root_id, &message).await,
+                None => api.create_post(&channel_id, &message).await,
+            };
+            events.send(UiEvent::PostSent(result, message));
+        });
+    }
+
+    /// Drops view state that belongs to the previous account so it cannot leak
+    /// into a later session or leave a stale filter/search hiding the new data.
+    pub(super) fn reset_session_ui(&mut self) {
+        self.read_markers.clear();
+        self.previews.clear();
+        self.close_image_viewer();
+        self.images.clear();
+        // Aborting drops the save task; its guard removes the partial file.
+        for (_, handle) in self.downloads_in_flight.drain() {
+            handle.abort();
+        }
+        self.navigation_filter = super::navigation::NavigationFilter::All;
+        self.navigation_search.clear();
+        self.highlighted_conversation = None;
+        self.focus_search = false;
+        self.thread_menu = None;
+        self.threads_refresh_due = None;
+        self.last_threads_refresh = None;
+    }
+
+    pub(super) fn logout(&mut self) {
+        let _ = self.realtime_stop.send(true);
+        self.tasks.abort_all();
+        self.reset_session_ui();
+        if let Some(api) = self.state.api.clone() {
+            self.runtime.spawn(async move {
+                // Best effort: the local session is discarded either way.
+                let _ = api.logout().await;
+            });
+        }
+        self.state.reset_session();
+        self.state.set_status("Вы вышли из Mattermost");
+    }
+
+    /// Best-effort session termination when the window is closed. The request
+    /// is given a short deadline so a slow server cannot delay exiting.
+    pub(super) fn logout_on_exit(&mut self) {
+        let _ = self.realtime_stop.send(true);
+        self.tasks.abort_all();
+        self.reset_session_ui();
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let _ = self
+            .runtime
+            .block_on(tokio::time::timeout(EXIT_LOGOUT_TIMEOUT, api.logout()));
+        self.state.reset_session();
+    }
+}

@@ -1,0 +1,112 @@
+# mmzero
+
+A lightweight alternative Mattermost GUI client in Rust. The project is in an early stage of development and aims for predictable behavior over long sessions with low memory, CPU, and traffic usage.
+
+## Features
+
+- Connect to a single server and sign in with username and password.
+- User's teams, a unified list of channels and direct messages with "All", "Channels", "Direct", and "Threads" filters; group DMs are supported.
+- The last opened team is remembered and selected on the next sign-in if the user is still a member of it.
+- Channels and conversations are sorted by the time of the last message.
+- Channel history in batches of 50 messages with loading of older ones.
+- Sending text messages, viewing threads and replying in them; send with Ctrl+Enter (Cmd+Enter on macOS). A message with replies has an "N replies" button that opens the thread. Right-clicking a message opens a context menu with "Open thread" (which also opens a thread with no replies) and "Copy message" (copies the full message text).
+- "Threads" filter: all threads the user follows in the selected team, with indicators for unread replies and mentions. Opening a thread shows a dedicated screen with the root message, replies, and a back-to-channel button; the list loads page by page.
+- Real-time updates via the Mattermost WebSocket with reconnection and recovery of missed state.
+- Unread state is taken from Mattermost server state and shown inside the app; the read marker is sent when history is scrolled to the latest messages. The channel badge only counts root messages: thread replies do not "highlight" the channel, while unread replies in followed threads are visible in the "Threads" section.
+- Fast local filtering of the conversation list by title and already-loaded preview; the preview is only taken from opened/updated conversations, without extra requests per channel.
+- The conversation list shows stable colored initial-based avatars; network avatars are not loaded yet.
+- Local date separators and unread separators, jump to latest messages.
+- Scrolling of history, threads, and the channel list with the wheel and keys: ↑/↓ arrows and PageUp/PageDown act on the area under the pointer, and outside the side panels on the channel history; arrows are not captured from the input field. The conversation list can be navigated with the keyboard: ↑/↓ move the selection and scroll the list to it, Enter opens the selected conversation; this works when the pointer is over the list or the list has focus (`Tab`, clicking an empty spot in the list). Keyboard selection differs from the open conversation and does not interfere with clicking. `Ctrl+F` or `/` focus the search field, `Esc` closes the open thread.
+- Next to the input field there is a realtime connection indicator: when the WebSocket is lost, an explanation appears, and space for the indicator is reserved so the field does not shift.
+- Basic Markdown in messages: bold, italic, strikethrough, code, links, lists, quotes, headings, and code blocks. External links open in the browser. Message text can be selected with the mouse and copied (`Ctrl+C`, `Cmd+C` on macOS).
+- Images attached to messages are shown directly in channel history and in threads: JPEG, PNG, GIF (first frame), WebP, and BMP. The thumbnail uses the server preview; clicking opens an overlay and loads the original in the background. Non-images are shown as a line with name and size. Images live only in process memory; the cache is bounded and cleared on logout.
+- Attachments can be downloaded: non-images have a "Download" button, and the image viewer allows saving the original. The file is streamed to the OS downloads folder; existing files are not overwritten, a ` (1)` suffix is added on name collision. The saved path or an error is shown in the status bar.
+- Dark and light themes, font size, and window geometry are saved between launches.
+- The window close button hides the app to the system tray; clicking the icon restores the window. When there are unread messages, the icon turns purple. The "Quit" item in the tray context menu exits the app.
+- Cancellation of stale requests when switching teams, channels, and threads; local history is bounded.
+- Network, authorization, and API errors are shown explicitly; when the session expires, the client returns to the sign-in form and clears session data.
+- The password and session token are stored only in process memory and are not written to files or logs.
+- On explicit sign-out from Mattermost and on app exit, the client attempts to terminate the server-side Mattermost session (`POST /users/logout`); the request is given a short timeout so it does not delay shutdown. Hiding the window to the tray does not end the session.
+
+Uploading files to the server from the client, inline images from Markdown, OpenGraph link previews, SSO, global message search, and joining channels, as well as a long-term history cache, are not yet implemented. The search field in the side panel only filters already-loaded conversations.
+
+## Running from source
+
+Rust 1.85 or newer is required.
+
+```sh
+cargo run
+```
+
+A Linux build needs the system libraries used by `winit`/`glutin`: usually X11 or Wayland and OpenGL. On Debian/Ubuntu:
+
+```sh
+sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev \
+  libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
+```
+
+Enter the server base URL, for example `https://chat.example.org`, a username, and a password. The client adds `/api/v4` itself; if the server is installed in a subdirectory, include it in the base URL, for example `https://example.org/mattermost`.
+
+If no scheme is given, `https://` is used. An `http://…` address is supported, but the sign-in form and header show a warning: the password and conversation are not encrypted in this mode.
+
+## Settings
+
+The settings file is created on first save:
+
+- Linux: `$XDG_CONFIG_HOME/mmzero.ini` or `~/.config/mmzero.ini`;
+- Windows: `%APPDATA%\mmzero\mmzero.ini`;
+- macOS: `~/Library/Application Support/mmzero/mmzero.ini`.
+
+The `MMZERO_CONFIG` variable with an absolute path overrides the file location. On Unix the file is created with `0600` permissions; writes are atomic.
+
+```ini
+[server]
+url=https://chat.example.org
+username=alice
+team_id=abc123def456
+
+[UI]
+FontSize=12
+Theme=dark
+NavWidthPercent=21
+; FontPath=/full/path/to/font.ttf
+
+[Window]
+Width=1180
+Height=760
+X=120
+Y=80
+Maximized=false
+```
+
+The password and token are not stored in the file. `team_id` is the ID of the last opened team; on the next sign-in it is selected automatically if the user is still a member of it, otherwise the first available team opens. `FontSize` is limited to the range `6`–`48`; `Theme` accepts `dark` or `light`. `FontPath` loads a custom TTF font as the main font for regular and monospace text. The window is saved on exit; on the next launch its size, position, and maximized state are restored.
+
+`NavWidthPercent` sets the width of the left panel as a percentage of the window width (allowed `5`–`65`). A new percentage is written when the panel width is changed with the mouse and applied on the next launch; resizing the window itself does not change the saved setting.
+
+The theme and font size can be changed with buttons in the top bar. Invalid INI values are replaced with defaults with a warning in the UI; unknown sections and keys are preserved.
+
+## Downloads
+
+Attachments are saved to `~/Downloads` (on Windows — `%USERPROFILE%\Downloads`) or to the directory from `XDG_DOWNLOAD_DIR`. The `MMZERO_DOWNLOADS` variable with an absolute path or a path from the home directory (`~/Files`) overrides the folder. Downloads run in the background and do not block the UI; the file size is limited to 1 GiB. Files are created with `0600` permissions on Unix. If the download fails, the incomplete file is removed.
+
+## TLS and proxy
+
+HTTP and WebSocket use the system root certificates. This allows connecting to a self-hosted Mattermost with a corporate CA installed in the OS store. HTTP requests honor the system proxy configuration and the standard `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` environment variables. The WebSocket connection does not use a proxy and is established directly, so the server must be reachable without a proxy.
+
+## Limitations
+
+- Only one Mattermost server and one active session are supported at a time.
+- Images are cached only in memory: previews are limited to roughly 48 MiB of textures and 32 images, the overlay original to a single image. After logging out the cache is cleared; images are not saved between launches.
+- Local history is limited to 2000 channel messages and 1000 thread replies; older messages are not cached between launches.
+- Group DMs are shown as an MVP extension and are not a separate priority.
+- Reactions, editing your own messages, uploading files from the client, GIF animation, and OS notifications are not part of the current slice.
+
+## Checks
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-targets
+```
+
+The client does not log tokens, passwords, or message contents. Warnings about settings file issues are printed to stderr.
