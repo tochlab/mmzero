@@ -1403,16 +1403,11 @@ pub struct Channel {
     pub channel_type: String,
     #[serde(default)]
     pub last_post_at: i64,
-    /// Time of the newest top-level message written by a person. The server
-    /// advances `last_post_at` for system posts too, so it cannot be used for
-    /// ordering conversations directly. Until history is known this mirrors
-    /// the server value, then it is corrected from loaded posts.
+    /// Newest post timestamp observed locally, used by the official client's
+    /// recent-activity ordering when it is newer than the server's
+    /// `last_post_at`. Unlike `last_post_at`, this is not serialized.
     #[serde(skip)]
-    pub last_human_root_at: i64,
-    /// Whether [`Self::last_human_root_at`] was confirmed from loaded or
-    /// realtime messages, rather than guessed from the server timestamp.
-    #[serde(skip)]
-    pub sort_time_known: bool,
+    pub latest_post_at: i64,
     #[serde(default)]
     pub total_msg_count: i64,
     #[serde(default)]
@@ -1526,15 +1521,15 @@ impl ChannelUnreadResponse {
 }
 
 impl Channel {
-    /// Time used to order conversations and to show the timestamp in the
-    /// navigation list. Falls back to the server timestamp until the channel's
-    /// history has provided a human root message time.
+    /// Server timestamp used by mmzero's combined "All" tab.
     pub fn sort_timestamp(&self) -> i64 {
-        if self.last_human_root_at > 0 {
-            self.last_human_root_at
-        } else {
-            self.last_post_at
-        }
+        self.last_post_at
+    }
+
+    /// Timestamp used by the official client's "Recent Activity" sorting:
+    /// use the latest locally known post if it is newer than the server value.
+    pub fn recent_activity_timestamp(&self) -> i64 {
+        self.last_post_at.max(self.latest_post_at)
     }
 
     fn is_team_channel(&self) -> bool {
@@ -2409,7 +2404,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(channel.last_post_at, 1_735_000_000_000);
-        assert_eq!(channel.last_human_root_at, 0);
+        assert_eq!(channel.latest_post_at, 0);
         assert_eq!(channel.sort_timestamp(), 1_735_000_000_000);
     }
 

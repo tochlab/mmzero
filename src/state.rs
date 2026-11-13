@@ -819,12 +819,12 @@ impl AppState {
             },
             UiEvent::PostsLoaded(result) => match result {
                 Ok((generation, page)) if generation == self.data_generation => {
-                    let newest_human_root = newest_human_root_at(&page.posts);
+                    let newest_post = newest_post_at(&page.posts);
                     self.posts.can_load_older = page.has_older;
                     self.posts.posts = page.posts;
                     enforce_text_budget(&mut self.posts.posts, MAX_HISTORY_TEXT_BYTES);
                     if let Some(channel_id) = self.selected_channel.clone() {
-                        self.set_channel_sort_time(&channel_id, newest_human_root);
+                        self.set_channel_latest_post_time(&channel_id, newest_post);
                         self.drop_membership_system_posts_from_unread(&channel_id);
                     }
                     self.set_status(format!("Сообщений: {}", self.posts.posts.len()));
@@ -1123,10 +1123,10 @@ impl AppState {
         self.rebuild_labels_and_sort();
     }
 
-    /// Correct the conversation order with the newest real top-level message
-    /// from a freshly loaded history page. The page is the latest one, so its
-    /// human roots are newer than anything already known for the channel.
-    fn set_channel_sort_time(&mut self, channel_id: &str, timestamp: Option<i64>) {
+    /// Record the newest post from a freshly loaded latest-history page. The
+    /// official client uses this only as a correction when it exceeds the
+    /// server's `last_post_at`.
+    fn set_channel_latest_post_time(&mut self, channel_id: &str, timestamp: Option<i64>) {
         let Some(timestamp) = timestamp else {
             return;
         };
@@ -1136,13 +1136,11 @@ impl AppState {
             .iter_mut()
             .chain(self.direct_channels.iter_mut())
             .find(|channel| channel.id == channel_id)
-            && (!channel.sort_time_known || timestamp > channel.last_human_root_at)
+            && timestamp > channel.latest_post_at
         {
-            // A known time newer than the page comes from a realtime message
-            // that arrived while the history request was in flight. Keep it.
-            order_changed = channel.last_human_root_at != timestamp;
-            channel.last_human_root_at = timestamp;
-            channel.sort_time_known = true;
+            order_changed = channel.latest_post_at.max(channel.last_post_at)
+                != timestamp.max(channel.last_post_at);
+            channel.latest_post_at = timestamp;
         }
         if order_changed {
             self.rebuild_labels_and_sort();
@@ -1164,7 +1162,11 @@ impl AppState {
             posts: refreshed,
             has_older,
         } = page;
-        let newest_human_root = newest_human_root_at(&refreshed);
+        let newest_post = newest_post_at(&refreshed);
+        let newest_post_id = refreshed
+            .iter()
+            .max_by_key(|post| post.create_at)
+            .map(|post| post.id.clone());
         let refreshed_ids = refreshed
             .iter()
             .filter(|post| post.root_id.is_empty())
@@ -1221,7 +1223,13 @@ impl AppState {
             self.posts.can_load_older = false;
         }
         enforce_text_budget(&mut self.posts.posts, MAX_HISTORY_TEXT_BYTES);
-        self.set_channel_sort_time(channel_id, newest_human_root);
+        if let Some((timestamp, post_id)) = newest_post.zip(newest_post_id) {
+            let newest_loaded_post_still_exists =
+                self.posts.posts.iter().any(|post| post.id == post_id);
+            if newest_loaded_post_still_exists {
+                self.set_channel_latest_post_time(channel_id, Some(timestamp));
+            }
+        }
     }
 
     fn prepend_older_posts(&mut self, mut older_posts: Vec<Post>) {
@@ -1347,7 +1355,6 @@ impl AppState {
         let root_id = post.root_id.clone();
         let is_root = root_id.is_empty();
         let is_own = self.current_user_id() == Some(post.user_id.as_str());
-        let is_system_post = post.is_system_post();
         let is_membership_system_post = post.is_membership_system_post();
         let active_channel = self.selected_channel.as_deref() == Some(channel_id.as_str());
         // The thread screen keeps its own copy of the root post, so edits have
@@ -1418,22 +1425,22 @@ impl AppState {
             .chain(self.direct_channels.iter_mut())
             .find(|channel| channel.id == channel_id)
         {
-            if !edited && !is_membership_system_post {
+            if !edited {
                 // A post that is not newer than the channel's last known post
                 // is an echo of an existing message (for example a reaction
                 // update), not a new message.
-                is_new_post = create_at > channel.last_post_at;
+                is_new_post = create_at > channel.last_post_at.max(channel.latest_post_at);
+                let previous_sort_time = channel.recent_activity_timestamp();
                 channel.last_post_at = channel.last_post_at.max(create_at);
-                // Only real top-level messages move the conversation. Mattermost
-                // also advances the server timestamp for system posts, and a
-                // thread reply belongs to the separate threads list.
-                if !is_system_post && is_root && create_at >= channel.last_human_root_at {
-                    let order_changed = channel.last_human_root_at != create_at;
-                    channel.last_human_root_at = create_at;
-                    channel.sort_time_known = true;
-                    if order_changed {
-                        self.rebuild_labels_and_sort();
-                    }
+                // The official client's recent-activity sort considers every
+                // post, including system messages and thread replies. Keep the
+                // locally observed maximum because channel.last_post_at from
+                // navigation refreshes can lag.
+                if create_at > channel.latest_post_at {
+                    channel.latest_post_at = create_at;
+                }
+                if previous_sort_time != channel.recent_activity_timestamp() {
+                    self.rebuild_labels_and_sort();
                 }
             }
         }
@@ -1538,9 +1545,6 @@ impl AppState {
     fn apply_own_post(&mut self, post: Post) {
         let channel_id = post.channel_id.clone();
         let create_at = post.create_at;
-        let is_system_post = post.is_system_post();
-        let is_membership_system_post = post.is_membership_system_post();
-        let moves_conversation = !is_system_post && post.root_id.is_empty();
         if !post.root_id.is_empty() {
             if self.selected_channel.as_deref() == Some(channel_id.as_str())
                 && self.thread.selected_thread.as_deref() == Some(post.root_id.as_str())
@@ -1551,23 +1555,22 @@ impl AppState {
             self.insert_root_post(post);
             self.posts.jump_to_latest = true;
         }
+        let mut order_changed = false;
         if let Some(channel) = self
             .channels
             .iter_mut()
             .chain(self.direct_channels.iter_mut())
             .find(|channel| channel.id == channel_id)
         {
-            if !is_membership_system_post {
-                channel.last_post_at = channel.last_post_at.max(create_at);
-                if moves_conversation && create_at >= channel.last_human_root_at {
-                    let order_changed = channel.last_human_root_at != create_at;
-                    channel.last_human_root_at = create_at;
-                    channel.sort_time_known = true;
-                    if order_changed {
-                        self.rebuild_labels_and_sort();
-                    }
-                }
+            let previous_sort_time = channel.recent_activity_timestamp();
+            channel.last_post_at = channel.last_post_at.max(create_at);
+            if create_at > channel.latest_post_at {
+                channel.latest_post_at = create_at;
             }
+            order_changed = previous_sort_time != channel.recent_activity_timestamp();
+        }
+        if order_changed {
+            self.rebuild_labels_and_sort();
         }
     }
 
@@ -1622,48 +1625,23 @@ fn enforce_text_budget(posts: &mut Vec<Post>, budget: usize) {
     }
 }
 
-/// Keeps the locally known ordering when the server list is refreshed.
-///
-/// Mattermost advances `channel.last_post_at` for system posts while their
-/// counters stay unchanged, so a plain replacement reorders conversations
-/// after a reconnect. A newer server timestamp is accepted only when the
-/// channel's root message counter grew, which means a real top-level message
-/// (or at least a counted integration message) was posted. Thread replies grow
-/// `total_msg_count` but not the root counter, so they do not move the channel.
+/// Preserve locally observed recent-post timestamps across navigation reloads,
+/// since channel.last_post_at can be stale while the client is connected.
 fn merge_navigation_times(existing: &[Channel], incoming: &mut [Channel]) {
     for channel in incoming {
         let Some(previous) = existing.iter().find(|old| old.id == channel.id) else {
-            channel.last_human_root_at = channel.last_post_at;
-            channel.sort_time_known = false;
+            channel.latest_post_at = 0;
             continue;
         };
-        let total_grew = channel.total_msg_count > previous.total_msg_count;
-        let root_grew = match (previous.total_msg_count_root, channel.total_msg_count_root) {
-            (Some(old), Some(new)) => new > old,
-            _ => total_grew,
-        };
-        let previous_sort_time = previous.sort_timestamp();
-        if root_grew {
-            // The server timestamp is the best available estimate until the
-            // channel is opened, but it may still include a later system post.
-            channel.last_human_root_at = channel.last_post_at.max(previous_sort_time);
-            channel.sort_time_known = false;
-        } else {
-            channel.last_human_root_at = previous_sort_time;
-            channel.sort_time_known = previous.sort_time_known;
-        }
-        // Keep the locally observed activity for echo detection even when the
-        // server replica is slightly behind.
+        channel.latest_post_at = channel.latest_post_at.max(previous.latest_post_at);
+        // Navigation refreshes can race with locally received posts; do not
+        // let an older server snapshot move the "All" ordering backwards.
         channel.last_post_at = channel.last_post_at.max(previous.last_post_at);
     }
 }
 
-fn newest_human_root_at(posts: &[Post]) -> Option<i64> {
-    posts
-        .iter()
-        .filter(|post| post.root_id.is_empty() && !post.is_system_post())
-        .map(|post| post.create_at)
-        .max()
+fn newest_post_at(posts: &[Post]) -> Option<i64> {
+    posts.iter().map(|post| post.create_at).max()
 }
 
 fn sort_channel_list(channels: &mut [Channel], labels: &HashMap<String, String>) {
@@ -1675,8 +1653,8 @@ fn sort_channel_list(channels: &mut [Channel], labels: &HashMap<String, String>)
     };
     channels.sort_by(|left, right| {
         right
-            .sort_timestamp()
-            .cmp(&left.sort_timestamp())
+            .recent_activity_timestamp()
+            .cmp(&left.recent_activity_timestamp())
             .then_with(|| label(left).cmp(&label(right)))
     });
 }
@@ -1706,8 +1684,7 @@ mod tests {
             name: id.to_owned(),
             channel_type: "O".to_owned(),
             last_post_at,
-            last_human_root_at: last_post_at,
-            sort_time_known: false,
+            latest_post_at: 0,
             total_msg_count: 0,
             total_msg_count_root: Some(0),
             peer_name: None,
@@ -2488,7 +2465,7 @@ mod tests {
     }
 
     #[test]
-    fn membership_system_posts_do_not_move_the_chat() {
+    fn membership_system_posts_update_activity_without_marking_unread() {
         let mut state = state_with_channels();
         let last_post_at = |state: &AppState, channel_id: &str| {
             state
@@ -2512,13 +2489,13 @@ mod tests {
                 false,
             );
         }
-        assert_eq!(last_post_at(&state, "a"), 10);
+        assert_eq!(last_post_at(&state, "a"), 103);
         let order = state
             .channels
             .iter()
             .map(|channel| channel.id.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(order, vec!["b", "a"]);
+        assert_eq!(order, vec!["a", "b"]);
 
         // A real message still moves the conversation.
         state.apply_realtime_post(post("real", "a", 200), false);
@@ -2532,7 +2509,7 @@ mod tests {
     }
 
     #[test]
-    fn only_human_root_posts_move_the_chat() {
+    fn all_posts_move_recent_activity_including_system_and_thread_posts() {
         let mut state = state_with_channels();
         fn order(state: &AppState) -> Vec<&str> {
             state
@@ -2554,11 +2531,11 @@ mod tests {
                 false,
             );
         }
-        assert_eq!(order(&state), vec!["b", "a"]);
+        assert_eq!(order(&state), vec!["a", "b"]);
 
-        // A reply lives in the thread screen and must not bump the channel.
+        // A thread reply also counts as recent activity in the official client.
         state.apply_realtime_post(reply("reply", "root", 150), false);
-        assert_eq!(order(&state), vec!["b", "a"]);
+        assert_eq!(order(&state), vec!["a", "b"]);
 
         // A real top-level message still moves the conversation.
         state.apply_realtime_post(post("real", "a", 200), false);
@@ -2566,7 +2543,24 @@ mod tests {
     }
 
     #[test]
-    fn navigation_refresh_ignores_server_time_from_system_posts() {
+    fn realtime_system_post_updates_last_post_and_recent_activity() {
+        let mut state = state_with_channels();
+        let system = system_post("system", "a", 100, "system_header_change");
+
+        state.apply_realtime_post(system, false);
+
+        let channel = state
+            .channels
+            .iter()
+            .find(|channel| channel.id == "a")
+            .unwrap();
+        assert_eq!(channel.last_post_at, 100);
+        assert_eq!(channel.recent_activity_timestamp(), 100);
+        assert_eq!(state.channels[0].id, "a");
+    }
+
+    #[test]
+    fn all_tab_timestamp_uses_server_last_post_at_after_refresh() {
         let mut state = state_with_channels();
         let sort_time = |state: &AppState| {
             state
@@ -2577,22 +2571,21 @@ mod tests {
                 .sort_timestamp()
         };
 
-        // The server list is newer, but the message counters did not move:
-        // the time came from a system/presence post.
+        // The "All" ordering uses the refreshed server timestamp directly.
         let mut refreshed = channel("a", 300);
         refreshed.total_msg_count = 0;
         refreshed.total_msg_count_root = Some(0);
         state.set_channels(vec![refreshed, channel("b", 20)]);
-        assert_eq!(sort_time(&state), 10);
+        assert_eq!(sort_time(&state), 300);
 
-        // A thread reply grows the total counter but not the root counter.
+        // A later server activity timestamp replaces the previous one.
         let mut reply_only = channel("a", 350);
         reply_only.total_msg_count = 1;
         reply_only.total_msg_count_root = Some(0);
         state.set_channels(vec![reply_only, channel("b", 20)]);
-        assert_eq!(sort_time(&state), 10);
+        assert_eq!(sort_time(&state), 350);
 
-        // A real root message grows the root counter and is accepted.
+        // The latest server timestamp is used even if counters are stale.
         let mut human_root = channel("a", 400);
         human_root.total_msg_count = 2;
         human_root.total_msg_count_root = Some(1);
@@ -2609,7 +2602,26 @@ mod tests {
     }
 
     #[test]
-    fn loaded_history_replaces_server_time_inflated_by_a_system_post() {
+    fn navigation_refresh_preserves_newer_locally_observed_post_for_recent_sort() {
+        let mut state = state_with_channels();
+        state.apply_realtime_post(post("local", "a", 300), false);
+
+        // A stale navigation snapshot cannot roll back locally observed post
+        // timestamps used by Recent Activity ordering.
+        state.set_channels(vec![channel("a", 100), channel("b", 200)]);
+
+        let channel = state
+            .channels
+            .iter()
+            .find(|channel| channel.id == "a")
+            .unwrap();
+        assert_eq!(channel.sort_timestamp(), 300);
+        assert_eq!(channel.recent_activity_timestamp(), 300);
+        assert_eq!(state.channels[0].id, "a");
+    }
+
+    #[test]
+    fn loaded_history_supplies_official_recent_activity_correction_including_system_posts() {
         let mut state = AppState::new(String::new(), String::new());
         state.set_channels(vec![channel("a", 100), channel("b", 70)]);
         state.selected_channel = Some("a".to_owned());
@@ -2632,8 +2644,8 @@ mod tests {
                 .iter()
                 .find(|channel| channel.id == "a")
                 .unwrap()
-                .sort_timestamp(),
-            50
+                .recent_activity_timestamp(),
+            100
         );
         assert_eq!(
             state
@@ -2641,7 +2653,7 @@ mod tests {
                 .iter()
                 .map(|channel| channel.id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["b", "a"]
+            vec!["a", "b"]
         );
     }
 
@@ -2655,8 +2667,7 @@ mod tests {
                 .find(|channel| channel.id == "a")
                 .unwrap();
             channel.last_post_at = 200;
-            channel.last_human_root_at = 200;
-            channel.sort_time_known = true;
+            channel.latest_post_at = 200;
         }
         state.selected_channel = Some("a".to_owned());
 
@@ -2675,7 +2686,7 @@ mod tests {
                 .iter()
                 .find(|channel| channel.id == "a")
                 .unwrap()
-                .sort_timestamp(),
+                .recent_activity_timestamp(),
             200
         );
     }

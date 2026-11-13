@@ -431,7 +431,14 @@ impl App {
                     avatar: avatar_text(&title),
                     title,
                     subtitle,
-                    timestamp: channel.sort_timestamp(),
+                    // "All" follows the server's last_post_at exactly;
+                    // channel and DM tabs follow Mattermost's recent-activity
+                    // comparison with locally loaded posts.
+                    timestamp: if self.navigation_filter == NavigationFilter::All {
+                        channel.sort_timestamp()
+                    } else {
+                        channel.recent_activity_timestamp()
+                    },
                     badge: self.state.unread_for(&channel.id).and_then(unread_badge),
                     selected: self.state.thread.selected_thread.is_none()
                         && self.state.selected_channel.as_deref() == Some(channel.id.as_str()),
@@ -867,6 +874,24 @@ mod tests {
             &direct_channel,
             NavigationFilter::Channels
         ));
+    }
+
+    #[test]
+    fn all_tab_uses_server_timestamp_while_channel_and_direct_tabs_use_recent_activity() {
+        let channel = crate::mattermost::Channel {
+            id: "channel".to_owned(),
+            display_name: "channel".to_owned(),
+            name: "channel".to_owned(),
+            channel_type: "O".to_owned(),
+            last_post_at: 10,
+            latest_post_at: 20,
+            total_msg_count: 0,
+            total_msg_count_root: None,
+            peer_name: None,
+            member_names: Vec::new(),
+        };
+        assert_eq!(channel.sort_timestamp(), 10);
+        assert_eq!(channel.recent_activity_timestamp(), 20);
     }
 
     #[test]
