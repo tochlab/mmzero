@@ -61,7 +61,6 @@ pub(super) enum TaskKind {
     OlderPosts,
     Thread,
     SendPost,
-    MarkSectionRead,
     Threads,
     TrayThreads,
     RefreshPosts,
@@ -78,7 +77,6 @@ impl TaskKind {
             Self::OlderPosts => Some(OperationKind::OlderPosts),
             Self::Thread => Some(OperationKind::Thread),
             Self::SendPost => Some(OperationKind::SendPost),
-            Self::MarkSectionRead => Some(OperationKind::MarkSectionRead),
             Self::Threads
             | Self::TrayThreads
             | Self::RefreshPosts

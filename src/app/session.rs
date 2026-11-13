@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use crate::mattermost::{ApiClient, ApiError, ChannelUnread, THREADS_PAGE_SIZE, UserThread};
+use crate::mattermost::{ApiClient, ApiError, THREADS_PAGE_SIZE, UserThread};
 use crate::state::{LoginData, OperationKind, UiEvent};
 
 use super::App;
@@ -385,49 +385,6 @@ impl App {
         // then so a message that arrived during the interval is not left
         // unmarked while the user is already at the bottom.
         self.events.request_repaint_after(Duration::from_secs(1));
-    }
-
-    pub(super) fn mark_section_read(&mut self, channel_ids: Vec<String>) {
-        let Some(api) = self.state.api.clone() else {
-            return;
-        };
-        // Only channels that still show unread need a request. Before the
-        // first unread snapshot the local state is unknown, so mark them all.
-        let channel_ids = if self.state.unread.unread_initialized {
-            channel_ids
-                .into_iter()
-                .filter(|channel_id| {
-                    self.state
-                        .unread_for(channel_id)
-                        .is_none_or(ChannelUnread::is_unread)
-                })
-                .collect()
-        } else {
-            channel_ids
-        };
-        // The followed-threads list is separate from channel unread state. It
-        // may still contain unread replies, or not be fully loaded yet, so an
-        // empty channel list alone must not skip the thread request.
-        let threads_may_be_unread = !self.state.threads.threads_loaded
-            || self.state.threads.threads_load_failed
-            || self.state.threads.threads_has_more
-            || self.state.threads.threads.iter().any(UserThread::is_unread);
-        if channel_ids.is_empty() && !threads_may_be_unread {
-            return;
-        }
-        self.cancel_task(TaskKind::MarkSectionRead);
-        self.state.begin_operation(OperationKind::MarkSectionRead);
-        self.state.set_status("Помечаем раздел прочитанным…");
-        let team_id = self.state.selected_team.clone();
-        let events = self.sender();
-        self.spawn_task(TaskKind::MarkSectionRead, async move {
-            let channels = api.mark_channels_viewed(&channel_ids).await;
-            let threads = match team_id.as_deref() {
-                Some(team_id) => Some(api.mark_threads_read(team_id).await),
-                None => None,
-            };
-            events.send(UiEvent::SectionMarkedRead { channels, threads });
-        });
     }
 
     pub(super) fn send_post(

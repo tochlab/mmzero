@@ -361,51 +361,6 @@ impl ApiClient {
         Ok(())
     }
 
-    /// Marks every channel as viewed with bounded concurrency. Individual
-    /// failures are reported per channel so one bad channel does not abort the
-    /// whole batch.
-    pub async fn mark_channels_viewed(
-        &self,
-        channel_ids: &[String],
-    ) -> Result<MarkReadReport, ApiError> {
-        use futures_util::stream::{self, StreamExt};
-
-        let user_id = self.current_user_id()?.to_owned();
-        let url = self.endpoint(&format!("channels/members/{user_id}/view"))?;
-        let results = stream::iter(channel_ids.iter().cloned().map(|channel_id| {
-            let url = url.clone();
-            async move {
-                let body = ViewChannel {
-                    channel_id: &channel_id,
-                    prev_channel_id: None,
-                };
-                let result = async {
-                    let response = self
-                        .authorized(self.http.post(url))?
-                        .json(&body)
-                        .send()
-                        .await?;
-                    checked(response).await?;
-                    Ok::<(), ApiError>(())
-                }
-                .await;
-                (channel_id, result)
-            }
-        }))
-        .buffer_unordered(8)
-        .collect::<Vec<_>>()
-        .await;
-
-        let mut report = MarkReadReport::default();
-        for (channel_id, result) in results {
-            match result {
-                Ok(()) => report.succeeded.push(channel_id),
-                Err(error) => report.failed.push((channel_id, error)),
-            }
-        }
-        Ok(report)
-    }
-
     /// Loads the threads the user follows in a team. Threads are ordered by the
     /// last reply; `before` is the root post id of the last thread on the
     /// previous page.
@@ -464,20 +419,6 @@ impl ApiClient {
             threads,
             total: response.total,
         })
-    }
-
-    /// Marks every followed thread in a team as read.
-    pub async fn mark_threads_read(&self, team_id: &str) -> Result<(), ApiError> {
-        let user_id = self.current_user_id()?;
-        let response = self
-            .authorized(
-                self.http
-                    .put(self.endpoint(&format!("users/{user_id}/teams/{team_id}/threads/read"))?),
-            )?
-            .send()
-            .await?;
-        checked(response).await?;
-        Ok(())
     }
 
     /// Marks a followed thread as read up to `timestamp` (milliseconds).
@@ -1529,12 +1470,6 @@ fn count_unread_root_posts(posts: &[Post], since: i64, current_user_id: &str) ->
 pub struct UnreadSnapshot {
     pub states: HashMap<String, ChannelUnread>,
     pub failed: HashSet<String>,
-}
-
-#[derive(Debug, Default)]
-pub struct MarkReadReport {
-    pub succeeded: Vec<String>,
-    pub failed: Vec<(String, ApiError)>,
 }
 
 #[derive(Deserialize, Default)]

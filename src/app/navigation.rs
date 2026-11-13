@@ -170,8 +170,6 @@ impl App {
         let mut team_to_load = None;
         let mut channel_to_load = None;
         let mut thread_to_open = None;
-        let mut mark_all_read = false;
-        let mut logout = false;
         let mut load_more_threads = false;
         let window_width = ctx.screen_rect().width();
         self.rescale_panels_on_window_resize(ctx, window_width);
@@ -190,23 +188,6 @@ impl App {
                 // Long channel and team names must be cut off instead of
                 // widening the panel frame beyond its allocated rectangle.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.heading("mmzero");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.menu_button("⋮", |ui| {
-                            if ui.button("Пометить всё прочитанным").clicked()
-                            {
-                                mark_all_read = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Выйти").clicked() {
-                                logout = true;
-                                ui.close_menu();
-                            }
-                        });
-                    });
-                });
 
                 if teams.len() > 1 {
                     let selected_label = selected_team
@@ -358,24 +339,11 @@ impl App {
         if let Some(team_id) = team_to_load {
             self.handle_action(Action::LoadChannels(team_id));
         }
-        if logout {
-            self.logout();
-        }
         if load_more_threads {
             self.handle_action(Action::LoadMoreThreads);
         }
         if let Some(channel_id) = channel_to_load {
             self.handle_action(Action::LoadPosts(channel_id));
-        }
-        if mark_all_read {
-            let ids = self
-                .state
-                .channels
-                .iter()
-                .chain(self.state.direct_channels.iter())
-                .map(|channel| channel.id.clone())
-                .collect();
-            self.mark_section_read(ids);
         }
         if let Some(thread) = thread_to_open {
             self.open_thread(thread);

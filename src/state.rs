@@ -8,8 +8,8 @@ use crate::display;
 use crate::download::DownloadError;
 use crate::images::{DecodedImage, ImageKey};
 use crate::mattermost::{
-    ApiClient, ApiError, Channel, ChannelUnread, MarkReadReport, PAGE_SIZE, Post, PostsPage,
-    THREADS_PAGE_SIZE, Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserThread,
+    ApiClient, ApiError, Channel, ChannelUnread, PAGE_SIZE, Post, PostsPage, THREADS_PAGE_SIZE,
+    Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserThread,
 };
 
 pub const MAX_HISTORY_POSTS: usize = 2_000;
@@ -34,7 +34,6 @@ pub enum OperationKind {
     Thread,
     OlderPosts,
     SendPost,
-    MarkSectionRead,
 }
 
 pub struct LoginData {
@@ -93,10 +92,6 @@ pub enum UiEvent {
         channel_id: String,
         post_id: String,
         error: ApiError,
-    },
-    SectionMarkedRead {
-        channels: Result<MarkReadReport, ApiError>,
-        threads: Option<Result<(), ApiError>>,
     },
     ThreadsLoaded(Result<(u64, bool, ThreadsPage), ApiError>),
     TrayThreadsUnread(Result<bool, ApiError>),
@@ -1025,85 +1020,6 @@ impl AppState {
                     .last_read_post_by_channel
                     .insert(channel_id, post_id);
                 actions.extend(self.handle_api_error(&error));
-            }
-            UiEvent::SectionMarkedRead { channels, threads } => {
-                let channels_unauthorized = match &channels {
-                    Ok(report) => report
-                        .failed
-                        .iter()
-                        .any(|(_, error)| error.is_unauthorized()),
-                    Err(error) => error.is_unauthorized(),
-                };
-                let threads_unauthorized = matches!(
-                    &threads,
-                    Some(Err(error)) if error.is_unauthorized()
-                );
-                if channels_unauthorized || threads_unauthorized {
-                    actions.extend(self.expire_session());
-                } else {
-                    let mut thread_error = None;
-                    let mut threads_cleared = false;
-                    match threads {
-                        Some(Ok(())) => threads_cleared = true,
-                        Some(Err(error)) if error.is_not_found() => {
-                            // Servers without followed threads have nothing to
-                            // mark; this is not a failure.
-                            threads_cleared = true;
-                        }
-                        Some(Err(error)) => thread_error = Some(error.to_string()),
-                        None => {}
-                    }
-                    if threads_cleared {
-                        let timestamps = self
-                            .threads
-                            .threads
-                            .iter()
-                            .map(|thread| {
-                                (
-                                    thread.id.clone(),
-                                    thread.last_reply_at.max(thread.post.create_at),
-                                )
-                            })
-                            .collect::<Vec<_>>();
-                        for (thread_id, timestamp) in timestamps {
-                            self.threads
-                                .thread_last_read_at
-                                .insert(thread_id, timestamp);
-                        }
-                        for thread in &mut self.threads.threads {
-                            thread.unread_replies = 0;
-                            thread.unread_mentions = 0;
-                            thread.last_viewed_at = thread
-                                .last_viewed_at
-                                .max(thread.last_reply_at.max(thread.post.create_at));
-                        }
-                        actions.push(Action::RefreshTrayThreads);
-                    }
-                    match channels {
-                        Ok(report) => {
-                            for channel_id in &report.succeeded {
-                                self.unread.unread.remove(channel_id);
-                                self.unread.pending_read_channels.remove(channel_id);
-                            }
-                            if !report.failed.is_empty() || thread_error.is_some() {
-                                let mut details = Vec::new();
-                                if !report.failed.is_empty() {
-                                    details.push(format!("каналов: {}", report.failed.len()));
-                                }
-                                if let Some(error) = thread_error {
-                                    details.push(format!("треды: {error}"));
-                                }
-                                self.set_error_status(format!(
-                                    "Не удалось пометить прочитанным — {}",
-                                    details.join("; ")
-                                ));
-                            } else {
-                                self.clear_status();
-                            }
-                        }
-                        Err(error) => actions.extend(self.handle_api_error(&error)),
-                    }
-                }
             }
             UiEvent::ThreadsLoaded(result) => match result {
                 Ok((generation, reset, page)) if generation == self.threads.threads_generation => {
@@ -2437,113 +2353,6 @@ mod tests {
         assert!(state.thread.thread_draft.is_empty());
         assert_eq!(state.thread.thread_posts.len(), 1);
         assert_eq!(state.posts.posts[0].reply_count, 1);
-    }
-
-    #[test]
-    fn section_marked_read_clears_successful_channels_and_reports_failures() {
-        let mut state = state_with_channels();
-        state.unread.unread.insert(
-            "a".to_owned(),
-            ChannelUnread {
-                msg_count: 2,
-                mention_count: 0,
-                last_viewed_at: 0,
-                ..ChannelUnread::default()
-            },
-        );
-        state.unread.unread.insert(
-            "b".to_owned(),
-            ChannelUnread {
-                msg_count: 1,
-                mention_count: 0,
-                last_viewed_at: 0,
-                ..ChannelUnread::default()
-            },
-        );
-        state.unread.pending_read_channels.insert("a".to_owned());
-        let actions = state.apply_event(UiEvent::SectionMarkedRead {
-            channels: Ok(MarkReadReport {
-                succeeded: vec!["a".to_owned()],
-                failed: vec![(
-                    "b".to_owned(),
-                    ApiError::Server {
-                        status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-                        message: "temporary failure".to_owned(),
-                    },
-                )],
-            }),
-            threads: Some(Ok(())),
-        });
-        assert_eq!(actions, vec![Action::RefreshTrayThreads]);
-        assert!(state.unread_for("a").is_none());
-        assert!(state.unread_for("b").is_some());
-        assert!(!state.unread.pending_read_channels.contains("a"));
-        assert!(state.status.contains("Не удалось"));
-    }
-
-    #[test]
-    fn unauthorized_section_mark_expires_the_session() {
-        let mut state = state_with_channels();
-        let actions = state.apply_event(UiEvent::SectionMarkedRead {
-            channels: Ok(MarkReadReport {
-                succeeded: Vec::new(),
-                failed: vec![("a".to_owned(), ApiError::Unauthorized)],
-            }),
-            threads: Some(Ok(())),
-        });
-        assert_eq!(actions, vec![Action::ExpireSession]);
-        assert!(state.api.is_none());
-    }
-
-    #[test]
-    fn section_mark_clears_thread_unread_when_the_server_accepts() {
-        let mut state = state_with_channels();
-        state.threads.threads = vec![user_thread("t1", "a", 20), user_thread("t2", "a", 30)];
-        state.threads.threads.push(UserThread {
-            unread_replies: 0,
-            unread_mentions: 0,
-            ..user_thread("t3", "a", 40)
-        });
-
-        let actions = state.apply_event(UiEvent::SectionMarkedRead {
-            channels: Ok(MarkReadReport {
-                succeeded: vec!["a".to_owned()],
-                failed: Vec::new(),
-            }),
-            threads: Some(Ok(())),
-        });
-
-        assert_eq!(actions, vec![Action::RefreshTrayThreads]);
-        assert!(state.unread_for("a").is_none());
-        assert!(
-            state
-                .threads
-                .threads
-                .iter()
-                .all(|thread| !thread.is_unread())
-        );
-        assert_eq!(
-            state.threads.thread_last_read_at.get("t1").copied(),
-            Some(20)
-        );
-        assert!(state.status.is_empty());
-    }
-
-    #[test]
-    fn section_mark_treats_a_missing_threads_endpoint_as_success() {
-        let mut state = state_with_channels();
-        state.threads.threads = vec![user_thread("t1", "a", 20)];
-
-        let actions = state.apply_event(UiEvent::SectionMarkedRead {
-            channels: Ok(MarkReadReport::default()),
-            threads: Some(Err(ApiError::Server {
-                status: reqwest::StatusCode::NOT_FOUND,
-                message: "not found".to_owned(),
-            })),
-        });
-
-        assert_eq!(actions, vec![Action::RefreshTrayThreads]);
-        assert!(!state.threads.threads[0].is_unread());
     }
 
     #[test]
