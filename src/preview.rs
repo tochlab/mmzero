@@ -41,9 +41,10 @@ impl PreviewCache {
     }
 
     /// Record the preview carried by `post` for `channel_id`, skipping thread
-    /// roots, which are never shown as a conversation summary.
+    /// replies and system posts (join/leave and other presence-like notices),
+    /// which are never shown as a conversation summary.
     pub fn record(&mut self, channel_id: &str, post: &Post) {
-        if post.root_id.is_empty() {
+        if post.root_id.is_empty() && !post.is_system_post() {
             self.insert(
                 channel_id.to_owned(),
                 CachedPreview {
@@ -188,6 +189,15 @@ mod tests {
         cache.insert("c".to_owned(), preview("old", 10));
         cache.record("c", &regular_post("new", 10));
         assert_eq!(cache.get("c").unwrap().post_id, "new");
+    }
+
+    #[test]
+    fn system_posts_are_never_cached_as_preview() {
+        let mut cache = PreviewCache::default();
+        let mut post = regular_post("join", 50);
+        post.post_type = "system_join_channel".to_owned();
+        cache.record("c", &post);
+        assert!(cache.get("c").is_none());
     }
 
     #[test]

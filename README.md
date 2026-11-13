@@ -7,7 +7,7 @@ A lightweight alternative Mattermost GUI client in Rust. The project is in an ea
 - Connect to a single server and sign in with username and password.
 - User's teams, a unified list of channels and direct messages with "All", "Channels", "Direct", and "Threads" filters; group DMs are supported.
 - The last opened team is remembered and selected on the next sign-in if the user is still a member of it.
-- Channels and conversations are sorted by the time of the last message.
+- Channels and conversations are sorted by the time of the last non-system top-level message. System notices (join/leave, presence-like membership events, and other `system_*` posts) and thread replies do not reorder the list.
 - Channel history in batches of 50 messages with loading of older ones.
 - Sending text messages, viewing threads and replying in them; send with Ctrl+Enter (Cmd+Enter on macOS). A message with replies has an "N replies" button that opens the thread. Right-clicking a message opens a context menu with "Open thread" (which also opens a thread with no replies) and "Copy message" (copies the full message text).
 - "Threads" filter: all threads the user follows in the selected team, with indicators for unread replies and mentions. Opening a thread shows a dedicated screen with the root message, replies, and a back-to-channel button; the list loads page by page.

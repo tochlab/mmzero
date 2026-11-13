@@ -463,7 +463,7 @@ impl App {
                     avatar: avatar_text(&title),
                     title,
                     subtitle,
-                    timestamp: channel.last_post_at,
+                    timestamp: channel.sort_timestamp(),
                     badge: self.state.unread_for(&channel.id).and_then(unread_badge),
                     selected: self.state.thread.selected_thread.is_none()
                         && self.state.selected_channel.as_deref() == Some(channel.id.as_str()),
