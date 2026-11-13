@@ -1162,9 +1162,17 @@ impl AppState {
             posts: refreshed,
             has_older,
         } = page;
-        let newest_post = newest_post_at(&refreshed);
+        // Only root posts count towards the channel's recent-activity time;
+        // thread replies live in threads and would otherwise reorder the
+        // channel around activity that is not part of it.
+        let newest_post = newest_post_at(&refreshed).filter(|timestamp| {
+            refreshed
+                .iter()
+                .any(|post| post.root_id.is_empty() && post.create_at == *timestamp)
+        });
         let newest_post_id = refreshed
             .iter()
+            .filter(|post| post.root_id.is_empty())
             .max_by_key(|post| post.create_at)
             .map(|post| post.id.clone());
         let refreshed_ids = refreshed
@@ -1430,17 +1438,23 @@ impl AppState {
                 // is an echo of an existing message (for example a reaction
                 // update), not a new message.
                 is_new_post = create_at > channel.last_post_at.max(channel.latest_post_at);
-                let previous_sort_time = channel.recent_activity_timestamp();
-                channel.last_post_at = channel.last_post_at.max(create_at);
-                // The official client's recent-activity sort considers every
-                // post, including system messages and thread replies. Keep the
-                // locally observed maximum because channel.last_post_at from
-                // navigation refreshes can lag.
-                if create_at > channel.latest_post_at {
-                    channel.latest_post_at = create_at;
-                }
-                if previous_sort_time != channel.recent_activity_timestamp() {
-                    self.rebuild_labels_and_sort();
+                // A thread reply does not belong to a team channel: it lives in
+                // the thread and must not move the channel's recent-activity
+                // ordering. Direct conversations are the exception, where every
+                // reply is still a message in that chat.
+                if is_root || channel.channel_type == "D" {
+                    let previous_sort_time = channel.recent_activity_timestamp();
+                    channel.last_post_at = channel.last_post_at.max(create_at);
+                    // The official client's recent-activity sort considers
+                    // every top-level post, including system messages. Keep the
+                    // locally observed maximum because channel.last_post_at
+                    // from navigation refreshes can lag.
+                    if create_at > channel.latest_post_at {
+                        channel.latest_post_at = create_at;
+                    }
+                    if previous_sort_time != channel.recent_activity_timestamp() {
+                        self.rebuild_labels_and_sort();
+                    }
                 }
             }
         }
@@ -1545,7 +1559,8 @@ impl AppState {
     fn apply_own_post(&mut self, post: Post) {
         let channel_id = post.channel_id.clone();
         let create_at = post.create_at;
-        if !post.root_id.is_empty() {
+        let is_root = post.root_id.is_empty();
+        if !is_root {
             if self.selected_channel.as_deref() == Some(channel_id.as_str())
                 && self.thread.selected_thread.as_deref() == Some(post.root_id.as_str())
             {
@@ -1562,12 +1577,16 @@ impl AppState {
             .chain(self.direct_channels.iter_mut())
             .find(|channel| channel.id == channel_id)
         {
-            let previous_sort_time = channel.recent_activity_timestamp();
-            channel.last_post_at = channel.last_post_at.max(create_at);
-            if create_at > channel.latest_post_at {
-                channel.latest_post_at = create_at;
+            // A thread reply does not move a team channel's recent-activity
+            // ordering; direct conversations still treat every reply as part.
+            if is_root || channel.channel_type == "D" {
+                let previous_sort_time = channel.recent_activity_timestamp();
+                channel.last_post_at = channel.last_post_at.max(create_at);
+                if create_at > channel.latest_post_at {
+                    channel.latest_post_at = create_at;
+                }
+                order_changed = previous_sort_time != channel.recent_activity_timestamp();
             }
-            order_changed = previous_sort_time != channel.recent_activity_timestamp();
         }
         if order_changed {
             self.rebuild_labels_and_sort();
@@ -2509,7 +2528,7 @@ mod tests {
     }
 
     #[test]
-    fn all_posts_move_recent_activity_including_system_and_thread_posts() {
+    fn top_level_posts_move_recent_activity_but_thread_replies_do_not() {
         let mut state = state_with_channels();
         fn order(state: &AppState) -> Vec<&str> {
             state
@@ -2533,13 +2552,46 @@ mod tests {
         }
         assert_eq!(order(&state), vec!["a", "b"]);
 
-        // A thread reply also counts as recent activity in the official client.
+        // A thread reply must not move a team channel's recent-activity
+        // ordering: it belongs to the thread, not the channel.
         state.apply_realtime_post(reply("reply", "root", 150), false);
         assert_eq!(order(&state), vec!["a", "b"]);
+        let channel_a = state
+            .channels
+            .iter()
+            .find(|channel| channel.id == "a")
+            .unwrap();
+        assert_eq!(channel_a.recent_activity_timestamp(), 102);
 
         // A real top-level message still moves the conversation.
         state.apply_realtime_post(post("real", "a", 200), false);
         assert_eq!(order(&state), vec!["a", "b"]);
+        let channel_a = state
+            .channels
+            .iter()
+            .find(|channel| channel.id == "a")
+            .unwrap();
+        assert_eq!(channel_a.recent_activity_timestamp(), 200);
+    }
+
+    #[test]
+    fn direct_conversation_thread_reply_still_moves_recent_activity() {
+        let mut state = state_with_channels();
+        assert_eq!(state.direct_channels[0].id, "dm");
+        assert_eq!(state.direct_channels[0].recent_activity_timestamp(), 5);
+
+        // In a direct conversation every reply is still a message in that chat,
+        // so it keeps moving the conversation's recent-activity ordering.
+        let mut dm_reply = reply("dm-reply", "root", 60);
+        dm_reply.channel_id = "dm".to_owned();
+        state.apply_realtime_post(dm_reply, false);
+
+        let dm = state
+            .direct_channels
+            .iter()
+            .find(|channel| channel.id == "dm")
+            .unwrap();
+        assert_eq!(dm.recent_activity_timestamp(), 60);
     }
 
     #[test]
