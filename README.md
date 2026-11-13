@@ -49,6 +49,16 @@ Enter the server base URL, for example `https://chat.example.org`, a username, a
 
 If no scheme is given, `https://` is used. An `http://…` address is supported, but the sign-in form and header show a warning: the password and conversation are not encrypted in this mode.
 
+## Release builds
+
+Pushing a tag such as `v0.1.0` builds the release packages and attaches them to the GitHub Release. The tag must match the `version` in `Cargo.toml`, otherwise the workflow fails before building.
+
+- `mmzero-<version>-linux-x86_64.tar.gz` — the binary plus `README.md` and `LICENSE`;
+- `mmzero-<version>-windows-x86_64.zip` — the same for Windows;
+- `SHA256SUMS` — checksums for both archives.
+
+The Linux package is built on Ubuntu 22.04 and requires X11 or Wayland and OpenGL libraries at runtime. The Windows executable is built as a GUI application and does not open a console window. Running the workflow manually (`workflow_dispatch`) builds the archives as workflow artifacts without publishing a release.
+
 ## Settings
 
 The settings file is created on first save:
