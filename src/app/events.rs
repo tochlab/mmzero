@@ -62,6 +62,7 @@ pub(super) enum TaskKind {
     Thread,
     SendPost,
     Threads,
+    TrayThreads,
     RefreshPosts,
     Unread,
     Navigation,
@@ -76,7 +77,11 @@ impl TaskKind {
             Self::OlderPosts => Some(OperationKind::OlderPosts),
             Self::Thread => Some(OperationKind::Thread),
             Self::SendPost => Some(OperationKind::SendPost),
-            Self::Threads | Self::RefreshPosts | Self::Unread | Self::Navigation => None,
+            Self::Threads
+            | Self::TrayThreads
+            | Self::RefreshPosts
+            | Self::Unread
+            | Self::Navigation => None,
         }
     }
 }
@@ -217,8 +222,9 @@ impl App {
                         }
                     }
                 }
-                UiEvent::PostsRefreshed(Ok((generation, page))) => {
+                UiEvent::PostsRefreshed(Ok((generation, refresh_generation, page))) => {
                     if *generation == self.state.data_generation
+                        && *refresh_generation == self.state.refresh_generation
                         && let Some(channel_id) = self.state.selected_channel.clone()
                     {
                         for post in &page.posts {
@@ -263,6 +269,9 @@ impl App {
             if let Some(generation) = starting_login
                 && generation == self.state.login_generation
             {
+                // Drop the password editor's undo history, which may hold
+                // copies of the secret.
+                ui::clear_text_edit_state(&self.events.ctx, egui::Id::new(ui::LOGIN_PASSWORD_ID));
                 self.start_realtime();
             }
             self.refresh_read_markers();
@@ -302,6 +311,7 @@ impl App {
             Action::LoadOlderThread => self.load_older_thread(),
             Action::RefreshPosts(channel_id) => self.refresh_posts(channel_id),
             Action::RefreshUnread => self.refresh_unread(),
+            Action::RefreshTrayThreads => self.refresh_tray_threads(),
             Action::RefreshNavigation => self.refresh_navigation(),
             Action::MarkChannelRead {
                 channel_id,

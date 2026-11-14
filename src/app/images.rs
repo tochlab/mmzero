@@ -9,7 +9,7 @@ use eframe::egui;
 
 use crate::images::{DecodedImage, ImageKey, ImageSlot, decode_image, fit_attachment_size};
 use crate::mattermost::{ApiClient, ApiError, FileAttachment, FileVariant};
-use crate::state::{Action, UiEvent};
+use crate::state::{Action, SESSION_EXPIRED_MESSAGE, UiEvent};
 
 use super::App;
 
@@ -108,8 +108,7 @@ impl App {
                 }
                 if unauthorized {
                     self.state.reset_session();
-                    self.state
-                        .set_error_status("Сессия Mattermost истекла. Войдите снова.");
+                    self.state.set_error_status(SESSION_EXPIRED_MESSAGE);
                     self.handle_action(Action::ExpireSession);
                 }
             }
@@ -175,14 +174,14 @@ impl App {
 
             let (preview_texture, placeholder) = match images.slot(&viewer.preview) {
                 ImageSlot::Ready(texture) => (Some(texture), None),
-                ImageSlot::Failed => (None, Some("Не удалось загрузить предпросмотр")),
-                ImageSlot::Loading | ImageSlot::Missing => (None, Some("Загрузка изображения…")),
+                ImageSlot::Failed => (None, Some("Failed to load preview")),
+                ImageSlot::Loading | ImageSlot::Missing => (None, Some("Loading image…")),
             };
             let texture = viewer.original_texture.as_ref().or(preview_texture);
             let original_status = match (viewer.original_texture.is_some(), viewer.original_state) {
                 (true, _) | (false, OriginalState::Ready) => None,
-                (false, OriginalState::Loading) => Some("Загрузка оригинала…"),
-                (false, OriginalState::Failed) => Some("Оригинал недоступен, показан предпросмотр"),
+                (false, OriginalState::Loading) => Some("Loading original…"),
+                (false, OriginalState::Failed) => Some("Original unavailable; showing preview"),
             };
             // Fit the image to the screen once, before the modal lays out its
             // contents. The width is needed both for the image widget and for
@@ -209,12 +208,12 @@ impl App {
                     ui.set_max_width((screen.width() - 80.0).max(200.0));
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Закрыть").clicked() {
+                            if ui.button("Close").clicked() {
                                 close = true;
                             }
                             if ui
-                                .button("Скачать")
-                                .on_hover_text("Сохранить оригинал в папку загрузок")
+                                .button("Download")
+                                .on_hover_text("Save the original to the downloads folder")
                                 .clicked()
                             {
                                 download = Some(viewer.file.clone());

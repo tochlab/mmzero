@@ -99,10 +99,10 @@ pub(crate) fn summary(post: &Post) -> &str {
         .iter()
         .any(|file| file.is_displayable_image())
     {
-        return "Изображение";
+        return "Image";
     }
     if !post.metadata.files.is_empty() || !post.file_ids.is_empty() {
-        return "Вложение";
+        return "Attachment";
     }
     &post.message
 }
@@ -232,10 +232,10 @@ mod tests {
     fn attachment_only_posts_get_a_useful_preview() {
         let mut cache = PreviewCache::default();
         cache.record("image", &attachment_only_post("image", "image/png"));
-        assert_eq!(cache.get("image").unwrap().message, "Изображение");
+        assert_eq!(cache.get("image").unwrap().message, "Image");
 
         cache.record("file", &attachment_only_post("file", "application/pdf"));
-        assert_eq!(cache.get("file").unwrap().message, "Вложение");
+        assert_eq!(cache.get("file").unwrap().message, "Attachment");
     }
 
     #[test]
@@ -254,7 +254,7 @@ mod tests {
         let mut post = regular_post("post", 10);
         post.message.clear();
         post.file_ids.push("file-id".to_owned());
-        assert_eq!(summary(&post), "Вложение");
+        assert_eq!(summary(&post), "Attachment");
     }
 
     #[test]

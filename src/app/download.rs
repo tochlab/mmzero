@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::download::DownloadError;
 use crate::mattermost::FileAttachment;
-use crate::state::{Action, UiEvent};
+use crate::state::{Action, SESSION_EXPIRED_MESSAGE, UiEvent};
 
 use super::App;
 
@@ -29,7 +29,7 @@ impl App {
         let file_id = file.id.clone();
         let event_file_id = file_id.clone();
         let file_name = file.display_name().to_owned();
-        self.state.set_status(format!("Скачивание: {file_name}…"));
+        self.state.set_status(format!("Downloading {file_name}…"));
         let events = self.sender();
         let handle = self.runtime.spawn(async move {
             let result = crate::download::save_attachment(&api, &file, &dir).await;
@@ -53,16 +53,15 @@ impl App {
         match result {
             Ok(path) => self
                 .state
-                .set_status(format!("Файл сохранён: {}", path.display())),
+                .set_status(format!("File saved: {}", path.display())),
             Err(error) if error.is_unauthorized() => {
                 self.state.reset_session();
-                self.state
-                    .set_error_status("Сессия Mattermost истекла. Войдите снова.");
+                self.state.set_error_status(SESSION_EXPIRED_MESSAGE);
                 self.handle_action(Action::ExpireSession);
             }
             Err(error) => self
                 .state
-                .set_error_status(format!("Не удалось скачать «{file_name}»: {error}")),
+                .set_error_status(format!("Failed to download \"{file_name}\": {error}")),
         }
     }
 }

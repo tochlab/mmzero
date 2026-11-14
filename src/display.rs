@@ -29,27 +29,22 @@ pub fn channel_display_label(channel: &Channel) -> String {
         "D" => channel
             .peer_name
             .clone()
-            .unwrap_or_else(|| "Личный диалог".to_owned()),
+            .unwrap_or_else(|| "Direct message".to_owned()),
         "G" if !channel.member_names.is_empty() => channel.member_names.join(", "),
-        "G" => "Групповой чат".to_owned(),
+        "G" => "Group chat".to_owned(),
         _ if !channel.display_name.trim().is_empty() => channel.display_name.trim().to_owned(),
         _ if !channel.name.trim().is_empty() => format_channel_name(channel.name.trim()),
-        _ => "Без названия".to_owned(),
+        _ => "Untitled".to_owned(),
     }
 }
 
-/// Russian plural form for "ответ" with the number attached.
+/// Plural form for "reply" with the number attached (English: "N replies").
 pub fn reply_count_label(count: i64) -> String {
-    let word = if (11..=14).contains(&(count % 100)) {
-        "ответов"
+    if count == 1 {
+        "1 reply".to_owned()
     } else {
-        match count % 10 {
-            1 => "ответ",
-            2..=4 => "ответа",
-            _ => "ответов",
-        }
-    };
-    format!("{count} {word}")
+        format!("{count} replies")
+    }
 }
 
 /// Human-readable attachment size. Empty string is returned for unknown sizes
@@ -58,7 +53,7 @@ pub fn format_file_size(bytes: i64) -> String {
     if bytes <= 0 {
         return String::new();
     }
-    const UNITS: [&str; 4] = ["Б", "КиБ", "МиБ", "ГиБ"];
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
     let mut value = bytes as f64;
     let mut unit = 0;
     while value >= 1024.0 && unit + 1 < UNITS.len() {
@@ -195,25 +190,25 @@ mod tests {
     fn formats_attachment_sizes() {
         assert_eq!(format_file_size(0), "");
         assert_eq!(format_file_size(-5), "");
-        assert_eq!(format_file_size(512), "512 Б");
-        assert_eq!(format_file_size(1536), "1.5 КиБ");
-        assert_eq!(format_file_size(2 * 1024 * 1024), "2.0 МиБ");
+        assert_eq!(format_file_size(512), "512 B");
+        assert_eq!(format_file_size(1536), "1.5 KiB");
+        assert_eq!(format_file_size(2 * 1024 * 1024), "2.0 MiB");
     }
 
     #[test]
     fn reply_count_is_declined_in_russian() {
-        assert_eq!(reply_count_label(0), "0 ответов");
-        assert_eq!(reply_count_label(1), "1 ответ");
-        assert_eq!(reply_count_label(2), "2 ответа");
-        assert_eq!(reply_count_label(4), "4 ответа");
-        assert_eq!(reply_count_label(5), "5 ответов");
-        assert_eq!(reply_count_label(11), "11 ответов");
-        assert_eq!(reply_count_label(12), "12 ответов");
-        assert_eq!(reply_count_label(14), "14 ответов");
-        assert_eq!(reply_count_label(21), "21 ответ");
-        assert_eq!(reply_count_label(22), "22 ответа");
-        assert_eq!(reply_count_label(25), "25 ответов");
-        assert_eq!(reply_count_label(111), "111 ответов");
-        assert_eq!(reply_count_label(121), "121 ответ");
+        assert_eq!(reply_count_label(0), "0 replies");
+        assert_eq!(reply_count_label(1), "1 reply");
+        assert_eq!(reply_count_label(2), "2 replies");
+        assert_eq!(reply_count_label(4), "4 replies");
+        assert_eq!(reply_count_label(5), "5 replies");
+        assert_eq!(reply_count_label(11), "11 replies");
+        assert_eq!(reply_count_label(12), "12 replies");
+        assert_eq!(reply_count_label(14), "14 replies");
+        assert_eq!(reply_count_label(21), "21 replies");
+        assert_eq!(reply_count_label(22), "22 replies");
+        assert_eq!(reply_count_label(25), "25 replies");
+        assert_eq!(reply_count_label(111), "111 replies");
+        assert_eq!(reply_count_label(121), "121 replies");
     }
 }

@@ -8,6 +8,16 @@ const COMPOSER_PANEL_EXTRA: f32 = 12.0;
 const COMPOSER_STATUS_ROW_HEIGHT: f32 = 18.0;
 /// Shared egui state ID for channel and thread composers.
 pub const COMPOSER_PANEL_ID: &str = "message-composer";
+/// Egui state ID of the login password field. Its state is reset after a
+/// successful login so the text editor's undo history does not keep copies of
+/// the password.
+pub const LOGIN_PASSWORD_ID: &str = "login-password";
+
+/// Resets a text editor's undo state (cursor and undoer) so a secret typed
+/// into it is not retained in egui's temporary memory.
+pub fn clear_text_edit_state(ctx: &egui::Context, id: egui::Id) {
+    egui::TextEdit::store_state(ctx, id, egui::widgets::text_edit::TextEditState::default());
+}
 
 /// Initial height for a bottom panel that holds [`composer_row`].
 ///
@@ -163,8 +173,8 @@ mod tests {
                                 let _ = composer_row(
                                     ui,
                                     &mut draft,
-                                    "Ответить в треде…",
-                                    "Ответить",
+                                    "Reply in thread…",
+                                    "Reply",
                                     true,
                                     false,
                                 );
@@ -202,8 +212,7 @@ mod tests {
                         egui::Frame::new()
                             .inner_margin(egui::Margin::symmetric(8, 6))
                             .show(ui, |ui| {
-                                let _ =
-                                    composer_row(ui, draft, "Написать…", "Отправить", true, false);
+                                let _ = composer_row(ui, draft, "Write…", "Send", true, false);
                             });
                     });
                 panel_height = response.response.rect.height();
@@ -242,15 +251,15 @@ mod tests {
                 let panel = egui::TopBottomPanel::bottom(COMPOSER_PANEL_ID)
                     .default_height(composer_panel_height(ctx))
                     .show(ctx, |ui| {
-                        let _ = composer_row(ui, draft, hint, "Отправить", true, false);
+                        let _ = composer_row(ui, draft, hint, "Send", true, false);
                     });
                 panel_height = panel.response.rect.height();
             });
             panel_height
         };
 
-        let channel_height = draw(&ctx, "Написать…", &mut draft);
-        let thread_height = draw(&ctx, "Ответить…", &mut draft);
+        let channel_height = draw(&ctx, "Write…", &mut draft);
+        let thread_height = draw(&ctx, "Reply…", &mut draft);
 
         assert_eq!(channel_height, thread_height);
         assert_eq!(

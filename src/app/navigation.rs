@@ -191,7 +191,7 @@ impl App {
                         .as_deref()
                         .and_then(|id| teams.iter().find(|team| team.id == id))
                         .map(display::team_label)
-                        .unwrap_or("Выберите команду");
+                        .unwrap_or("Select a team");
                     egui::ComboBox::from_id_salt("team-picker")
                         .selected_text(selected_label)
                         .width(ui.available_width())
@@ -220,7 +220,7 @@ impl App {
                 let search_response = ui.add(
                     egui::TextEdit::singleline(&mut self.navigation_search)
                         .id(egui::Id::new("conversation-search"))
-                        .hint_text("Поиск разговоров")
+                        .hint_text("Search conversations")
                         .desired_width(f32::INFINITY),
                 );
                 if search_response.changed() {
@@ -235,13 +235,13 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     for (label, candidate, count) in [
                         (
-                            "Все",
+                            "All",
                             NavigationFilter::All,
                             channels_unread + direct_unread,
                         ),
-                        ("Каналы", NavigationFilter::Channels, channels_unread),
-                        ("Личные", NavigationFilter::Direct, direct_unread),
-                        ("Треды", NavigationFilter::Threads, threads_unread),
+                        ("Channels", NavigationFilter::Channels, channels_unread),
+                        ("Direct", NavigationFilter::Direct, direct_unread),
+                        ("Threads", NavigationFilter::Threads, threads_unread),
                     ] {
                         let selected = filter == candidate;
                         let text = if count > 0 {
@@ -332,7 +332,7 @@ impl App {
                             && self.state.threads.threads_has_more
                         {
                             ui.add_space(4.0);
-                            if ui.button("Показать ещё треды").clicked() {
+                            if ui.button("Show more threads").clicked() {
                                 load_more_threads = true;
                             }
                         }
@@ -413,7 +413,7 @@ impl App {
                     .map(|preview| {
                         let author =
                             if preview.user_id == self.state.current_user_id().unwrap_or("") {
-                                "Вы".to_owned()
+                                "You".to_owned()
                             } else {
                                 preview.username.clone()
                             };
@@ -425,9 +425,9 @@ impl App {
                     .filter(|subtitle| !subtitle.is_empty())
                     .unwrap_or_else(|| ConversationSubtitle {
                         text: match channel.channel_type.as_str() {
-                            "D" => "Личное сообщение".to_owned(),
-                            "G" => "Групповой чат".to_owned(),
-                            _ => "Канал".to_owned(),
+                            "D" => "Direct message".to_owned(),
+                            "G" => "Group chat".to_owned(),
+                            _ => "Channel".to_owned(),
                         },
                         ..ConversationSubtitle::default()
                     });
@@ -459,7 +459,7 @@ impl App {
             let prompt = message_preview(preview::summary(&thread.post));
             let title = if prompt.is_empty() {
                 if channel.is_empty() {
-                    "Без названия".to_owned()
+                    "Untitled".to_owned()
                 } else {
                     channel.to_owned()
                 }
@@ -709,19 +709,19 @@ fn navigation_empty_label(
 ) -> &'static str {
     if busy {
         return match filter {
-            NavigationFilter::Threads if !threads_loaded => "Загрузка тредов…",
-            _ => "Загрузка…",
+            NavigationFilter::Threads if !threads_loaded => "Loading threads…",
+            _ => "Loading…",
         };
     }
     if has_search {
-        return "Ничего не найдено";
+        return "Nothing found";
     }
     match filter {
-        NavigationFilter::Threads if !threads_loaded => "Загрузка тредов…",
-        NavigationFilter::Threads => "Тредов пока нет",
-        NavigationFilter::Direct => "Личных диалогов пока нет",
-        NavigationFilter::Channels => "Каналов пока нет",
-        NavigationFilter::All => "Здесь пока пусто",
+        NavigationFilter::Threads if !threads_loaded => "Loading threads…",
+        NavigationFilter::Threads => "No threads yet",
+        NavigationFilter::Direct => "No direct conversations yet",
+        NavigationFilter::Channels => "No channels yet",
+        NavigationFilter::All => "Nothing here yet",
     }
 }
 
@@ -892,7 +892,7 @@ mod tests {
         }));
         assert!(
             !navigation_filter_matches(&thread, NavigationFilter::All),
-            "threads must NOT appear in the \"Все\" (All) tab"
+            "threads must NOT appear in the \"All\" (All) tab"
         );
         assert!(navigation_filter_matches(
             &thread,
@@ -1054,39 +1054,36 @@ mod tests {
         use NavigationFilter as F;
         assert_eq!(
             navigation_empty_label(F::Threads, false, false, false),
-            "Загрузка тредов…"
+            "Loading threads…"
         );
         assert_eq!(
             navigation_empty_label(F::Threads, true, false, false),
-            "Тредов пока нет"
+            "No threads yet"
         );
         assert_eq!(
             navigation_empty_label(F::Direct, true, false, false),
-            "Личных диалогов пока нет"
+            "No direct conversations yet"
         );
         assert_eq!(
             navigation_empty_label(F::Channels, true, false, false),
-            "Каналов пока нет"
+            "No channels yet"
         );
         assert_eq!(
             navigation_empty_label(F::All, true, false, false),
-            "Здесь пока пусто"
+            "Nothing here yet"
         );
         assert_eq!(
             navigation_empty_label(F::All, true, true, false),
-            "Загрузка…"
+            "Loading…"
         );
         assert_eq!(
             navigation_empty_label(F::Threads, false, true, true),
-            "Загрузка тредов…"
+            "Loading threads…"
         );
-        assert_eq!(
-            navigation_empty_label(F::All, true, true, true),
-            "Загрузка…"
-        );
+        assert_eq!(navigation_empty_label(F::All, true, true, true), "Loading…");
         assert_eq!(
             navigation_empty_label(F::All, true, false, true),
-            "Ничего не найдено"
+            "Nothing found"
         );
     }
 

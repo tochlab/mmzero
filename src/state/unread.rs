@@ -1,0 +1,199 @@
+use super::*;
+
+impl AppState {
+    pub fn tray_has_unread(&self) -> bool {
+        let team_unread = self.channels.iter().any(|channel| {
+            self.unread
+                .unread
+                .get(&channel.id)
+                .is_some_and(|unread| unread.is_unread())
+        });
+        let direct_unread = self.direct_channels.iter().any(|channel| {
+            channel.channel_type == "D"
+                && self
+                    .unread
+                    .unread
+                    .get(&channel.id)
+                    .is_some_and(|unread| unread.has_unread_all())
+        });
+        let thread_unread = match self.threads.tray_signal {
+            TraySignal::Unread => true,
+            TraySignal::Read => false,
+            TraySignal::Unknown => self.threads.threads.iter().any(UserThread::is_unread),
+        };
+        team_unread || direct_unread || thread_unread
+    }
+
+    /// Counts of unread conversations split by navigation tab: `(channels,
+    /// direct messages, threads)`. Channels use the per-server unread snapshot
+    /// mirrored in `self.unread`; threads use the locally loaded list since the
+    /// server only gives us a boolean signal (`TraySignal`), not a count. The
+    /// thread count is therefore best-effort against the loaded pages.
+    pub fn unread_counts(&self) -> (usize, usize, usize) {
+        let channels = self
+            .channels
+            .iter()
+            .filter(|channel| {
+                self.unread
+                    .unread
+                    .get(&channel.id)
+                    .is_some_and(|unread| unread.is_unread())
+            })
+            .count();
+        let direct = self
+            .direct_channels
+            .iter()
+            .filter(|channel| {
+                channel.channel_type == "D"
+                    && self
+                        .unread
+                        .unread
+                        .get(&channel.id)
+                        .is_some_and(|unread| unread.has_unread_all())
+            })
+            .count();
+        let threads = self
+            .threads
+            .threads
+            .iter()
+            .filter(|t| t.is_unread())
+            .count();
+        (channels, direct, threads)
+    }
+
+    pub fn mark_current_channel_read(&mut self) -> Option<Action> {
+        let channel_id = self.selected_channel.clone()?;
+        let latest = self.posts.posts.last()?;
+        let now = Instant::now();
+        if !self.posts.viewing_latest_messages
+            || self.unread.last_read_post_by_channel.get(&channel_id) == Some(&latest.id)
+            || self.unread.pending_read_channels.contains(&channel_id)
+            || self
+                .unread
+                .last_read_request_at
+                .get(&channel_id)
+                .is_some_and(|last| now.duration_since(*last) < READ_REQUEST_INTERVAL)
+        {
+            return None;
+        }
+        self.unread
+            .last_read_request_at
+            .insert(channel_id.clone(), now);
+        self.unread.pending_read_channels.insert(channel_id.clone());
+        Some(Action::MarkChannelRead {
+            channel_id,
+            previous_channel_id: self.previous_channel.clone(),
+            post_id: latest.id.clone(),
+            create_at: latest.create_at,
+        })
+    }
+
+    pub fn mark_current_thread_read(&mut self) -> Option<Action> {
+        let thread_id = self.thread.selected_thread.clone()?;
+        // A thread without a known channel cannot be opened, let alone read.
+        self.thread.thread_channel_id.as_ref()?;
+        if !self.thread.thread_viewing_latest {
+            return None;
+        }
+        // Marking a thread read requires a server-side membership (following
+        // or participating). A thread opened from a channel may have none, and
+        // the server answers 404. Skip it when the followed-threads list is
+        // fully known and does not contain this thread.
+        let maybe_followed = !self.threads.threads_loaded
+            || self.threads.threads_load_failed
+            || self.threads.threads_has_more
+            || self
+                .threads
+                .threads
+                .iter()
+                .any(|thread| thread.id == thread_id);
+        if !maybe_followed {
+            return None;
+        }
+        let latest = self
+            .thread
+            .thread_posts
+            .last()
+            .map(|post| post.create_at)
+            .unwrap_or(self.thread.thread_last_reply_at);
+        if latest <= 0
+            || self.threads.pending_thread_reads.contains(&thread_id)
+            || self
+                .threads
+                .thread_last_read_at
+                .get(&thread_id)
+                .is_some_and(|timestamp| *timestamp >= latest)
+        {
+            return None;
+        }
+        self.threads.pending_thread_reads.insert(thread_id.clone());
+        Some(Action::MarkThreadRead {
+            thread_id,
+            timestamp: latest,
+        })
+    }
+
+    pub(crate) fn apply_unread_snapshot(&mut self, snapshot: UnreadSnapshot) {
+        let known = self
+            .channels
+            .iter()
+            .chain(self.direct_channels.iter())
+            .map(|channel| channel.id.as_str())
+            .collect::<HashSet<_>>();
+        let previous = self.unread.unread.clone();
+        self.unread
+            .unread
+            .retain(|channel_id, _| known.contains(channel_id.as_str()));
+        for (channel_id, state) in snapshot.states {
+            if known.contains(channel_id.as_str()) {
+                self.unread.unread.insert(channel_id, state);
+            }
+        }
+        // Keep the last known state for channels whose endpoint failed instead
+        // of wiping their indicator because of a transient error.
+        for channel_id in snapshot.failed {
+            if let Some(state) = previous.get(&channel_id) {
+                self.unread.unread.insert(channel_id, *state);
+            }
+        }
+        for channel_id in &self.unread.pending_read_channels {
+            if self.selected_channel.as_deref() != Some(channel_id.as_str()) {
+                self.unread.unread.remove(channel_id);
+            }
+        }
+        if self.posts.viewing_latest_messages
+            && self.thread.selected_thread.is_none()
+            && let Some(channel_id) = self.selected_channel.as_deref()
+        {
+            self.unread.unread.remove(channel_id);
+        }
+    }
+}
+
+pub(crate) fn merge_navigation_times(existing: &[Channel], incoming: &mut [Channel]) {
+    for channel in incoming {
+        let Some(previous) = existing.iter().find(|old| old.id == channel.id) else {
+            channel.latest_post_at = 0;
+            continue;
+        };
+        channel.latest_post_at = channel.latest_post_at.max(previous.latest_post_at);
+        // Navigation refreshes can race with locally received posts; do not
+        // let an older server snapshot move the "All" ordering backwards.
+        channel.last_post_at = channel.last_post_at.max(previous.last_post_at);
+    }
+}
+
+pub(crate) fn sort_channel_list(channels: &mut [Channel], labels: &HashMap<String, String>) {
+    let label = |channel: &Channel| {
+        labels
+            .get(&channel.id)
+            .map(|value| value.to_lowercase())
+            .unwrap_or_default()
+    };
+    channels.sort_by(|left, right| {
+        right
+            .recent_activity_timestamp()
+            .cmp(&left.recent_activity_timestamp())
+            .then_with(|| label(left).cmp(&label(right)))
+    });
+}

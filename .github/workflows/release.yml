@@ -35,8 +35,12 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+  # A tag must not publish when formatting, clippy or tests fail.
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build-linux:
-    needs: version
+    needs: [version, checks]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -48,9 +52,11 @@ jobs:
             libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev \
             libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
 
-      - uses: dtolnay/rust-toolchain@stable
+      # dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
 
-      - uses: Swatinem/rust-cache@v2
+      # Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       - name: Build
         run: cargo build --release --locked
@@ -72,14 +78,16 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    needs: version
+    needs: [version, checks]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      # dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
 
-      - uses: Swatinem/rust-cache@v2
+      # Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       - name: Build
         run: cargo build --release --locked
@@ -104,7 +112,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [version, build-linux, build-windows]
+    needs: [version, checks, build-linux, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -120,7 +128,8 @@ jobs:
           sha256sum * > SHA256SUMS
 
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v2
+        # softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
           files: dist/*
           fail_on_unmatched_files: true

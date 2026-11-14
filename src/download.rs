@@ -23,9 +23,9 @@ const MAX_NAME_ATTEMPTS: usize = 1_000;
 pub enum DownloadError {
     #[error("{0}")]
     Api(#[from] ApiError),
-    #[error("не удалось сохранить файл: {0}")]
+    #[error("failed to save the file: {0}")]
     Io(String),
-    #[error("не удалось определить папку загрузок: {0}")]
+    #[error("could not determine the downloads folder: {0}")]
     Location(String),
 }
 
@@ -45,7 +45,8 @@ pub fn downloads_dir() -> Result<PathBuf, DownloadError> {
     )
     .ok_or_else(|| {
         DownloadError::Location(
-            "не заданы MMZERO_DOWNLOADS, HOME и USERPROFILE; укажите папку явно".to_owned(),
+            "MMZERO_DOWNLOADS, HOME and USERPROFILE are not set; specify the folder explicitly"
+                .to_owned(),
         )
     })
 }
@@ -126,7 +127,7 @@ pub async fn save_attachment(
         return Ok(path);
     }
     Err(DownloadError::Io(
-        "слишком много файлов с одинаковым именем".to_owned(),
+        "too many files with the same name".to_owned(),
     ))
 }
 
@@ -172,9 +173,9 @@ fn attachment_file_name(file: &FileAttachment) -> String {
     }
     let extension = file.extension.trim().trim_start_matches('.');
     if extension.is_empty() {
-        "Файл".to_owned()
+        "file".to_owned()
     } else {
-        format!("Файл.{extension}")
+        format!("file.{extension}")
     }
 }
 
@@ -194,7 +195,7 @@ pub fn sanitize_file_name(name: &str) -> String {
     }
     let trimmed = cleaned.trim_end_matches([' ', '.']);
     let mut cleaned = if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        "Файл".to_owned()
+        "file".to_owned()
     } else {
         trimmed.to_owned()
     };
@@ -203,7 +204,7 @@ pub fn sanitize_file_name(name: &str) -> String {
         let extension_len = extension.map_or(0, |extension| extension.len() + 1);
         let keep = MAX_FILE_NAME_BYTES.saturating_sub(extension_len).max(1);
         let stem = truncate_bytes(stem, keep).trim_end_matches([' ', '.']);
-        let stem = if stem.is_empty() { "Файл" } else { stem };
+        let stem = if stem.is_empty() { "file" } else { stem };
         cleaned = match extension {
             Some(extension) => format!("{stem}.{extension}"),
             None => truncate_bytes(&cleaned, MAX_FILE_NAME_BYTES).to_owned(),
@@ -221,7 +222,7 @@ fn candidate_file_name(name: &str, index: usize) -> String {
         return name.to_owned();
     }
     let (stem, extension) = split_extension(name);
-    let stem = if stem.is_empty() { "Файл" } else { stem };
+    let stem = if stem.is_empty() { "file" } else { stem };
     match extension {
         Some(extension) => format!("{stem} ({index}).{extension}"),
         None => format!("{stem} ({index})"),
@@ -281,8 +282,8 @@ mod tests {
         assert_eq!(sanitize_file_name("../../etc/passwd"), ".._.._etc_passwd");
         assert_eq!(sanitize_file_name("a\\b\nc.txt"), "a_b_c.txt");
         assert_eq!(sanitize_file_name("report:2026?.pdf"), "report_2026_.pdf");
-        assert_eq!(sanitize_file_name("   "), "Файл");
-        assert_eq!(sanitize_file_name(".."), "Файл");
+        assert_eq!(sanitize_file_name("   "), "file");
+        assert_eq!(sanitize_file_name(".."), "file");
     }
 
     #[test]
@@ -317,7 +318,7 @@ mod tests {
             extension: "pdf".to_owned(),
             ..FileAttachment::default()
         };
-        assert_eq!(attachment_file_name(&file), "Файл.pdf");
+        assert_eq!(attachment_file_name(&file), "file.pdf");
     }
 
     fn temp_file(label: &str) -> PathBuf {

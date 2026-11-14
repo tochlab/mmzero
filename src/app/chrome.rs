@@ -45,12 +45,8 @@ impl App {
                         ui.add(egui::Label::new(status).truncate())
                             .on_hover_text(&self.state.status);
                     }
-                    if is_insecure_url(&self.state.server_url) {
-                        ui.colored_label(egui::Color32::YELLOW, "HTTP без шифрования")
-                            .on_hover_text("Пароль и сообщения передаются без шифрования");
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.state.api.is_some() && ui.small_button("Выйти").clicked() {
+                        if self.state.api.is_some() && ui.small_button("Sign out").clicked() {
                             logout = true;
                         }
                         if ui.small_button("A+").clicked()
@@ -119,41 +115,43 @@ impl App {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(60.0);
-                ui.heading("Подключение к Mattermost");
+                ui.heading("Connect to Mattermost");
                 ui.add_space(16.0);
                 ui.set_max_width(460.0);
-                if is_insecure_url(&self.state.server_url) {
+                if has_unsupported_scheme(&self.state.server_url) {
                     ui.colored_label(
-                        egui::Color32::YELLOW,
-                        "Внимание: http:// не шифрует пароль и переписку. Используйте https://.",
+                        ui.visuals().error_fg_color,
+                        "Only https:// servers are supported.",
                     );
                     ui.add_space(8.0);
                 }
-                ui.label("Адрес сервера");
+                ui.label("Server address");
                 ui.add_enabled(
                     editing,
                     egui::TextEdit::singleline(&mut self.state.server_url)
                         .hint_text("https://chat.example.org"),
                 );
-                ui.label("Имя пользователя");
+                ui.label("Username");
                 ui.add_enabled(
                     editing,
                     egui::TextEdit::singleline(&mut self.state.username),
                 );
-                ui.label("Пароль");
+                ui.label("Password");
                 let password = ui.add_enabled(
                     editing,
                     egui::TextEdit::singleline(&mut self.state.password)
+                        .id(egui::Id::new(crate::ui::LOGIN_PASSWORD_ID))
                         .password(true)
-                        .hint_text("Пароль не сохраняется"),
+                        .hint_text("The password is not saved"),
                 );
                 ui.add_space(12.0);
                 let can_login = !self.state.busy
                     && !self.state.server_url.trim().is_empty()
+                    && !has_unsupported_scheme(&self.state.server_url)
                     && !self.state.username.trim().is_empty()
                     && !self.state.password.is_empty();
                 if ui
-                    .add_enabled(can_login, egui::Button::new("Войти"))
+                    .add_enabled(can_login, egui::Button::new("Sign in"))
                     .clicked()
                 {
                     login = true;
@@ -165,7 +163,7 @@ impl App {
                     login = true;
                 }
                 ui.add_space(8.0);
-                ui.small("Пароль и токен хранятся только в памяти процесса.");
+                ui.small("The password and token are kept in process memory only.");
             });
         });
         if login {
@@ -203,17 +201,19 @@ impl App {
     }
 
     pub(super) fn update_window_geometry(&mut self, ctx: &egui::Context) {
+        let previous = self.settings.window;
         let geometry = ctx.input(|input| {
             let viewport = input.viewport();
             let inner = viewport.inner_rect?;
             let outer = viewport.outer_rect.unwrap_or(inner);
-            Some(WindowGeometry {
+            let current = WindowGeometry {
                 width: inner.width(),
                 height: inner.height(),
                 x: Some(outer.min.x),
                 y: Some(outer.min.y),
                 maximized: viewport.maximized.unwrap_or(false),
-            })
+            };
+            crate::settings::next_geometry(previous, current, viewport.minimized == Some(true))
         });
         if let Some(geometry) = geometry {
             self.settings.window = Some(geometry);
@@ -280,8 +280,8 @@ pub(super) fn apply_font_size(ctx: &egui::Context, size: f32) {
 }
 
 pub(super) fn install_custom_font(ctx: &egui::Context, path: &str) -> Result<(), String> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("Не удалось прочитать шрифт {path}: {error}"))?;
+    let bytes =
+        std::fs::read(path).map_err(|error| format!("Failed to read font {path}: {error}"))?;
     let mut fonts = egui::FontDefinitions::default();
     let name = "mmzero-custom".to_owned();
     fonts
@@ -303,7 +303,7 @@ pub(super) fn install_custom_font(ctx: &egui::Context, path: &str) -> Result<(),
     }));
     if parsed.is_err() {
         return Err(format!(
-            "Файл шрифта {path} не является корректным TTF/OTF; используется встроенный шрифт"
+            "Font file {path} is not a valid TTF/OTF; using the built-in font"
         ));
     }
     ctx.set_fonts(fonts);
@@ -320,9 +320,13 @@ pub(super) fn append_warning(slot: &mut Option<String>, message: String) {
     }
 }
 
-fn is_insecure_url(url: &str) -> bool {
+fn has_unsupported_scheme(url: &str) -> bool {
     let normalized = crate::mattermost::normalize_server_url(url).to_ascii_lowercase();
-    normalized.starts_with("http://")
+    // An empty input has no scheme yet: do not nag before the user has typed.
+    let Some(scheme) = normalized.split_once("://").map(|(scheme, _)| scheme) else {
+        return false;
+    };
+    scheme != "https"
 }
 
 #[cfg(test)]
@@ -344,11 +348,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_plain_http_as_encrypted_transport() {
-        assert!(is_insecure_url("http://chat.example.org"));
-        assert!(is_insecure_url("http://chat.example.org:8065"));
-        assert!(!is_insecure_url("https://chat.example.org"));
-        assert!(!is_insecure_url("chat.example.org"));
-        assert!(!is_insecure_url(""));
+    fn unsupported_schemes_are_flagged() {
+        assert!(has_unsupported_scheme("http://chat.example.org"));
+        assert!(has_unsupported_scheme("http://chat.example.org:8065"));
+        assert!(has_unsupported_scheme("ftp://chat.example.org"));
+        assert!(!has_unsupported_scheme("https://chat.example.org"));
+        assert!(!has_unsupported_scheme("chat.example.org"));
+        assert!(!has_unsupported_scheme(""));
     }
 }

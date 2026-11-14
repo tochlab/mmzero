@@ -1,6 +1,6 @@
 # mmzero
 
-A lightweight alternative Mattermost GUI client in Rust. The project is in an early stage of development and aims for predictable behavior over long sessions with low memory, CPU, and traffic usage.
+A lightweight alternative Mattermost GUI client in Rust. The project is in an early stage of development and aims for predictable behavior over long sessions with low memory, CPU, and traffic usage. The user interface is in English.
 
 ## Features
 
@@ -18,21 +18,21 @@ A lightweight alternative Mattermost GUI client in Rust. The project is in an ea
 - Local date separators and unread separators, jump to latest messages.
 - Scrolling of history, threads, and the channel list with the wheel and keys: ↑/↓ arrows and PageUp/PageDown act on the area under the pointer, and outside the side panels on the channel history; arrows are not captured from the input field. The conversation list can be navigated with the keyboard: ↑/↓ move the selection and scroll the list to it, Enter opens the selected conversation; this works when the pointer is over the list or the list has focus (`Tab`, clicking an empty spot in the list). Keyboard selection differs from the open conversation and does not interfere with clicking. `Ctrl+F` or `/` focus the search field, `Esc` closes the open thread.
 - Next to the input field there is a realtime connection indicator: when the WebSocket is lost, an explanation appears, and space for the indicator is reserved so the field does not shift.
-- Basic Markdown in messages: bold, italic, strikethrough, code, links, lists, quotes, headings, and code blocks. External links open in the browser. Message text can be selected with the mouse and copied (`Ctrl+C`, `Cmd+C` on macOS).
+- Basic Markdown in messages: bold, italic, strikethrough, code, links, lists, quotes, headings, and code blocks. External links open in the browser. Message text can be selected with the mouse and copied (`Ctrl+C`, `Cmd+C` on macOS). `_`/`*` emphasis follows word-boundary rules (so `my_file_name` and `2 * 3 * 4` are not emphasized); inline spans longer than 2048 bytes and lines longer than 20 000 bytes are rendered as plain text.
 - Images attached to messages are shown directly in channel history and in threads: JPEG, PNG, GIF (first frame), WebP, and BMP. The thumbnail uses the server preview; clicking opens an overlay and loads the original in the background. Non-images are shown as a line with name and size. Images live only in process memory; the cache is bounded and cleared on logout.
 - Attachments can be downloaded: non-images have a "Download" button, and the image viewer allows saving the original. The file is streamed to the OS downloads folder; existing files are not overwritten, a ` (1)` suffix is added on name collision. The saved path or an error is shown in the status bar.
 - Dark and light themes, font size, and window geometry are saved between launches.
 - The window close button hides the app to the system tray; clicking the icon restores the window. When there are unread messages, the icon turns purple. The "Quit" item in the tray context menu exits the app.
 - Cancellation of stale requests when switching teams, channels, and threads; local history is bounded.
 - Network, authorization, and API errors are shown explicitly; when the session expires, the client returns to the sign-in form and clears session data.
-- The password and session token are stored only in process memory and are not written to files or logs.
+- The password and session token are stored only in process memory and are not written to files or logs. They are wiped on sign-out and on a successful sign-in (best-effort: the UI text editor's undo buffer may retain copies until overwritten).
 - On explicit sign-out from Mattermost and on app exit, the client attempts to terminate the server-side Mattermost session (`POST /users/logout`); the request is given a short timeout so it does not delay shutdown. Hiding the window to the tray does not end the session.
 
 Uploading files to the server from the client, inline images from Markdown, OpenGraph link previews, SSO, global message search, and joining channels, as well as a long-term history cache, are not yet implemented. The search field in the side panel only filters already-loaded conversations.
 
 ## Running from source
 
-Rust 1.85 or newer is required.
+Rust 1.88 or newer is required.
 
 ```sh
 cargo run
@@ -47,7 +47,7 @@ sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev \
 
 Enter the server base URL, for example `https://chat.example.org`, a username, and a password. The client adds `/api/v4` itself; if the server is installed in a subdirectory, include it in the base URL, for example `https://example.org/mattermost`.
 
-If no scheme is given, `https://` is used. An `http://…` address is supported, but the sign-in form and header show a warning: the password and conversation are not encrypted in this mode.
+If no scheme is given, `https://` is used. Only `https://` servers are supported; an `http://` address is rejected.
 
 ## Release builds
 
@@ -79,7 +79,6 @@ team_id=abc123def456
 FontSize=12
 Theme=dark
 NavWidthPercent=21
-; FontPath=/full/path/to/font.ttf
 
 [Window]
 Width=1180
@@ -89,15 +88,15 @@ Y=80
 Maximized=false
 ```
 
-The password and token are not stored in the file. `team_id` is the ID of the last opened team; on the next sign-in it is selected automatically if the user is still a member of it, otherwise the first available team opens. `FontSize` is limited to the range `6`–`48`; `Theme` accepts `dark` or `light`. `FontPath` loads a custom TTF font as the main font for regular and monospace text. The window is saved on exit; on the next launch its size, position, and maximized state are restored.
+The password and token are not stored in the file. Comments in the file are not preserved when the app saves. `team_id` is the ID of the last opened team; on the next sign-in it is selected automatically if the user is still a member of it, otherwise the first available team opens. `FontSize` is limited to the range `6`–`48`; `Theme` accepts `dark` or `light`. `FontPath` (a full path to a TTF file) loads a custom font as the main font for regular and monospace text. The window is saved on exit; on the next launch its size, position, and maximized state are restored.
 
 `NavWidthPercent` sets the width of the left panel as a percentage of the window width (allowed `5`–`65`). A new percentage is written when the panel width is changed with the mouse and applied on the next launch; resizing the window itself does not change the saved setting.
 
-The theme and font size can be changed with buttons in the top bar. Invalid INI values are replaced with defaults with a warning in the UI; unknown sections and keys are preserved.
+The theme and font size can be changed with buttons in the top bar. Invalid INI values are replaced with defaults with a warning in the UI; unknown sections and keys are preserved. If the settings file is damaged and later replaced, the original is first copied to `<path>.ini.bak`.
 
 ## Downloads
 
-Attachments are saved to `~/Downloads` (on Windows — `%USERPROFILE%\Downloads`) or to the directory from `XDG_DOWNLOAD_DIR`. The `MMZERO_DOWNLOADS` variable with an absolute path or a path from the home directory (`~/Files`) overrides the folder. Downloads run in the background and do not block the UI; the file size is limited to 1 GiB. Files are created with `0600` permissions on Unix. If the download fails, the incomplete file is removed.
+Attachments are saved to `~/Downloads` (on Windows — `%USERPROFILE%\Downloads`) or to the directory from `XDG_DOWNLOAD_DIR`. The `MMZERO_DOWNLOADS` variable with an absolute path or a path from the home directory (`~/Files`) overrides the folder. Downloads run in the background and do not block the UI; the file size is limited to 1 GiB. There is no overall time limit for a download, but a 30-second stall aborts it, and at most 4 downloads run concurrently. Files are created with `0600` permissions on Unix. If the download fails, the incomplete file is removed.
 
 ## TLS and proxy
 
@@ -106,6 +105,7 @@ HTTP and WebSocket use the system root certificates. This allows connecting to a
 ## Limitations
 
 - Only one Mattermost server and one active session are supported at a time.
+- While the window is hidden to the tray, the unread indicator relies on the windowing backend continuing to deliver repaint events. This is verified on the supported platforms, but if a backend stops repainting a hidden window, the tray icon would not update until the window is restored.
 - Images are cached only in memory: previews are limited to roughly 48 MiB of textures and 32 images, the overlay original to a single image. After logging out the cache is cleared; images are not saved between launches.
 - Local history is limited to 2000 channel messages and 1000 thread replies; older messages are not cached between launches.
 - Group DMs are shown as an MVP extension and are not a separate priority.
@@ -115,8 +115,10 @@ HTTP and WebSocket use the system root certificates. This allows connecting to a
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-targets
+cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo test --all-targets --locked
 ```
+
+CI also checks that the project builds on the minimum supported Rust (1.88) with `cargo check --locked --all-targets`.
 
 The client does not log tokens, passwords, or message contents. Warnings about settings file issues are printed to stderr.

@@ -49,7 +49,7 @@ impl App {
                     Ok(socket) => socket,
                     Err(ApiError::Unauthorized) => {
                         events.send(UiEvent::WebSocketDisconnected {
-                            message: "Mattermost-сессия истекла".to_owned(),
+                            message: "Mattermost session expired".to_owned(),
                             unauthorized: true,
                         });
                         return;
@@ -82,7 +82,7 @@ impl App {
                                 Ok(message) => message,
                                 Err(_) => {
                                     close_reason = Some(
-                                        "таймаут ожидания данных WebSocket".to_owned(),
+                                        "WebSocket read timed out".to_owned(),
                                     );
                                     break;
                                 }
@@ -147,7 +147,7 @@ impl App {
                 }
 
                 events.send(UiEvent::WebSocketDisconnected {
-                    message: close_reason.unwrap_or_else(|| "соединение закрыто".to_owned()),
+                    message: close_reason.unwrap_or_else(|| "connection closed".to_owned()),
                     unauthorized: false,
                 });
                 if connected_at.elapsed() >= REALTIME_STABLE_CONNECTION {
@@ -192,7 +192,7 @@ fn hydrate_post(
                 // it with the neutral fallback name and keep the warning.
                 events.send(UiEvent::WebSocketPost { post, edited });
                 events.send(UiEvent::RealtimeWarning {
-                    message: format!("не удалось загрузить автора сообщения: {error}"),
+                    message: format!("could not load the message author: {error}"),
                 });
             }
         }

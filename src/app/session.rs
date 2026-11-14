@@ -24,14 +24,15 @@ impl App {
         let username = self.state.username.clone();
         // Keep the password in the field so a failed attempt can be corrected
         // without retyping it; it is cleared once the session is established.
-        let password = self.state.password.clone();
+        // The task's copy is zeroized when the future is dropped.
+        let password = zeroize::Zeroizing::new(self.state.password.clone());
         self.cancel_task(TaskKind::Login);
         let generation = self.state.begin_login();
         let events = self.sender();
         self.spawn_task(TaskKind::Login, async move {
             let result = async {
                 let mut client = ApiClient::new(&url)?;
-                client.login(&username, &password).await?;
+                client.login(&username, password.as_str()).await?;
                 events.send(UiEvent::CredentialsAccepted);
                 let teams = client.teams().await?;
                 // Direct conversations are secondary navigation. A failure
@@ -109,13 +110,13 @@ impl App {
             return;
         };
         self.cancel_task(TaskKind::RefreshPosts);
-        let generation = {
-            self.state.data_generation = self.state.data_generation.wrapping_add(1);
-            self.state.data_generation
-        };
+        let (generation, refresh_generation) = self.state.begin_refresh_posts();
         let events = self.sender();
         self.spawn_task(TaskKind::RefreshPosts, async move {
-            let result = api.posts(&channel_id).await.map(|page| (generation, page));
+            let result = api
+                .posts(&channel_id)
+                .await
+                .map(|page| (generation, refresh_generation, page));
             events.send(UiEvent::PostsRefreshed(result));
         });
     }
@@ -141,6 +142,11 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
+        // Check availability before cancelling: a rejected request must not
+        // abort a load that is still in flight.
+        if !self.state.older_posts_available() {
+            return;
+        }
         self.cancel_task(TaskKind::OlderPosts);
         let Some((generation, channel_id, oldest)) = self.state.prepare_older_posts() else {
             return;
@@ -159,13 +165,12 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
-        if !self.state.thread.can_load_older_thread
-            || self.state.thread.selected_thread.is_none()
-            || self.state.thread.thread_posts.is_empty()
-        {
+        // Check availability first; `spawn_task` replaces a same-kind task, so
+        // an in-flight thread load already makes `older_thread_available` false
+        // and there is nothing to cancel here.
+        if !self.state.older_thread_available() {
             return;
         }
-        self.cancel_task(TaskKind::Thread);
         let Some((generation, root_id, oldest, oldest_create_at)) =
             self.state.prepare_older_thread()
         else {
@@ -210,7 +215,32 @@ impl App {
 
     /// The visible threads list is limited to the selected team and one page.
     /// The tray needs a server-side yes/no across all followed threads, so it
-    /// asks every team (the endpoint also covers DM/GM threads).
+    /// asks every team (the endpoint also covers DM/GM threads). This is the
+    /// light poll used for thread-related triggers; it must stay separate from
+    /// the full unread snapshot so thread activity does not re-request every
+    /// channel's unread state.
+    pub(super) fn refresh_tray_threads(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let team_ids = self
+            .state
+            .teams
+            .iter()
+            .map(|team| team.id.clone())
+            .collect::<Vec<_>>();
+        self.cancel_task(TaskKind::TrayThreads);
+        let generation = self.state.begin_tray_threads_refresh();
+        let events = self.sender();
+        self.spawn_task(TaskKind::TrayThreads, async move {
+            let result = api
+                .has_unread_threads(&team_ids)
+                .await
+                .map(|unread| (generation, unread));
+            events.send(UiEvent::TrayThreadsUnread(result));
+        });
+    }
+
     pub(super) fn refresh_navigation(&mut self) {
         let Some(api) = self.state.api.clone() else {
             return;
@@ -267,8 +297,9 @@ impl App {
             self.last_threads_refresh = Some(now);
             self.threads_refresh_due = None;
             self.refresh_threads(true);
-            // The tray's thread indicator lives on the combined unread poll.
-            self.refresh_unread();
+            // The tray's thread indicator is refreshed by the light poll; the
+            // channel counters are untouched by thread activity.
+            self.refresh_tray_threads();
         }
     }
 
@@ -280,7 +311,7 @@ impl App {
             self.threads_refresh_due = None;
             self.last_threads_refresh = Some(std::time::Instant::now());
             self.refresh_threads(true);
-            self.refresh_unread();
+            self.refresh_tray_threads();
         }
     }
 
@@ -409,6 +440,12 @@ impl App {
         self.previews.clear();
         self.close_image_viewer();
         self.images.clear();
+        self.markdown.clear();
+        self.heights.clear();
+        crate::ui::clear_text_edit_state(
+            &self.events.ctx,
+            eframe::egui::Id::new(crate::ui::LOGIN_PASSWORD_ID),
+        );
         // Aborting drops the save task; its guard removes the partial file.
         for (_, handle) in self.downloads_in_flight.drain() {
             handle.abort();
@@ -433,7 +470,7 @@ impl App {
             });
         }
         self.state.reset_session();
-        self.state.set_status("Вы вышли из Mattermost");
+        self.state.set_status("Signed out of Mattermost");
     }
 
     /// Best-effort session termination when the window is closed. The request
