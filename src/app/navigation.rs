@@ -54,28 +54,26 @@ struct ConversationRow {
     target: ConversationTarget,
 }
 
-/// The second line of a conversation row: an optional prefix (the reply count of
-/// a thread), the author of the last message and the message itself. Keeping it
-/// structured lets the author be painted in its own colour without parsing a
-/// formatted string back apart.
+/// The second line of a conversation row: the author of the last message and
+/// the message itself. Keeping it structured lets the author be painted in its
+/// own colour without parsing a formatted string back apart.
 #[derive(Clone, Default)]
 struct ConversationSubtitle {
-    prefix: String,
     author: String,
     text: String,
 }
 
 impl ConversationSubtitle {
     fn is_empty(&self) -> bool {
-        self.prefix.is_empty() && self.author.is_empty() && self.text.is_empty()
+        self.author.is_empty() && self.text.is_empty()
     }
 
     /// Plain text, so the search filter keeps matching previews and authors.
     fn plain(&self) -> String {
         match (self.author.is_empty(), self.text.is_empty()) {
-            (true, _) => format!("{}{}", self.prefix, self.text),
-            (false, true) => format!("{}{}", self.prefix, self.author),
-            (false, false) => format!("{}{}: {}", self.prefix, self.author, self.text),
+            (true, _) => self.text.clone(),
+            (false, true) => self.author.clone(),
+            (false, false) => format!("{}: {}", self.author, self.text),
         }
     }
 
@@ -85,7 +83,6 @@ impl ConversationSubtitle {
         let font_id = egui::TextStyle::Body.resolve(style);
         let weak = visuals.weak_text_color();
         let mut job = egui::text::LayoutJob::default();
-        append_section(&mut job, &self.prefix, weak, &font_id);
         append_section(&mut job, &self.author, visuals.hyperlink_color, &font_id);
         if !self.author.is_empty() && !self.text.is_empty() {
             append_section(&mut job, ": ", weak, &font_id);
@@ -411,14 +408,12 @@ impl App {
                                 preview.username.clone()
                             };
                         ConversationSubtitle {
-                            prefix: String::new(),
                             author,
                             text: message_preview(&preview.message),
                         }
                     })
                     .filter(|subtitle| !subtitle.is_empty())
                     .unwrap_or_else(|| ConversationSubtitle {
-                        prefix: String::new(),
                         text: match channel.channel_type.as_str() {
                             "D" => "Личное сообщение".to_owned(),
                             "G" => "Групповой чат".to_owned(),
@@ -449,15 +444,21 @@ impl App {
 
         rows.extend(self.state.threads.threads.iter().cloned().map(|thread| {
             let channel = self.state.channel_label(&thread.post.channel_id);
-            let title = if channel.is_empty() {
-                "Без названия".to_owned()
+            // The row title starts with the preview of the thread's first
+            // message; without one (an empty post) fall back to the channel.
+            let prompt = message_preview(preview::summary(&thread.post));
+            let title = if prompt.is_empty() {
+                if channel.is_empty() {
+                    "Без названия".to_owned()
+                } else {
+                    channel.to_owned()
+                }
             } else {
-                channel.to_owned()
+                prompt
             };
             let subtitle = ConversationSubtitle {
-                prefix: format!("{} · ", display::reply_count_label(thread.reply_count)),
                 author: thread.post.username.clone(),
-                text: message_preview(preview::summary(&thread.post)),
+                text: String::new(),
             };
             ConversationRow {
                 id: thread.id.clone(),
