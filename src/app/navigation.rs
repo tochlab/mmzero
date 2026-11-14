@@ -54,28 +54,26 @@ struct ConversationRow {
     target: ConversationTarget,
 }
 
-/// The second line of a conversation row: an optional prefix (the reply count of
-/// a thread), the author of the last message and the message itself. Keeping it
-/// structured lets the author be painted in its own colour without parsing a
-/// formatted string back apart.
+/// The second line of a conversation row: the author of the last message and
+/// the message itself. Keeping it structured lets the author be painted in its
+/// own colour without parsing a formatted string back apart.
 #[derive(Clone, Default)]
 struct ConversationSubtitle {
-    prefix: String,
     author: String,
     text: String,
 }
 
 impl ConversationSubtitle {
     fn is_empty(&self) -> bool {
-        self.prefix.is_empty() && self.author.is_empty() && self.text.is_empty()
+        self.author.is_empty() && self.text.is_empty()
     }
 
     /// Plain text, so the search filter keeps matching previews and authors.
     fn plain(&self) -> String {
         match (self.author.is_empty(), self.text.is_empty()) {
-            (true, _) => format!("{}{}", self.prefix, self.text),
-            (false, true) => format!("{}{}", self.prefix, self.author),
-            (false, false) => format!("{}{}: {}", self.prefix, self.author, self.text),
+            (true, _) => self.text.clone(),
+            (false, true) => self.author.clone(),
+            (false, false) => format!("{}: {}", self.author, self.text),
         }
     }
 
@@ -85,7 +83,6 @@ impl ConversationSubtitle {
         let font_id = egui::TextStyle::Body.resolve(style);
         let weak = visuals.weak_text_color();
         let mut job = egui::text::LayoutJob::default();
-        append_section(&mut job, &self.prefix, weak, &font_id);
         append_section(&mut job, &self.author, visuals.hyperlink_color, &font_id);
         if !self.author.is_empty() && !self.text.is_empty() {
             append_section(&mut job, ": ", weak, &font_id);
@@ -170,8 +167,6 @@ impl App {
         let mut team_to_load = None;
         let mut channel_to_load = None;
         let mut thread_to_open = None;
-        let mut mark_all_read = false;
-        let mut logout = false;
         let mut load_more_threads = false;
         let window_width = ctx.screen_rect().width();
         self.rescale_panels_on_window_resize(ctx, window_width);
@@ -190,30 +185,13 @@ impl App {
                 // Long channel and team names must be cut off instead of
                 // widening the panel frame beyond its allocated rectangle.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.heading("mmzero");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.menu_button("⋮", |ui| {
-                            if ui.button("Пометить всё прочитанным").clicked()
-                            {
-                                mark_all_read = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Выйти").clicked() {
-                                logout = true;
-                                ui.close_menu();
-                            }
-                        });
-                    });
-                });
 
                 if teams.len() > 1 {
                     let selected_label = selected_team
                         .as_deref()
                         .and_then(|id| teams.iter().find(|team| team.id == id))
                         .map(display::team_label)
-                        .unwrap_or("Выберите команду");
+                        .unwrap_or("Select a team");
                     egui::ComboBox::from_id_salt("team-picker")
                         .selected_text(selected_label)
                         .width(ui.available_width())
@@ -242,7 +220,7 @@ impl App {
                 let search_response = ui.add(
                     egui::TextEdit::singleline(&mut self.navigation_search)
                         .id(egui::Id::new("conversation-search"))
-                        .hint_text("Поиск разговоров")
+                        .hint_text("Search conversations")
                         .desired_width(f32::INFINITY),
                 );
                 if search_response.changed() {
@@ -253,16 +231,26 @@ impl App {
                     search_response.request_focus();
                 }
                 ui.add_space(5.0);
+                let (channels_unread, direct_unread, threads_unread) = self.state.unread_counts();
                 ui.horizontal_wrapped(|ui| {
-                    for (label, candidate) in [
-                        ("Все", NavigationFilter::All),
-                        ("Каналы", NavigationFilter::Channels),
-                        ("Личные", NavigationFilter::Direct),
-                        ("Треды", NavigationFilter::Threads),
+                    for (label, candidate, count) in [
+                        (
+                            "All",
+                            NavigationFilter::All,
+                            channels_unread + direct_unread,
+                        ),
+                        ("Channels", NavigationFilter::Channels, channels_unread),
+                        ("Direct", NavigationFilter::Direct, direct_unread),
+                        ("Threads", NavigationFilter::Threads, threads_unread),
                     ] {
                         let selected = filter == candidate;
+                        let text = if count > 0 {
+                            format!("{label} ({count})")
+                        } else {
+                            label.to_owned()
+                        };
                         if ui
-                            .selectable_label(selected, egui::RichText::new(label))
+                            .selectable_label(selected, egui::RichText::new(text))
                             .clicked()
                         {
                             self.navigation_filter = candidate;
@@ -344,7 +332,7 @@ impl App {
                             && self.state.threads.threads_has_more
                         {
                             ui.add_space(4.0);
-                            if ui.button("Показать ещё треды").clicked() {
+                            if ui.button("Show more threads").clicked() {
                                 load_more_threads = true;
                             }
                         }
@@ -358,24 +346,11 @@ impl App {
         if let Some(team_id) = team_to_load {
             self.handle_action(Action::LoadChannels(team_id));
         }
-        if logout {
-            self.logout();
-        }
         if load_more_threads {
             self.handle_action(Action::LoadMoreThreads);
         }
         if let Some(channel_id) = channel_to_load {
             self.handle_action(Action::LoadPosts(channel_id));
-        }
-        if mark_all_read {
-            let ids = self
-                .state
-                .channels
-                .iter()
-                .chain(self.state.direct_channels.iter())
-                .map(|channel| channel.id.clone())
-                .collect();
-            self.mark_section_read(ids);
         }
         if let Some(thread) = thread_to_open {
             self.open_thread(thread);
@@ -438,23 +413,21 @@ impl App {
                     .map(|preview| {
                         let author =
                             if preview.user_id == self.state.current_user_id().unwrap_or("") {
-                                "Вы".to_owned()
+                                "You".to_owned()
                             } else {
                                 preview.username.clone()
                             };
                         ConversationSubtitle {
-                            prefix: String::new(),
                             author,
                             text: message_preview(&preview.message),
                         }
                     })
                     .filter(|subtitle| !subtitle.is_empty())
                     .unwrap_or_else(|| ConversationSubtitle {
-                        prefix: String::new(),
                         text: match channel.channel_type.as_str() {
-                            "D" => "Личное сообщение".to_owned(),
-                            "G" => "Групповой чат".to_owned(),
-                            _ => "Канал".to_owned(),
+                            "D" => "Direct message".to_owned(),
+                            "G" => "Group chat".to_owned(),
+                            _ => "Channel".to_owned(),
                         },
                         ..ConversationSubtitle::default()
                     });
@@ -463,7 +436,14 @@ impl App {
                     avatar: avatar_text(&title),
                     title,
                     subtitle,
-                    timestamp: channel.last_post_at,
+                    // "All" follows the server's last_post_at exactly;
+                    // channel and DM tabs follow Mattermost's recent-activity
+                    // comparison with locally loaded posts.
+                    timestamp: if self.navigation_filter == NavigationFilter::All {
+                        channel.sort_timestamp()
+                    } else {
+                        channel.recent_activity_timestamp()
+                    },
                     badge: self.state.unread_for(&channel.id).and_then(unread_badge),
                     selected: self.state.thread.selected_thread.is_none()
                         && self.state.selected_channel.as_deref() == Some(channel.id.as_str()),
@@ -474,15 +454,21 @@ impl App {
 
         rows.extend(self.state.threads.threads.iter().cloned().map(|thread| {
             let channel = self.state.channel_label(&thread.post.channel_id);
-            let title = if channel.is_empty() {
-                "Без названия".to_owned()
+            // The row title starts with the preview of the thread's first
+            // message; without one (an empty post) fall back to the channel.
+            let prompt = message_preview(preview::summary(&thread.post));
+            let title = if prompt.is_empty() {
+                if channel.is_empty() {
+                    "Untitled".to_owned()
+                } else {
+                    channel.to_owned()
+                }
             } else {
-                channel.to_owned()
+                prompt
             };
             let subtitle = ConversationSubtitle {
-                prefix: format!("{} · ", display::reply_count_label(thread.reply_count)),
                 author: thread.post.username.clone(),
-                text: message_preview(preview::summary(&thread.post)),
+                text: String::new(),
             };
             ConversationRow {
                 id: thread.id.clone(),
@@ -723,19 +709,19 @@ fn navigation_empty_label(
 ) -> &'static str {
     if busy {
         return match filter {
-            NavigationFilter::Threads if !threads_loaded => "Загрузка тредов…",
-            _ => "Загрузка…",
+            NavigationFilter::Threads if !threads_loaded => "Loading threads…",
+            _ => "Loading…",
         };
     }
     if has_search {
-        return "Ничего не найдено";
+        return "Nothing found";
     }
     match filter {
-        NavigationFilter::Threads if !threads_loaded => "Загрузка тредов…",
-        NavigationFilter::Threads => "Тредов пока нет",
-        NavigationFilter::Direct => "Личных диалогов пока нет",
-        NavigationFilter::Channels => "Каналов пока нет",
-        NavigationFilter::All => "Здесь пока пусто",
+        NavigationFilter::Threads if !threads_loaded => "Loading threads…",
+        NavigationFilter::Threads => "No threads yet",
+        NavigationFilter::Direct => "No direct conversations yet",
+        NavigationFilter::Channels => "No channels yet",
+        NavigationFilter::All => "Nothing here yet",
     }
 }
 
@@ -882,6 +868,44 @@ mod tests {
             &channel,
             NavigationFilter::Threads
         ));
+
+        let thread = ConversationTarget::Thread(Box::new(crate::mattermost::UserThread {
+            id: "thread".to_owned(),
+            reply_count: 0,
+            last_reply_at: 0,
+            last_viewed_at: 0,
+            unread_replies: 0,
+            unread_mentions: 0,
+            post: crate::mattermost::Post {
+                id: "post".to_owned(),
+                user_id: String::new(),
+                channel_id: "channel".to_owned(),
+                message: String::new(),
+                create_at: 0,
+                root_id: String::new(),
+                reply_count: 0,
+                file_ids: Vec::new(),
+                metadata: Default::default(),
+                post_type: String::new(),
+                username: String::new(),
+            },
+        }));
+        assert!(
+            !navigation_filter_matches(&thread, NavigationFilter::All),
+            "threads must NOT appear in the \"All\" (All) tab"
+        );
+        assert!(navigation_filter_matches(
+            &thread,
+            NavigationFilter::Threads
+        ));
+        assert!(!navigation_filter_matches(
+            &thread,
+            NavigationFilter::Channels
+        ));
+        assert!(!navigation_filter_matches(
+            &thread,
+            NavigationFilter::Direct
+        ));
     }
 
     #[test]
@@ -899,6 +923,24 @@ mod tests {
             &direct_channel,
             NavigationFilter::Channels
         ));
+    }
+
+    #[test]
+    fn all_tab_uses_server_timestamp_while_channel_and_direct_tabs_use_recent_activity() {
+        let channel = crate::mattermost::Channel {
+            id: "channel".to_owned(),
+            display_name: "channel".to_owned(),
+            name: "channel".to_owned(),
+            channel_type: "O".to_owned(),
+            last_post_at: 10,
+            latest_post_at: 20,
+            total_msg_count: 0,
+            total_msg_count_root: None,
+            peer_name: None,
+            member_names: Vec::new(),
+        };
+        assert_eq!(channel.sort_timestamp(), 10);
+        assert_eq!(channel.recent_activity_timestamp(), 20);
     }
 
     #[test]
@@ -1012,39 +1054,36 @@ mod tests {
         use NavigationFilter as F;
         assert_eq!(
             navigation_empty_label(F::Threads, false, false, false),
-            "Загрузка тредов…"
+            "Loading threads…"
         );
         assert_eq!(
             navigation_empty_label(F::Threads, true, false, false),
-            "Тредов пока нет"
+            "No threads yet"
         );
         assert_eq!(
             navigation_empty_label(F::Direct, true, false, false),
-            "Личных диалогов пока нет"
+            "No direct conversations yet"
         );
         assert_eq!(
             navigation_empty_label(F::Channels, true, false, false),
-            "Каналов пока нет"
+            "No channels yet"
         );
         assert_eq!(
             navigation_empty_label(F::All, true, false, false),
-            "Здесь пока пусто"
+            "Nothing here yet"
         );
         assert_eq!(
             navigation_empty_label(F::All, true, true, false),
-            "Загрузка…"
+            "Loading…"
         );
         assert_eq!(
             navigation_empty_label(F::Threads, false, true, true),
-            "Загрузка тредов…"
+            "Loading threads…"
         );
-        assert_eq!(
-            navigation_empty_label(F::All, true, true, true),
-            "Загрузка…"
-        );
+        assert_eq!(navigation_empty_label(F::All, true, true, true), "Loading…");
         assert_eq!(
             navigation_empty_label(F::All, true, false, true),
-            "Ничего не найдено"
+            "Nothing found"
         );
     }
 
@@ -1171,7 +1210,6 @@ mod tests {
             subtitle: ConversationSubtitle {
                 author: "alice".to_owned(),
                 text: "последнее сообщение".to_owned(),
-                ..ConversationSubtitle::default()
             },
             timestamp: 3_600_000,
             badge: Some("●".to_owned()),

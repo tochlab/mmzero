@@ -30,6 +30,11 @@ pub const MAX_PANEL_PERCENT: f32 = 65.0;
 pub const DEFAULT_NAV_WIDTH_PERCENT: f32 = 21.0;
 const MIN_WINDOW_SIZE: f32 = 320.0;
 const MAX_WINDOW_SIZE: f32 = 20_000.0;
+/// Bounds on a saved window position. Values beyond this are not meaningful
+/// screen coordinates (a minimized window on Windows reports a large negative
+/// position) and are rejected.
+const MIN_POSITION: f32 = -16_000.0;
+const MAX_POSITION: f32 = 16_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Theme {
@@ -75,9 +80,38 @@ impl WindowGeometry {
     fn is_valid(self) -> bool {
         (MIN_WINDOW_SIZE..=MAX_WINDOW_SIZE).contains(&self.width)
             && (MIN_WINDOW_SIZE..=MAX_WINDOW_SIZE).contains(&self.height)
-            && self.x.is_none_or(f32::is_finite)
-            && self.y.is_none_or(f32::is_finite)
+            && self
+                .x
+                .is_none_or(|x| x.is_finite() && (MIN_POSITION..=MAX_POSITION).contains(&x))
+            && self
+                .y
+                .is_none_or(|y| y.is_finite() && (MIN_POSITION..=MAX_POSITION).contains(&y))
     }
+}
+
+/// Geometry to remember for the next launch, derived from the live viewport.
+///
+/// A minimized window reports bogus coordinates (a large negative position on
+/// Windows), so its state is skipped. While maximized, the previous
+/// non-maximized size and position are kept so restoring the window does not
+/// pin it to the maximized size.
+pub(crate) fn next_geometry(
+    previous: Option<WindowGeometry>,
+    current: WindowGeometry,
+    minimized: bool,
+) -> Option<WindowGeometry> {
+    if minimized {
+        return previous;
+    }
+    if current.maximized
+        && let Some(restored) = previous.filter(|geometry| !geometry.maximized)
+    {
+        return Some(WindowGeometry {
+            maximized: true,
+            ..restored
+        });
+    }
+    Some(current)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +151,9 @@ pub struct SettingsStore {
     path: Option<PathBuf>,
     ini: Ini,
     last_saved: Option<SettingsValues>,
+    /// Set when the file on disk was damaged; the next save backs it up to
+    /// `<path>.bak` before replacing it.
+    backup_pending: bool,
 }
 
 impl SettingsStore {
@@ -130,6 +167,7 @@ impl SettingsStore {
                         path: None,
                         ini: Ini::new_cs(),
                         last_saved: None,
+                        backup_pending: false,
                     },
                     values: SettingsValues::default(),
                     warning: Some(error),
@@ -147,6 +185,7 @@ impl SettingsStore {
             path: Some(path),
             ini,
             last_saved: None,
+            backup_pending: false,
         }
     }
 
@@ -171,10 +210,11 @@ impl SettingsStore {
                             // actually changes something (for example by
                             // logging in or switching the theme).
                             last_saved: Some(SettingsValues::default()),
+                            backup_pending: true,
                         },
                         values: SettingsValues::default(),
                         warning: Some(
-                            "Файл настроек повреждён и будет заменён при следующем сохранении"
+                            "The settings file is damaged and will be replaced on the next save"
                                 .to_owned(),
                         ),
                     };
@@ -186,10 +226,11 @@ impl SettingsStore {
                             path: Some(path),
                             ini: Ini::new_cs(),
                             last_saved: Some(SettingsValues::default()),
+                            backup_pending: true,
                         },
                         values: SettingsValues::default(),
                         warning: Some(
-                            "Файл настроек повреждён: ключи должны находиться внутри секции"
+                            "The settings file is damaged: keys must be inside a section"
                                 .to_owned(),
                         ),
                     };
@@ -206,10 +247,11 @@ impl SettingsStore {
                         path: Some(path.clone()),
                         ini,
                         last_saved: None,
+                        backup_pending: false,
                     },
                     values: SettingsValues::default(),
                     warning: Some(format!(
-                        "Не удалось прочитать настройки {}: {error}",
+                        "Could not read settings {}: {error}",
                         path.display()
                     )),
                 };
@@ -229,17 +271,14 @@ impl SettingsStore {
         if ini.get(UI_SECTION, FONT_SIZE_KEY).is_some() && configured_font_size.is_none() {
             push_warning(
                 &mut warning,
-                format!("Недопустимый [UI] FontSize; используется {DEFAULT_FONT_SIZE}"),
+                format!("Invalid [UI] FontSize; using {DEFAULT_FONT_SIZE}"),
             );
         }
         let theme = match ini.get(UI_SECTION, THEME_KEY) {
             Some(value) => match Theme::parse(&value) {
                 Some(theme) => theme,
                 None => {
-                    push_warning(
-                        &mut warning,
-                        "Недопустимая [UI] Theme; используется dark".to_owned(),
-                    );
+                    push_warning(&mut warning, "Invalid [UI] Theme; using dark".to_owned());
                     Theme::Dark
                 }
             },
@@ -268,6 +307,7 @@ impl SettingsStore {
                 path: Some(path),
                 ini,
                 last_saved: Some(values.clone()),
+                backup_pending: false,
             },
             values,
             warning,
@@ -280,7 +320,7 @@ impl SettingsStore {
         let path = self
             .path
             .clone()
-            .ok_or_else(|| "Не удалось определить путь к файлу настроек".to_owned())?;
+            .ok_or_else(|| "Could not determine the settings file path".to_owned())?;
         let normalized = SettingsValues {
             url: values.url.trim().to_owned(),
             username: values.username.trim().to_owned(),
@@ -353,9 +393,20 @@ impl SettingsStore {
             self.last_saved = Some(normalized);
             return Ok(false);
         }
-        write_atomically(&path, contents.as_bytes()).map_err(|error| {
-            format!("Не удалось сохранить настройки {}: {error}", path.display())
-        })?;
+        // A damaged file is about to be replaced: keep a best-effort copy so
+        // the user can recover keys the parser could not read.
+        if self.backup_pending {
+            self.backup_pending = false;
+            let backup = path.with_extension("ini.bak");
+            if let Err(error) = fs::copy(&path, &backup) {
+                eprintln!(
+                    "mmzero settings warning: could not back up {}: {error}",
+                    path.display()
+                );
+            }
+        }
+        write_atomically(&path, contents.as_bytes())
+            .map_err(|error| format!("Could not save settings {}: {error}", path.display()))?;
         self.ini = updated_ini;
         self.last_saved = Some(normalized);
         Ok(true)
@@ -383,7 +434,7 @@ fn parse_window(ini: &Ini, warning: &mut Option<String>) -> Option<WindowGeometr
     let (Some(width), Some(height)) = (width, height) else {
         push_warning(
             warning,
-            "Недопустимый размер окна в [Window]; используется размер по умолчанию".to_owned(),
+            "Invalid window size in [Window]; using the default size".to_owned(),
         );
         return None;
     };
@@ -408,7 +459,7 @@ fn parse_window(ini: &Ini, warning: &mut Option<String>) -> Option<WindowGeometr
     if !geometry.is_valid() {
         push_warning(
             warning,
-            "Недопустимый размер окна в [Window]; используется размер по умолчанию".to_owned(),
+            "Invalid window size in [Window]; using the default size".to_owned(),
         );
         return None;
     }
@@ -447,10 +498,7 @@ fn parse_panel_percent(ini: &Ini, key: &str, default: f32, warning: &mut Option<
             percent
         }
         _ => {
-            push_warning(
-                warning,
-                format!("Недопустимый [UI] {key}; используется {default}"),
-            );
+            push_warning(warning, format!("Invalid [UI] {key}; using {default}"));
             default
         }
     }
@@ -509,7 +557,7 @@ fn config_path_from(
     }
 
     let home = home.filter(|value| !value.is_empty()).ok_or_else(|| {
-        "Не заданы корректный XDG_CONFIG_HOME и HOME; настройки не сохраняются".to_owned()
+        "Neither a valid XDG_CONFIG_HOME nor HOME is set; settings will not be saved".to_owned()
     })?;
     Ok(PathBuf::from(home).join(".config").join("mmzero.ini"))
 }
@@ -899,6 +947,86 @@ mod tests {
         );
         assert_eq!(parsed.get("UI", FONT_SIZE_KEY).as_deref(), Some("12"));
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn damaged_file_is_backed_up_before_replacement() {
+        let path = test_path("backup.ini");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "key=value\n").unwrap();
+
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert!(loaded.warning.is_some());
+        let mut store = loaded.store;
+        assert!(
+            store
+                .save(&values("https://valid.example", "user", 12.0))
+                .unwrap()
+        );
+
+        let backup = path.with_extension("ini.bak");
+        assert_eq!(
+            fs::read_to_string(&backup).unwrap(),
+            "key=value\n",
+            "the damaged file must be preserved as a backup"
+        );
+        // A healthy file is never backed up: remove the backup from above and
+        // confirm a no-op save does not recreate it.
+        fs::remove_file(&backup).unwrap();
+        let reloaded = SettingsStore::load_from_path(path.clone());
+        let mut store = reloaded.store;
+        assert!(!store.save(&reloaded.values).unwrap());
+        assert!(!backup.exists(), "a healthy save must not create a backup");
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn window_position_bounds_reject_offscreen_coordinates() {
+        let geometry = |x: f32| WindowGeometry {
+            width: 800.0,
+            height: 600.0,
+            x: Some(x),
+            y: Some(0.0),
+            maximized: false,
+        };
+        assert!(geometry(0.0).is_valid());
+        assert!(geometry(-15_000.0).is_valid());
+        assert!(!geometry(-20_000.0).is_valid());
+        assert!(!geometry(20_000.0).is_valid());
+    }
+
+    #[test]
+    fn next_geometry_skips_minimized_and_restores_from_maximized() {
+        let normal = WindowGeometry {
+            width: 800.0,
+            height: 600.0,
+            x: Some(10.0),
+            y: Some(20.0),
+            maximized: false,
+        };
+        let maximized = WindowGeometry {
+            width: 1900.0,
+            height: 1000.0,
+            x: Some(0.0),
+            y: Some(0.0),
+            maximized: true,
+        };
+
+        // A minimized window keeps the previous geometry.
+        assert_eq!(next_geometry(Some(normal), maximized, true), Some(normal));
+        assert_eq!(next_geometry(None, maximized, true), None);
+
+        // While maximized, the non-maximized size and position are remembered.
+        assert_eq!(
+            next_geometry(Some(normal), maximized, false),
+            Some(WindowGeometry {
+                maximized: true,
+                ..normal
+            })
+        );
+
+        // A plain resize overwrites the previous geometry.
+        assert_eq!(next_geometry(Some(normal), normal, false), Some(normal));
     }
 
     #[test]

@@ -61,7 +61,6 @@ pub(super) enum TaskKind {
     OlderPosts,
     Thread,
     SendPost,
-    MarkSectionRead,
     Threads,
     TrayThreads,
     RefreshPosts,
@@ -78,7 +77,6 @@ impl TaskKind {
             Self::OlderPosts => Some(OperationKind::OlderPosts),
             Self::Thread => Some(OperationKind::Thread),
             Self::SendPost => Some(OperationKind::SendPost),
-            Self::MarkSectionRead => Some(OperationKind::MarkSectionRead),
             Self::Threads
             | Self::TrayThreads
             | Self::RefreshPosts
@@ -224,8 +222,9 @@ impl App {
                         }
                     }
                 }
-                UiEvent::PostsRefreshed(Ok((generation, page))) => {
+                UiEvent::PostsRefreshed(Ok((generation, refresh_generation, page))) => {
                     if *generation == self.state.data_generation
+                        && *refresh_generation == self.state.refresh_generation
                         && let Some(channel_id) = self.state.selected_channel.clone()
                     {
                         for post in &page.posts {
@@ -270,6 +269,9 @@ impl App {
             if let Some(generation) = starting_login
                 && generation == self.state.login_generation
             {
+                // Drop the password editor's undo history, which may hold
+                // copies of the secret.
+                ui::clear_text_edit_state(&self.events.ctx, egui::Id::new(ui::LOGIN_PASSWORD_ID));
                 self.start_realtime();
             }
             self.refresh_read_markers();
@@ -309,6 +311,7 @@ impl App {
             Action::LoadOlderThread => self.load_older_thread(),
             Action::RefreshPosts(channel_id) => self.refresh_posts(channel_id),
             Action::RefreshUnread => self.refresh_unread(),
+            Action::RefreshTrayThreads => self.refresh_tray_threads(),
             Action::RefreshNavigation => self.refresh_navigation(),
             Action::MarkChannelRead {
                 channel_id,
@@ -322,7 +325,6 @@ impl App {
                 message,
             } => self.send_post(channel_id, root_id, message),
             Action::RefreshThreads => self.schedule_threads_refresh(),
-            Action::RefreshTrayThreads => self.refresh_tray_threads(),
             Action::LoadMoreThreads => self.refresh_threads(false),
             Action::MarkThreadRead {
                 thread_id,

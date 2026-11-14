@@ -41,9 +41,10 @@ impl PreviewCache {
     }
 
     /// Record the preview carried by `post` for `channel_id`, skipping thread
-    /// roots, which are never shown as a conversation summary.
+    /// replies and system posts (join/leave and other presence-like notices),
+    /// which are never shown as a conversation summary.
     pub fn record(&mut self, channel_id: &str, post: &Post) {
-        if post.root_id.is_empty() {
+        if post.root_id.is_empty() && !post.is_system_post() {
             self.insert(
                 channel_id.to_owned(),
                 CachedPreview {
@@ -98,10 +99,10 @@ pub(crate) fn summary(post: &Post) -> &str {
         .iter()
         .any(|file| file.is_displayable_image())
     {
-        return "Изображение";
+        return "Image";
     }
     if !post.metadata.files.is_empty() || !post.file_ids.is_empty() {
-        return "Вложение";
+        return "Attachment";
     }
     &post.message
 }
@@ -191,6 +192,15 @@ mod tests {
     }
 
     #[test]
+    fn system_posts_are_never_cached_as_preview() {
+        let mut cache = PreviewCache::default();
+        let mut post = regular_post("join", 50);
+        post.post_type = "system_join_channel".to_owned();
+        cache.record("c", &post);
+        assert!(cache.get("c").is_none());
+    }
+
+    #[test]
     fn thread_roots_are_never_cached_as_preview() {
         let mut cache = PreviewCache::default();
         cache.record("c", &root_post("root", 50));
@@ -222,10 +232,10 @@ mod tests {
     fn attachment_only_posts_get_a_useful_preview() {
         let mut cache = PreviewCache::default();
         cache.record("image", &attachment_only_post("image", "image/png"));
-        assert_eq!(cache.get("image").unwrap().message, "Изображение");
+        assert_eq!(cache.get("image").unwrap().message, "Image");
 
         cache.record("file", &attachment_only_post("file", "application/pdf"));
-        assert_eq!(cache.get("file").unwrap().message, "Вложение");
+        assert_eq!(cache.get("file").unwrap().message, "Attachment");
     }
 
     #[test]
@@ -244,7 +254,7 @@ mod tests {
         let mut post = regular_post("post", 10);
         post.message.clear();
         post.file_ids.push("file-id".to_owned());
-        assert_eq!(summary(&post), "Вложение");
+        assert_eq!(summary(&post), "Attachment");
     }
 
     #[test]

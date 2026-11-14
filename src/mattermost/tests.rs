@@ -1,0 +1,1160 @@
+use super::*;
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use reqwest::{StatusCode, Url};
+fn test_post(user_id: &str, create_at: i64, post_type: &str, root_id: &str) -> Post {
+    Post {
+        id: format!("{user_id}-{create_at}"),
+        user_id: user_id.to_owned(),
+        channel_id: "channel".to_owned(),
+        message: "message".to_owned(),
+        create_at,
+        root_id: root_id.to_owned(),
+        reply_count: 0,
+        file_ids: Vec::new(),
+        metadata: PostMetadata::default(),
+        post_type: post_type.to_owned(),
+        username: String::new(),
+    }
+}
+#[test]
+fn unread_root_count_ignores_membership_and_own_posts() {
+    let posts = vec![
+        test_post("other", 11, "", ""),
+        test_post("other", 12, "system_join_channel", ""),
+        test_post("other", 13, "system_add_to_channel", ""),
+        test_post("me", 14, "", ""),
+        test_post("other", 15, "", "root"),
+        test_post("other", 9, "", ""),
+    ];
+    assert_eq!(count_unread_root_posts(&posts, 10, "me"), 1);
+}
+#[test]
+fn all_membership_system_post_types_are_recognized() {
+    for post_type in [
+        "system_join_leave",
+        "system_add_remove",
+        "system_join_channel",
+        "system_guest_join_channel",
+        "system_leave_channel",
+        "system_add_to_channel",
+        "system_add_guest_to_chan",
+        "system_remove_from_channel",
+        "system_join_team",
+        "system_leave_team",
+        "system_add_to_team",
+        "system_remove_from_team",
+    ] {
+        assert!(
+            test_post("other", 10, post_type, "").is_membership_system_post(),
+            "{post_type} must be filtered"
+        );
+    }
+    assert!(!test_post("other", 10, "", "").is_membership_system_post());
+    assert!(!test_post("other", 10, "system_header_change", "").is_membership_system_post());
+}
+#[test]
+fn every_system_post_type_is_recognized() {
+    for post_type in [
+        "",
+        "system_join_leave",
+        "system_add_remove",
+        "system_join_channel",
+        "system_guest_join_channel",
+        "system_leave_channel",
+        "system_add_to_channel",
+        "system_add_guest_to_chan",
+        "system_remove_from_channel",
+        "system_join_team",
+        "system_leave_team",
+        "system_add_to_team",
+        "system_remove_from_team",
+        "system_header_change",
+        "system_purpose_change",
+        "system_displayname_change",
+        "system_channel_restored",
+        "system_shared_chan_state",
+    ] {
+        let post = test_post("other", 10, post_type, "");
+        assert_eq!(
+            post.is_system_post(),
+            !post_type.is_empty(),
+            "{post_type} system detection"
+        );
+    }
+    assert!(!test_post("other", 10, "custom_plugin_event", "").is_system_post());
+    assert!(!test_post("other", 10, "me", "").is_system_post());
+}
+#[test]
+fn appends_api_path_to_base_url() {
+    let client = ApiClient::new("https://chat.example.org/").unwrap();
+    assert_eq!(client.api_base.as_str(), "https://chat.example.org/api/v4/");
+}
+#[test]
+fn adds_https_when_scheme_is_missing() {
+    let client = ApiClient::new(" chat.example.org ").unwrap();
+    assert_eq!(client.api_base.as_str(), "https://chat.example.org/api/v4/");
+    assert_eq!(
+        normalize_server_url("chat.example.org"),
+        "https://chat.example.org"
+    );
+}
+#[test]
+fn preserves_reverse_proxy_path() {
+    let client = ApiClient::new("https://example.org/mattermost/").unwrap();
+    assert_eq!(
+        client.api_base.as_str(),
+        "https://example.org/mattermost/api/v4/"
+    );
+}
+#[test]
+fn does_not_duplicate_api_path() {
+    let client = ApiClient::new("https://chat.example.org/api/v4").unwrap();
+    assert_eq!(client.api_base.as_str(), "https://chat.example.org/api/v4/");
+}
+#[test]
+fn rejects_non_http_urls() {
+    assert!(ApiClient::new("ftp://chat.example.org").is_err());
+}
+#[test]
+fn rejects_plain_http_server_url() {
+    assert!(ApiClient::new("http://chat.example.org").is_err());
+    assert!(ApiClient::new("http://chat.example.org/api/v4").is_err());
+}
+#[test]
+fn rejects_url_with_query_or_fragment() {
+    assert!(ApiClient::new("https://chat.example.org/?redirect=elsewhere").is_err());
+    assert!(ApiClient::new("https://chat.example.org/#section").is_err());
+}
+#[test]
+fn not_found_errors_are_recognised() {
+    assert!(
+        ApiError::Server {
+            status: StatusCode::NOT_FOUND,
+            message: "User thread membership doesn't exist".to_owned(),
+        }
+        .is_not_found()
+    );
+    assert!(
+        !ApiError::Server {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: "boom".to_owned(),
+        }
+        .is_not_found()
+    );
+    assert!(!ApiError::Unauthorized.is_not_found());
+}
+#[test]
+fn user_threads_query_uses_a_before_cursor() {
+    let first_page = threads_query(THREADS_PAGE_SIZE, None);
+    assert_eq!(
+        first_page,
+        vec![("per_page", THREADS_PAGE_SIZE.to_string())]
+    );
+    let next_page = threads_query(THREADS_PAGE_SIZE, Some("last-thread"));
+    assert_eq!(
+        next_page,
+        vec![
+            ("per_page", THREADS_PAGE_SIZE.to_string()),
+            ("before", "last-thread".to_owned())
+        ]
+    );
+}
+#[test]
+fn initial_thread_query_requests_the_newest_replies() {
+    let query = thread_query(PAGE_SIZE + 2);
+    assert_eq!(query[0], ("perPage", (PAGE_SIZE + 2).to_string()));
+    assert_eq!(query[1], ("direction", "up".to_owned()));
+}
+#[test]
+fn older_thread_query_includes_post_id_and_create_timestamp() {
+    let query = older_thread_query("reply-id", 1_735_000_000_123);
+    assert_eq!(query[0], ("fromPost", "reply-id".to_owned()));
+    assert_eq!(query[1], ("fromCreateAt", "1735000000123".to_owned()));
+    assert_eq!(query[2], ("direction", "up".to_owned()));
+    assert_eq!(query[3], ("perPage", (PAGE_SIZE + 2).to_string()));
+}
+#[test]
+fn thread_read_path_advances_past_the_last_reply() {
+    // The endpoint recomputes unread mentions inclusively (`CreateAt >=
+    // last_viewed`), so the read mark must land strictly after the last
+    // reply or that reply stays counted as an unread mention.
+    assert_eq!(
+        thread_read_path("user-id", "team-id", "thread-id", 1_735_000_000_123),
+        "users/user-id/teams/team-id/threads/thread-id/read/1735000000124"
+    );
+}
+#[test]
+fn thread_read_path_does_not_overflow_at_max_timestamp() {
+    assert_eq!(
+        thread_read_path("u", "t", "th", i64::MAX),
+        "users/u/teams/t/threads/th/read/9223372036854775807"
+    );
+}
+#[test]
+fn unread_count_uses_the_membership_message_watermark() {
+    assert_eq!(unread_count(10, 7, "all"), 3);
+    assert_eq!(unread_count(10, 10, "all"), 0);
+    assert_eq!(unread_count(10, 12, "all"), 0);
+    assert_eq!(unread_count(10, 7, "mention"), 0);
+}
+#[test]
+fn channel_parses_total_message_count() {
+    let channel: Channel = serde_json::from_value(serde_json::json!({
+        "id": "abc123",
+        "name": "town-square",
+        "total_msg_count": 42,
+        "total_msg_count_root": 40,
+    }))
+    .unwrap();
+    assert_eq!(channel.total_msg_count, 42);
+    assert_eq!(channel.total_msg_count_root, Some(40));
+}
+#[test]
+fn channel_member_parses_root_mention_counter() {
+    let member: ChannelMember = serde_json::from_value(serde_json::json!({
+        "channel_id": "abc123",
+        "msg_count": 10,
+        "msg_count_root": 8,
+        "mention_count": 3,
+        "mention_count_root": 1,
+    }))
+    .unwrap();
+    assert_eq!(member.msg_count_root, Some(8));
+    assert_eq!(member.mention_count, 3);
+    assert_eq!(member.mention_count_root, 1);
+}
+#[test]
+fn channel_without_root_counters_is_detected() {
+    let channel: Channel = serde_json::from_value(serde_json::json!({
+        "id": "abc123",
+        "name": "town-square",
+        "total_msg_count": 42,
+    }))
+    .unwrap();
+    assert_eq!(channel.total_msg_count_root, None);
+}
+#[test]
+fn channel_unread_response_exposes_root_counter() {
+    let unread: ChannelUnreadResponse = serde_json::from_value(serde_json::json!({
+        "msg_count": 5,
+        "msg_count_root": 3,
+        "mention_count": 4,
+        "mention_count_root": 1,
+    }))
+    .unwrap();
+    assert_eq!(unread.msg_count_root, Some(3));
+    assert_eq!(unread.mention_count, 4);
+    assert_eq!(unread.mention_count_root, 1);
+    assert_eq!(unread.channel_mention_count(), 1);
+}
+#[test]
+fn unread_response_falls_back_to_all_mentions_without_root_counters() {
+    let unread: ChannelUnreadResponse = serde_json::from_value(serde_json::json!({
+        "msg_count": 5,
+        "mention_count": 4,
+    }))
+    .unwrap();
+    assert_eq!(unread.channel_mention_count(), 4);
+}
+#[test]
+fn channel_unread_response_without_root_counter_falls_back() {
+    let unread: ChannelUnreadResponse = serde_json::from_value(serde_json::json!({
+        "msg_count": 5,
+        "mention_count": 1,
+    }))
+    .unwrap();
+    assert_eq!(unread.msg_count_root, None);
+    assert_eq!(unread.msg_count_root.unwrap_or(unread.msg_count), 5);
+}
+#[test]
+fn parses_user_threads_response() {
+    let response: ThreadsResponse = serde_json::from_value(serde_json::json!({
+        "total": 42,
+        "total_unread_threads": 1,
+        "threads": [{
+            "id": "root",
+            "reply_count": 3,
+            "last_reply_at": 100,
+            "last_viewed_at": 50,
+            "unread_replies": 2,
+            "unread_mentions": 1,
+            "post": {
+                "id": "root",
+                "user_id": "u",
+                "channel_id": "c",
+                "message": "hello",
+                "create_at": 10
+            }
+        }]
+    }))
+    .unwrap();
+    assert_eq!(response.total, 42);
+    assert_eq!(response.total_unread_threads, 1);
+    assert_eq!(response.threads.len(), 1);
+    let thread = &response.threads[0];
+    assert_eq!(thread.id, "root");
+    assert_eq!(thread.post.channel_id, "c");
+    assert_eq!(thread.reply_count, 3);
+    assert!(thread.is_unread());
+}
+#[test]
+fn thread_without_unread_counters_is_not_unread() {
+    let thread: UserThread = serde_json::from_value(serde_json::json!({
+        "id": "root",
+        "post": { "id": "root", "user_id": "u", "message": "hello", "create_at": 10 }
+    }))
+    .unwrap();
+    assert!(!thread.is_unread());
+    assert_eq!(thread.last_reply_at, 0);
+}
+#[test]
+fn post_list_preserves_server_order() {
+    let body = serde_json::json!({
+        "order": ["new", "old"],
+        "posts": {
+            "new": { "id": "new", "user_id": "u", "message": "new", "create_at": 2 },
+            "old": { "id": "old", "user_id": "u", "message": "old", "create_at": 1 }
+        }
+    });
+    let list: PostList = serde_json::from_value(body).unwrap();
+    let posts = list.ordered_posts();
+    assert_eq!(posts[0].id, "new");
+    assert_eq!(posts[1].id, "old");
+}
+#[test]
+fn thread_page_excludes_root_and_reports_older_replies() {
+    let mut posts = vec![Post {
+        id: "root".to_owned(),
+        user_id: "user".to_owned(),
+        channel_id: "channel".to_owned(),
+        message: "root message".to_owned(),
+        create_at: 0,
+        root_id: String::new(),
+        reply_count: 51,
+        file_ids: Vec::new(),
+        metadata: PostMetadata::default(),
+        post_type: String::new(),
+        username: "User".to_owned(),
+    }];
+    posts.extend((0..51).map(|index| Post {
+        id: format!("reply-{index}"),
+        user_id: "user".to_owned(),
+        channel_id: "channel".to_owned(),
+        message: format!("reply {index}"),
+        create_at: index as i64 + 1,
+        root_id: "root".to_owned(),
+        reply_count: 0,
+        file_ids: Vec::new(),
+        metadata: PostMetadata::default(),
+        post_type: String::new(),
+        username: "User".to_owned(),
+    }));
+    let page = thread_page(posts, "root");
+    assert!(page.has_older);
+    assert_eq!(page.posts.len(), PAGE_SIZE);
+    assert!(page.posts.iter().all(|post| post.id != "root"));
+    assert_eq!(
+        page.posts.first().map(|post| post.id.as_str()),
+        Some("reply-1")
+    );
+    assert_eq!(
+        page.posts.last().map(|post| post.id.as_str()),
+        Some("reply-50")
+    );
+}
+#[test]
+fn thread_page_sorts_replies_chronologically() {
+    let reply = |id: &str, create_at: i64| Post {
+        id: id.to_owned(),
+        user_id: "user".to_owned(),
+        channel_id: "channel".to_owned(),
+        message: id.to_owned(),
+        create_at,
+        root_id: "root".to_owned(),
+        reply_count: 0,
+        file_ids: Vec::new(),
+        metadata: PostMetadata::default(),
+        post_type: String::new(),
+        username: "User".to_owned(),
+    };
+    let page = thread_page(
+        vec![reply("late", 30), reply("early", 10), reply("middle", 20)],
+        "root",
+    );
+    let ids = page
+        .posts
+        .iter()
+        .map(|post| post.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec!["early", "middle", "late"]);
+    assert!(!page.has_older);
+}
+#[test]
+fn short_thread_page_does_not_report_older_replies() {
+    let posts = vec![Post {
+        id: "root".to_owned(),
+        user_id: "user".to_owned(),
+        channel_id: "channel".to_owned(),
+        message: "root message".to_owned(),
+        create_at: 0,
+        root_id: String::new(),
+        reply_count: 0,
+        file_ids: Vec::new(),
+        metadata: PostMetadata::default(),
+        post_type: String::new(),
+        username: "User".to_owned(),
+    }];
+    let page = thread_page(posts, "root");
+    assert!(!page.has_older);
+    assert!(page.posts.is_empty());
+}
+#[test]
+fn exactly_one_page_of_replies_has_no_older_page() {
+    let mut posts = vec![Post {
+        id: "root".to_owned(),
+        user_id: "user".to_owned(),
+        channel_id: "channel".to_owned(),
+        message: "root message".to_owned(),
+        create_at: 0,
+        root_id: String::new(),
+        reply_count: PAGE_SIZE as i64,
+        file_ids: Vec::new(),
+        metadata: PostMetadata::default(),
+        post_type: String::new(),
+        username: "User".to_owned(),
+    }];
+    posts.extend((0..PAGE_SIZE).map(|index| Post {
+        id: format!("reply-{index}"),
+        user_id: "user".to_owned(),
+        channel_id: "channel".to_owned(),
+        message: format!("reply {index}"),
+        create_at: index as i64 + 1,
+        root_id: "root".to_owned(),
+        reply_count: 0,
+        file_ids: Vec::new(),
+        metadata: PostMetadata::default(),
+        post_type: String::new(),
+        username: "User".to_owned(),
+    }));
+    let page = thread_page(posts, "root");
+    assert!(!page.has_older);
+    assert_eq!(page.posts.len(), PAGE_SIZE);
+}
+#[test]
+fn unread_state_checks_message_and_mention_counts() {
+    let unread_message = ChannelUnread {
+        msg_count: 2,
+        mention_count: 0,
+        last_viewed_at: 10,
+        ..ChannelUnread::default()
+    };
+    let unread_mention = ChannelUnread {
+        msg_count: 0,
+        mention_count: 1,
+        last_viewed_at: 10,
+        ..ChannelUnread::default()
+    };
+    let unread_reply = ChannelUnread {
+        all_msg_count: 1,
+        ..ChannelUnread::default()
+    };
+    let read = ChannelUnread::default();
+    assert!(unread_message.is_unread());
+    assert!(unread_mention.is_unread());
+    assert!(!read.is_unread());
+    assert!(!unread_reply.is_unread());
+    assert!(unread_reply.has_unread_all());
+}
+#[test]
+fn team_channel_filter_excludes_direct_messages() {
+    let channels: Vec<Channel> = serde_json::from_value(serde_json::json!([
+        {"id": "public", "name": "town-square", "type": "O"},
+        {"id": "private", "name": "private-channel", "type": "P"},
+        {"id": "direct", "name": "user1__user2", "type": "D"}
+    ]))
+    .unwrap();
+    let team_channels = channels
+        .into_iter()
+        .filter(Channel::is_team_channel)
+        .collect::<Vec<_>>();
+    assert_eq!(team_channels.len(), 2);
+    assert!(
+        team_channels
+            .iter()
+            .all(|channel| channel.channel_type != "D")
+    );
+}
+#[test]
+fn deserializes_last_post_timestamp_from_mattermost_channel() {
+    let channel: Channel = serde_json::from_value(serde_json::json!({
+        "id": "channel-id",
+        "name": "town-square",
+        "display_name": "Town Square",
+        "type": "O",
+        "last_post_at": 1_735_000_000_000_i64
+    }))
+    .unwrap();
+    assert_eq!(channel.last_post_at, 1_735_000_000_000);
+    assert_eq!(channel.latest_post_at, 0);
+    assert_eq!(channel.sort_timestamp(), 1_735_000_000_000);
+}
+#[test]
+fn unauthorized_and_retryable_errors_are_classified() {
+    assert!(ApiError::Unauthorized.is_unauthorized());
+    assert!(
+        !ApiError::Server {
+            status: StatusCode::FORBIDDEN,
+            message: "forbidden".to_owned(),
+        }
+        .is_unauthorized()
+    );
+    assert!(
+        ApiError::RateLimited {
+            retry_after: Some(3)
+        }
+        .is_retryable()
+    );
+    assert!(
+        ApiError::Server {
+            status: StatusCode::BAD_GATEWAY,
+            message: "bad gateway".to_owned(),
+        }
+        .is_retryable()
+    );
+    assert!(
+        !ApiError::Server {
+            status: StatusCode::BAD_REQUEST,
+            message: "bad request".to_owned(),
+        }
+        .is_retryable()
+    );
+    assert_eq!(
+        ApiError::RateLimited {
+            retry_after: Some(7)
+        }
+        .retry_delay(),
+        Some(Duration::from_secs(7))
+    );
+}
+#[test]
+fn parses_posted_websocket_event_from_string_payload() {
+    let event = serde_json::json!({
+        "event": "posted",
+        "data": {
+            "post": serde_json::json!({
+                "id": "post-id",
+                "user_id": "user-id",
+                "channel_id": "channel-id",
+                "message": "hello",
+                "create_at": 123
+            }).to_string()
+        }
+    });
+    let parsed = parse_realtime_event(&event.to_string()).unwrap();
+    let RealtimeEvent::Posted(post) = parsed else {
+        panic!("expected posted event");
+    };
+    assert_eq!(post.id, "post-id");
+    assert_eq!(post.channel_id, "channel-id");
+}
+#[test]
+fn post_username_is_read_from_json() {
+    let post: Post = serde_json::from_value(serde_json::json!({
+        "id": "post-id",
+        "user_id": "user-id",
+        "message": "hello",
+        "create_at": 123,
+        "username": "Alice"
+    }))
+    .unwrap();
+    assert_eq!(post.username, "Alice");
+}
+#[test]
+fn posted_event_uses_sender_name_when_post_has_no_username() {
+    let event = serde_json::json!({
+        "event": "posted",
+        "data": {
+            "sender_name": "@alice",
+            "post": serde_json::json!({
+                "id": "post-id",
+                "user_id": "user-id",
+                "message": "hello",
+                "create_at": 123
+            }).to_string()
+        }
+    });
+    let parsed = parse_realtime_event(&event.to_string()).unwrap();
+    let RealtimeEvent::Posted(post) = parsed else {
+        panic!("expected posted event");
+    };
+    assert_eq!(post.username, "alice");
+}
+#[test]
+fn post_username_from_json_wins_over_sender_name() {
+    let event = serde_json::json!({
+        "event": "posted",
+        "data": {
+            "sender_name": "@server-name",
+            "post": {
+                "id": "post-id",
+                "user_id": "user-id",
+                "message": "hello",
+                "create_at": 123,
+                "username": "JSON name"
+            }
+        }
+    });
+    let parsed = parse_realtime_event(&event.to_string()).unwrap();
+    let RealtimeEvent::Posted(post) = parsed else {
+        panic!("expected posted event");
+    };
+    assert_eq!(post.username, "JSON name");
+}
+#[test]
+fn parses_posted_websocket_event_from_object_payload() {
+    let event = serde_json::json!({
+        "event": "posted",
+        "data": {
+            "post": {
+                "id": "post-id",
+                "user_id": "user-id",
+                "message": "hello",
+                "create_at": 123
+            }
+        }
+    });
+    let parsed = parse_realtime_event(&event.to_string()).unwrap();
+    assert!(matches!(parsed, RealtimeEvent::Posted(_)));
+}
+#[test]
+fn parses_post_edited_and_deleted_events() {
+    let edited = serde_json::json!({
+        "event": "post_edited",
+        "data": { "post": serde_json::json!({
+            "id": "post-id",
+            "user_id": "user-id",
+            "channel_id": "channel-id",
+            "message": "edited",
+            "create_at": 1
+        }).to_string() }
+    });
+    assert!(matches!(
+        parse_realtime_event(&edited.to_string()),
+        Some(RealtimeEvent::PostEdited(_))
+    ));
+    let deleted = serde_json::json!({
+        "event": "post_deleted",
+        "data": { "post_id": "post-id", "channel_id": "channel-id" }
+    });
+    assert_eq!(
+        parse_realtime_event(&deleted.to_string()),
+        Some(RealtimeEvent::PostDeleted {
+            post_id: "post-id".to_owned(),
+            channel_id: "channel-id".to_owned()
+        })
+    );
+}
+#[test]
+fn parses_navigation_and_membership_events() {
+    let direct = serde_json::json!({
+        "event": "direct_added",
+        "data": { "channel_id": "channel-id" }
+    });
+    assert_eq!(
+        parse_realtime_event(&direct.to_string()),
+        Some(RealtimeEvent::ChannelsChanged)
+    );
+    let added = serde_json::json!({
+        "event": "user_added",
+        "data": { "user_id": "user-id", "channel_id": "channel-id" }
+    });
+    assert_eq!(
+        parse_realtime_event(&added.to_string()),
+        Some(RealtimeEvent::UserAdded {
+            user_id: "user-id".to_owned()
+        })
+    );
+    let removed = serde_json::json!({
+        "event": "user_removed",
+        "data": { "user_id": "user-id", "channel_id": "channel-id" }
+    });
+    assert_eq!(
+        parse_realtime_event(&removed.to_string()),
+        Some(RealtimeEvent::UserRemoved {
+            user_id: "user-id".to_owned()
+        })
+    );
+}
+#[test]
+fn parses_post_file_attachments() {
+    let post: Post = serde_json::from_value(serde_json::json!({
+        "id": "post-id",
+        "user_id": "user-id",
+        "channel_id": "channel-id",
+        "message": "",
+        "create_at": 123,
+        "file_ids": ["file-id"],
+        "metadata": {
+            "files": [{
+                "id": "file-id",
+                "name": "photo.jpg",
+                "extension": "jpg",
+                "mime_type": "image/jpeg",
+                "size": 12345,
+                "width": 800,
+                "height": 600,
+                "has_preview_image": true
+            }]
+        }
+    }))
+    .unwrap();
+    assert_eq!(post.file_ids, vec!["file-id".to_owned()]);
+    assert_eq!(post.metadata.files.len(), 1);
+    let file = &post.metadata.files[0];
+    assert_eq!(file.display_name(), "photo.jpg");
+    assert!(file.is_displayable_image());
+    assert_eq!(file.width, 800);
+    assert_eq!(file.height, 600);
+}
+#[test]
+fn post_without_attachments_has_empty_metadata() {
+    let post: Post = serde_json::from_value(serde_json::json!({
+        "id": "post-id",
+        "user_id": "user-id",
+        "message": "hello",
+        "create_at": 123
+    }))
+    .unwrap();
+    assert!(post.file_ids.is_empty());
+    assert!(post.metadata.files.is_empty());
+}
+#[test]
+fn null_attachment_collections_are_treated_as_empty() {
+    let post: Post = serde_json::from_value(serde_json::json!({
+        "id": "post-id",
+        "user_id": "user-id",
+        "message": "hello",
+        "create_at": 123,
+        "file_ids": null,
+        "metadata": { "files": null }
+    }))
+    .unwrap();
+    assert!(post.file_ids.is_empty());
+    assert!(post.metadata.files.is_empty());
+    let post: Post = serde_json::from_value(serde_json::json!({
+        "id": "post-id",
+        "user_id": "user-id",
+        "message": "hello",
+        "create_at": 123,
+        "metadata": null
+    }))
+    .unwrap();
+    assert!(post.metadata.files.is_empty());
+}
+#[test]
+fn classifies_only_supported_raster_images() {
+    let image = |mime: &str, extension: &str| FileAttachment {
+        id: "file".to_owned(),
+        name: "file".to_owned(),
+        extension: extension.to_owned(),
+        mime_type: mime.to_owned(),
+        ..FileAttachment::default()
+    };
+    assert!(image("image/jpeg", "").is_displayable_image());
+    assert!(image("image/png; charset=binary", "").is_displayable_image());
+    assert!(image("image/gif", "").is_displayable_image());
+    assert!(image("image/webp", "").is_displayable_image());
+    assert!(image("image/bmp", "").is_displayable_image());
+    assert!(image("", "JPG").is_displayable_image());
+    assert!(!image("image/svg+xml", "svg").is_displayable_image());
+    assert!(!image("application/pdf", "pdf").is_displayable_image());
+    assert!(!image("text/plain", "").is_displayable_image());
+}
+#[test]
+fn file_variants_use_expected_endpoints_and_limits() {
+    assert_eq!(FileVariant::Preview.path("file"), "files/file/preview");
+    assert_eq!(FileVariant::Original.path("file"), "files/file");
+    assert!(FileVariant::Preview.byte_limit() < FileVariant::Original.byte_limit());
+}
+#[test]
+fn preview_errors_are_detected_as_unavailable() {
+    assert!(
+        ApiError::Server {
+            status: StatusCode::BAD_REQUEST,
+            message: "no preview".to_owned(),
+        }
+        .is_preview_unavailable()
+    );
+    assert!(
+        ApiError::Server {
+            status: StatusCode::NOT_FOUND,
+            message: "missing".to_owned(),
+        }
+        .is_preview_unavailable()
+    );
+    assert!(
+        !ApiError::Server {
+            status: StatusCode::FORBIDDEN,
+            message: "denied".to_owned(),
+        }
+        .is_preview_unavailable()
+    );
+    assert!(!ApiError::Unauthorized.is_preview_unavailable());
+}
+#[test]
+fn ignores_other_websocket_events() {
+    assert!(parse_realtime_event(r#"{"event":"typing","data":{}}"#).is_none());
+    assert!(parse_realtime_event(r#"{"event":"hello","data":{}}"#).is_none());
+}
+/// Minimal scripted HTTP/1.1 server for exercising the client's transport
+/// behaviour (timeouts, retries, size caps) without a real Mattermost.
+mod test_server {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    /// A single scripted response. Body chunks are written `chunk_size`
+    /// bytes at a time, optionally sleeping `chunk_delay` before each. When
+    /// `stall_after` is set, only that many body bytes are sent and the
+    /// connection then goes silent without closing.
+    #[derive(Clone)]
+    pub struct Response {
+        pub status: &'static str,
+        pub headers: Vec<(&'static str, String)>,
+        pub body: Vec<u8>,
+        pub chunk_delay: Option<Duration>,
+        pub chunk_size: usize,
+        pub stall_after: Option<usize>,
+    }
+    impl Response {
+        pub fn ok(body: Vec<u8>) -> Self {
+            Self {
+                status: "200 OK",
+                headers: Vec::new(),
+                chunk_size: body.len().max(1),
+                chunk_delay: None,
+                stall_after: None,
+                body,
+            }
+        }
+        pub fn with_status(mut self, status: &'static str) -> Self {
+            self.status = status;
+            self
+        }
+        pub fn with_header(mut self, name: &'static str, value: &str) -> Self {
+            self.headers.push((name, value.to_owned()));
+            self
+        }
+        pub fn chunked(mut self, chunk_size: usize, delay: Duration) -> Self {
+            self.chunk_size = chunk_size.max(1);
+            self.chunk_delay = Some(delay);
+            self
+        }
+        pub fn stalled_after(mut self, bytes: usize) -> Self {
+            self.stall_after = Some(bytes);
+            self
+        }
+    }
+    /// Serves `n` requests (one response per connection) and returns the
+    /// `http://127.0.0.1:<port>` base the client should connect to.
+    pub async fn serve(responses: impl IntoIterator<Item = Response>, n: usize) -> String {
+        let responses = responses.into_iter().collect::<Vec<_>>();
+        assert!(responses.len() == n);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for response in responses {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut request = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => {
+                            request.extend_from_slice(&buf[..read]);
+                            if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let mut head = format!("HTTP/1.1 {}\r\n", response.status).into_bytes();
+                let has_content_length = response
+                    .headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("content-length"));
+                for (name, value) in &response.headers {
+                    head.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+                }
+                if !has_content_length {
+                    head.extend_from_slice(
+                        format!("Content-Length: {}\r\n", response.body.len()).as_bytes(),
+                    );
+                }
+                head.extend_from_slice(b"Connection: close\r\n\r\n");
+                if socket.write_all(&head).await.is_err() {
+                    return;
+                }
+                let send_until = response.stall_after.unwrap_or(response.body.len());
+                let mut written = 0;
+                while written < send_until {
+                    if let Some(delay) = response.chunk_delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                    let end = (written + response.chunk_size).min(send_until);
+                    if socket
+                        .write_all(&response.body[written..end])
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    written = end;
+                }
+                if response.stall_after.is_some() {
+                    // Simulate a dead connection: stop sending without closing.
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                }
+            }
+        });
+        format!("http://{addr}")
+    }
+    /// A test client with short timeouts, pointed at `base`, with a dummy
+    /// user id and token so authorized requests can run.
+    fn test_client(base: &str, timeouts: Timeouts) -> ApiClient {
+        let url = Url::parse(&format!("{base}/api/v4/")).unwrap();
+        ApiClient::for_test(url, timeouts)
+            .unwrap()
+            .with_user_id_for_test("me")
+            .with_token_for_test("token")
+    }
+    fn fast_timeouts() -> Timeouts {
+        Timeouts {
+            connect: Duration::from_secs(5),
+            read: Duration::from_secs(5),
+            request: Duration::from_secs(5),
+            preview_total: Duration::from_secs(5),
+            original_total: Duration::from_secs(5),
+        }
+    }
+    #[tokio::test]
+    async fn download_file_streams_longer_than_the_json_request_timeout() {
+        // Eight 50 ms chunks take ~400 ms; the JSON request bound is 200 ms,
+        // so the transfer only succeeds if it is not subject to that bound.
+        let body = vec![b'x'; 8];
+        let base = serve(
+            [Response::ok(body.clone()).chunked(1, Duration::from_millis(50))],
+            1,
+        )
+        .await;
+        let client = test_client(
+            &base,
+            Timeouts {
+                request: Duration::from_millis(200),
+                ..fast_timeouts()
+            },
+        );
+        let mut out = Vec::new();
+        let written = client
+            .download_file("file-id", &mut out, 1024)
+            .await
+            .unwrap();
+        assert_eq!(written, 8);
+        assert_eq!(out, body);
+    }
+    #[tokio::test]
+    async fn json_calls_still_have_a_whole_request_bound() {
+        let body = vec![b'x'; 8];
+        let base = serve(
+            [Response::ok(body).chunked(1, Duration::from_millis(50))],
+            1,
+        )
+        .await;
+        let client = test_client(
+            &base,
+            Timeouts {
+                request: Duration::from_millis(100),
+                ..fast_timeouts()
+            },
+        );
+        let result: Result<Vec<u8>, ApiError> = client.get_json("files/info", &[]).await;
+        assert!(matches!(result, Err(ApiError::Network(_))));
+    }
+    #[tokio::test]
+    async fn download_file_fails_when_the_server_stalls() {
+        // Send 2 of 4 bytes, then the connection goes silent: the read
+        // timeout fires even though the overall request has no deadline.
+        let base = serve(
+            [Response::ok(vec![b'y'; 4])
+                .chunked(2, Duration::ZERO)
+                .stalled_after(2)],
+            1,
+        )
+        .await;
+        let client = test_client(
+            &base,
+            Timeouts {
+                read: Duration::from_millis(150),
+                ..fast_timeouts()
+            },
+        );
+        let mut out = Vec::new();
+        let result = client.download_file("file-id", &mut out, 1024).await;
+        assert!(matches!(result, Err(ApiError::Network(_))));
+    }
+    #[tokio::test]
+    async fn file_bytes_retries_on_server_errors() {
+        let base = serve(
+            [
+                Response::ok(Vec::new()).with_status("503 Service Unavailable"),
+                Response::ok(vec![1, 2, 3]),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let bytes = client
+            .file_bytes("file-id", FileVariant::Preview)
+            .await
+            .unwrap();
+        assert_eq!(bytes, vec![1, 2, 3]);
+    }
+    #[tokio::test]
+    async fn rate_limit_honours_retry_after() {
+        let base = serve(
+            [
+                Response::ok(Vec::new())
+                    .with_status("429 Too Many Requests")
+                    .with_header("Retry-After", "0"),
+                Response::ok(vec![7]),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let bytes = client
+            .file_bytes("file-id", FileVariant::Preview)
+            .await
+            .unwrap();
+        assert_eq!(bytes, vec![7]);
+    }
+    #[tokio::test]
+    async fn oversized_content_length_is_rejected_without_reading() {
+        let base = serve(
+            [Response::ok(Vec::new()).with_header("Content-Length", "2048")],
+            1,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let mut out = Vec::new();
+        let result = client.download_file("file-id", &mut out, 1024).await;
+        assert!(matches!(
+            result,
+            Err(ApiError::AttachmentTooLarge { limit: 1024 })
+        ));
+    }
+    #[tokio::test]
+    async fn downloads_do_not_consume_json_request_permits() {
+        let base = serve([Response::ok(vec![9, 9])], 1).await;
+        let client = test_client(&base, fast_timeouts());
+        // Exhaust the shared JSON request pool: a download must still run.
+        let rate_limit = client.rate_limit.clone();
+        let held = rate_limit
+            .acquire_many(MAX_CONCURRENT_REQUESTS as u32)
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        let written = client
+            .download_file("file-id", &mut out, 1024)
+            .await
+            .unwrap();
+        assert_eq!(written, 2);
+        drop(held);
+    }
+    #[tokio::test]
+    async fn login_maps_401_to_invalid_credentials() {
+        let base = serve(
+            [Response::ok(Vec::new()).with_status("401 Unauthorized")],
+            1,
+        )
+        .await;
+        let url = Url::parse(&format!("{base}/api/v4/")).unwrap();
+        let mut client = ApiClient::for_test(url, fast_timeouts()).unwrap();
+        let result = client.login("alice", "wrong").await;
+        assert!(matches!(result, Err(ApiError::InvalidCredentials)));
+    }
+    #[tokio::test]
+    async fn other_endpoint_401_is_unauthorized_not_invalid_credentials() {
+        let base = serve(
+            [Response::ok(Vec::new()).with_status("401 Unauthorized")],
+            1,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let result: Result<serde_json::Value, ApiError> = client.get_json("teams", &[]).await;
+        assert!(matches!(result, Err(ApiError::Unauthorized)));
+    }
+    #[tokio::test]
+    async fn oversized_json_body_is_rejected_without_reading() {
+        // The declared length exceeds the JSON cap, so `decode` rejects the
+        // response before reading a byte.
+        let base = serve(
+            [Response::ok(Vec::new()).with_header("Content-Length", "40000000")],
+            1,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let result: Result<serde_json::Value, ApiError> = client.get_json("teams", &[]).await;
+        assert!(matches!(
+            result,
+            Err(ApiError::ResponseTooLarge { limit }) if limit == JSON_BODY_LIMIT
+        ));
+    }
+    #[tokio::test]
+    async fn resolve_users_caches_names_and_refetches_expired_ones() {
+        let user_json = serde_json::json!([{
+            "id": "u1",
+            "username": "alice",
+            "nickname": "",
+            "first_name": "New",
+            "last_name": "Name"
+        }])
+        .to_string();
+        let base = serve([Response::ok(user_json.into_bytes())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+        // A stale cached name must be re-resolved.
+        client.user_names.lock().unwrap().insert(
+            "u1".to_owned(),
+            (
+                "Old".to_owned(),
+                Instant::now() - USER_NAME_TTL - Duration::from_secs(1),
+            ),
+        );
+        client
+            .resolve_users(&HashSet::from(["u1".to_owned()]))
+            .await
+            .unwrap();
+        {
+            let names = lock_unpoisoned(&client.user_names);
+            assert_eq!(
+                names.get("u1").map(|(name, _)| name.as_str()),
+                Some("New Name")
+            );
+        }
+        // A fresh entry is used without another request: the mock server has
+        // no more responses, so a network error here would prove a refetch.
+        client
+            .resolve_users(&HashSet::from(["u1".to_owned()]))
+            .await
+            .unwrap();
+        let names = lock_unpoisoned(&client.user_names);
+        assert_eq!(
+            names.get("u1").map(|(name, _)| name.as_str()),
+            Some("New Name")
+        );
+    }
+}

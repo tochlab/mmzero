@@ -20,6 +20,7 @@ use std::sync::{Arc, mpsc};
 use eframe::egui;
 
 use crate::images::ImageCache;
+use crate::markdown::MarkdownCache;
 use crate::preview::PreviewCache;
 use crate::settings::{LoadedSettings, SettingsStore};
 use crate::state::{AppState, UiEvent};
@@ -61,6 +62,8 @@ pub struct App {
     read_markers: HashMap<String, i64>,
     previews: PreviewCache,
     images: ImageCache,
+    markdown: MarkdownCache,
+    heights: chat::HeightCache,
     image_viewer: Option<ImageViewer>,
     image_permits: Arc<tokio::sync::Semaphore>,
     downloads_in_flight: HashMap<String, tokio::task::AbortHandle>,
@@ -124,6 +127,8 @@ impl App {
             read_markers: HashMap::new(),
             previews: PreviewCache::default(),
             images: ImageCache::default(),
+            markdown: MarkdownCache::default(),
+            heights: chat::HeightCache::default(),
             image_viewer: None,
             image_permits: Arc::new(tokio::sync::Semaphore::new(IMAGE_PARALLELISM)),
             downloads_in_flight: HashMap::new(),
@@ -161,6 +166,11 @@ impl eframe::App for App {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            // NOTE: while the window is hidden the event pump (`drain_events`,
+            // `tray.set_unread`) only runs if the backend keeps delivering
+            // repaint events. This has not been verified on every platform; if
+            // `update` stops firing while hidden, the tray icon would stop
+            // reflecting unread state until the window is restored.
         }
         self.update_window_geometry(ctx);
         self.drain_events();

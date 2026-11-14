@@ -27,7 +27,7 @@ impl SystemTray {
         let show_requested = Arc::new(AtomicBool::new(false));
         let quit_requested = Arc::new(AtomicBool::new(false));
 
-        let quit_item = MenuItem::with_id(QUIT_MENU_ID, "Выйти", true, None);
+        let quit_item = MenuItem::with_id(QUIT_MENU_ID, "Quit", true, None);
         let menu = Menu::new();
         menu.append(&quit_item)
             .expect("failed to add quit item to tray menu");
@@ -143,7 +143,9 @@ impl ksni::Tray for LinuxTray {
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         let rgba = icon_rgba(self.unread);
         let data = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[3], pixel[0], pixel[1], pixel[2]])
             .collect();
         vec![ksni::Icon {
@@ -164,7 +166,7 @@ impl ksni::Tray for LinuxTray {
         let ctx = self.ctx.clone();
         vec![
             StandardItem {
-                label: "Выйти".to_owned(),
+                label: "Quit".to_owned(),
                 activate: Box::new(move |_| {
                     quit_requested.store(true, Ordering::Release);
                     ctx.request_repaint();
@@ -308,18 +310,28 @@ mod linux_tests {
     fn app_icon_is_a_32_pixel_argb_icon() {
         let rgba = super::icon_rgba(false);
         assert_eq!(rgba.len(), 32 * 32 * 4);
-        assert!(rgba.chunks_exact(4).any(|pixel| pixel[3] != 0));
+        assert!(rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
     }
 
     #[test]
     fn unread_icon_uses_purple_instead_of_default_blue() {
         let normal = super::icon_rgba(false);
         let unread = super::icon_rgba(true);
-        let blue_pixel = normal.chunks_exact(4).find(|pixel| pixel[3] != 0).unwrap();
-        let purple_pixel = unread.chunks_exact(4).find(|pixel| pixel[3] != 0).unwrap();
+        let blue_pixel = normal
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|pixel| pixel[3] != 0)
+            .unwrap();
+        let purple_pixel = unread
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|pixel| pixel[3] != 0)
+            .unwrap();
 
-        assert_eq!(blue_pixel, [82, 155, 220, 255]);
-        assert_eq!(purple_pixel, [160, 80, 220, 255]);
+        assert_eq!(*blue_pixel, [82, 155, 220, 255]);
+        assert_eq!(*purple_pixel, [160, 80, 220, 255]);
     }
 
     #[test]

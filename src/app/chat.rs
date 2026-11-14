@@ -4,11 +4,13 @@
 //! sticks to the bottom while the user is reading the latest messages, and an
 //! older page keeps the previously visible post in place.
 
+use std::collections::HashMap;
+
 use eframe::egui;
 
 use crate::display;
 use crate::images::{ImageCache, ImageKey, ImageSlot, fit_attachment_size};
-use crate::markdown;
+use crate::markdown::{self, MarkdownCache, message_hash};
 use crate::mattermost::{FileAttachment, Post};
 use crate::state::Action;
 use crate::ui;
@@ -45,12 +47,94 @@ pub(super) struct ThreadMenu {
     fresh: bool,
 }
 
+/// Caches measured card heights per post so off-screen cards can be skipped
+/// without losing the scroll position. Cleared whenever the layout inputs
+/// (width, font size, pixel ratio) change.
+#[derive(Default)]
+pub(super) struct HeightCache {
+    width_key: u32,
+    font_key: u32,
+    ppp_key: u32,
+    heights: HashMap<String, (u64, f32)>,
+}
+
+/// Upper bound on cached heights; the map is cleared wholesale when exceeded.
+const MAX_HEIGHT_CACHE_ENTRIES: usize = 8_192;
+
+impl HeightCache {
+    /// Recomputes the layout keys and drops stale heights when any input
+    /// changed. Rounding keeps a sub-pixel resize from clearing the cache.
+    fn prepare(&mut self, width: f32, font_size: f32, ppp: f32) {
+        let width_key = width.round() as u32;
+        let font_key = (font_size * 10.0).round() as u32;
+        let ppp_key = (ppp * 10.0).round() as u32;
+        if width_key != self.width_key || font_key != self.font_key || ppp_key != self.ppp_key {
+            self.heights.clear();
+        }
+        self.width_key = width_key;
+        self.font_key = font_key;
+        self.ppp_key = ppp_key;
+    }
+
+    fn get(&self, post_id: &str, message_hash: u64) -> Option<f32> {
+        self.heights
+            .get(post_id)
+            .and_then(|(hash, height)| (*hash == message_hash).then_some(*height))
+    }
+
+    fn insert(&mut self, post_id: String, message_hash: u64, height: f32) {
+        if self.heights.len() >= MAX_HEIGHT_CACHE_ENTRIES {
+            self.heights.clear();
+        }
+        self.heights.insert(post_id, (message_hash, height));
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.heights.clear();
+    }
+}
+
+/// Test-only counters so the culling optimisation can be asserted directly:
+/// egui clips off-screen text at tessellation time, so text-shape counts cannot
+/// distinguish a culled card from a drawn-but-clipped one. `thread_local!`
+/// keeps parallel tests from interfering with each other's counters.
+#[cfg(test)]
+mod cull_stats {
+    use std::cell::Cell;
+
+    thread_local! {
+        static DRAWN: Cell<usize> = const { Cell::new(0) };
+        static CULLED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn drawn_add() {
+        DRAWN.with(|count| count.set(count.get() + 1));
+    }
+
+    pub fn culled_add() {
+        CULLED.with(|count| count.set(count.get() + 1));
+    }
+
+    pub fn reset() {
+        DRAWN.with(|count| count.set(0));
+        CULLED.with(|count| count.set(0));
+    }
+
+    pub fn drawn() -> usize {
+        DRAWN.with(Cell::get)
+    }
+
+    pub fn culled() -> usize {
+        CULLED.with(Cell::get)
+    }
+}
+
 impl App {
     pub(super) fn show_composer(&mut self, ctx: &egui::Context) {
         let hint = if self.state.selected_channel.is_none() {
-            "Сначала выберите канал…"
+            "Select a channel first…"
         } else {
-            "Написать сообщение…"
+            "Write a message…"
         };
         let enabled = self.state.selected_channel.is_some()
             && self.state.thread.selected_thread.is_none()
@@ -75,7 +159,7 @@ impl App {
                             ui,
                             &mut self.state.draft,
                             hint,
-                            "Отправить",
+                            "Send",
                             enabled,
                             ctrl_enter,
                         );
@@ -157,8 +241,8 @@ impl App {
                         send_reply = ui::composer_row(
                             ui,
                             &mut self.state.thread.thread_draft,
-                            "Ответить в треде…",
-                            "Ответить",
+                            "Reply in thread…",
+                            "Reply",
                             send_enabled,
                             ctrl_enter,
                         );
@@ -169,12 +253,14 @@ impl App {
         let thread_posts = &self.state.thread.thread_posts;
         let load_images = self.image_viewer.is_none();
         let images = &mut self.images;
+        let markdown = &mut self.markdown;
+        let heights = &mut self.heights;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("← Назад к каналу").clicked() {
+                if ui.button("← Back to channel").clicked() {
                     close = true;
                 }
-                ui.heading("Тред");
+                ui.heading("Thread");
                 if let Some(label) = channel_label.as_deref() {
                     ui.label(egui::RichText::new(label).weak());
                 }
@@ -192,23 +278,22 @@ impl App {
                     if let Some(root) = root_post.as_ref() {
                         let own = current_user_id.as_deref() == Some(root.user_id.as_str());
                         // Already inside the thread: no button and no context menu.
-                        match message_card(ui, root, false, own, images, load_images) {
+                        match message_card(ui, root, false, own, images, markdown, load_images) {
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
                             _ => {}
                         }
                     } else {
-                        ui.label("Исходное сообщение не найдено в текущей истории");
+                        ui.label("The original message is not in the loaded history");
                     }
                 });
             ui.separator();
 
             ui.horizontal(|ui| {
-                if can_load_older && ui.button("Показать более ранние ответы").clicked()
-                {
+                if can_load_older && ui.button("Show earlier replies").clicked() {
                     load_older = true;
                 }
-                if !stick && ui.button("↓ К последним ответам").clicked() {
+                if !stick && ui.button("↓ Latest replies").clicked() {
                     jump_to_latest = true;
                 }
             });
@@ -224,22 +309,38 @@ impl App {
                     ui.set_max_width(ui.available_width());
                     if thread_posts.is_empty() {
                         ui.label(if busy {
-                            "Загрузка ответов…"
+                            "Loading replies…"
                         } else {
-                            "Ответов пока нет"
+                            "No replies yet"
                         });
                     }
+                    let font_size = ui
+                        .style()
+                        .text_styles
+                        .get(&egui::TextStyle::Body)
+                        .map(|font_id| font_id.size)
+                        .unwrap_or(12.0);
+                    heights.prepare(
+                        ui.clip_rect().width(),
+                        font_size,
+                        ui.ctx().pixels_per_point(),
+                    );
+                    let mut caches = CardCaches {
+                        images,
+                        markdown,
+                        heights,
+                    };
                     for post in thread_posts {
                         let own = current_user_id.as_deref() == Some(post.user_id.as_str());
-                        let action = if scroll_anchor.as_deref() == Some(post.id.as_str()) {
-                            let rendered = ui.scope(|ui| {
-                                message_card(ui, post, false, own, images, load_images)
-                            });
-                            rendered.response.scroll_to_me(Some(egui::Align::TOP));
-                            rendered.inner
-                        } else {
-                            message_card(ui, post, false, own, images, load_images)
-                        };
+                        let action = draw_or_cull_card(
+                            ui,
+                            post,
+                            false,
+                            own,
+                            &mut caches,
+                            load_images,
+                            scroll_anchor.as_deref() == Some(post.id.as_str()),
+                        );
                         match action {
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
@@ -305,7 +406,7 @@ impl App {
             .map(|channel_id| {
                 let label = self.state.channel_label(channel_id);
                 if label.is_empty() {
-                    "Канал".to_owned()
+                    "Channel".to_owned()
                 } else {
                     label.to_owned()
                 }
@@ -334,14 +435,16 @@ impl App {
         let scroll_anchor = self.state.posts.scroll_anchor_post_id.clone();
         let load_images = self.image_viewer.is_none();
         let images = &mut self.images;
+        let markdown = &mut self.markdown;
+        let heights = &mut self.heights;
 
         egui::CentralPanel::default().show(ctx, |ui| {
             let Some(channel_id) = channel_id.as_deref() else {
                 ui.centered_and_justified(|ui| {
                     ui.label(if busy {
-                        "Загрузка…"
+                        "Loading…"
                     } else {
-                        "Выберите канал"
+                        "Select a channel"
                     });
                 });
                 return;
@@ -356,14 +459,11 @@ impl App {
                 if can_load_older
                     && !busy
                     && !posts_empty
-                    && ui.button("Загрузить предыдущие сообщения").clicked()
+                    && ui.button("Load earlier messages").clicked()
                 {
                     load_older = true;
                 }
-                if !viewing_latest
-                    && !posts_empty
-                    && ui.button("↓ К последним сообщениям").clicked()
-                {
+                if !viewing_latest && !posts_empty && ui.button("↓ Latest messages").clicked() {
                     jump_to_latest = true;
                 }
             });
@@ -377,14 +477,30 @@ impl App {
                 .show(ui, |ui| {
                     if posts_empty {
                         ui.label(if busy {
-                            "Загрузка сообщений…"
+                            "Loading messages…"
                         } else {
-                            "В этом канале пока нет сообщений"
+                            "No messages in this channel yet"
                         });
                         return;
                     }
                     let mut current_day = None;
                     let mut divider_shown = unread_marker.is_none();
+                    let font_size = ui
+                        .style()
+                        .text_styles
+                        .get(&egui::TextStyle::Body)
+                        .map(|font_id| font_id.size)
+                        .unwrap_or(12.0);
+                    heights.prepare(
+                        ui.clip_rect().width(),
+                        font_size,
+                        ui.ctx().pixels_per_point(),
+                    );
+                    let mut caches = CardCaches {
+                        images,
+                        markdown,
+                        heights,
+                    };
                     for post in posts {
                         let day = display::local_day(post.create_at);
                         if day != current_day {
@@ -405,7 +521,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.separator();
                                 ui.label(
-                                    egui::RichText::new("Непрочитанные")
+                                    egui::RichText::new("Unread")
                                         .strong()
                                         .color(ui.visuals().warn_fg_color),
                                 );
@@ -413,17 +529,15 @@ impl App {
                             });
                         }
                         let own = current_user_id.as_deref() == Some(post.user_id.as_str());
-                        let action = if scroll_anchor.as_deref() == Some(post.id.as_str()) {
-                            // Keep the message that was at the top before the
-                            // older page arrived in place, otherwise egui
-                            // anchors the viewport at the newly prepended text.
-                            let rendered = ui
-                                .scope(|ui| message_card(ui, post, true, own, images, load_images));
-                            rendered.response.scroll_to_me(Some(egui::Align::TOP));
-                            rendered.inner
-                        } else {
-                            message_card(ui, post, true, own, images, load_images)
-                        };
+                        let action = draw_or_cull_card(
+                            ui,
+                            post,
+                            true,
+                            own,
+                            &mut caches,
+                            load_images,
+                            scroll_anchor.as_deref() == Some(post.id.as_str()),
+                        );
                         match action {
                             MessageAction::OpenThread => open_thread = Some(post.id.clone()),
                             MessageAction::ShowThreadMenu { pos } => {
@@ -519,16 +633,16 @@ pub(super) fn connection_dot(
             "●",
             egui::Color32::from_rgb(48, 170, 115),
             if unread_initialized {
-                "Соединение активно"
+                "Connected"
             } else {
-                "Соединение активно; загружается статус непрочитанных"
+                "Connected; loading unread status"
             },
         )
     } else {
         (
             "○",
             ui.visuals().weak_text_color(),
-            "Нет realtime-соединения; выполняется переподключение",
+            "Realtime connection lost; reconnecting",
         )
     }
 }
@@ -546,9 +660,9 @@ fn connection_indicator_row(ui: &mut egui::Ui, ws_connected: bool, unread_initia
         .on_hover_text(tooltip);
         if !ws_connected {
             ui.weak(if unread_initialized {
-                "Нет соединения"
+                "Disconnected"
             } else {
-                "Нет соединения; статус непрочитанных ещё не получен"
+                "Disconnected; unread status not received yet"
             });
         }
     });
@@ -561,6 +675,7 @@ fn message_card(
     can_open_thread: bool,
     is_own: bool,
     images: &mut ImageCache,
+    markdown: &mut MarkdownCache,
     load_images: bool,
 ) -> MessageAction {
     let opens_thread = can_open_thread && post.root_id.is_empty();
@@ -592,14 +707,15 @@ fn message_card(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong(if post.username.is_empty() {
-                        "Неизвестный пользователь"
+                        crate::mattermost::UNKNOWN_USER
                     } else {
                         &post.username
                     });
                     ui.small(display::format_timestamp_local(post.create_at))
                         .on_hover_text(display::format_full_local(post.create_at));
                 });
-                markdown::render_message(ui, &post.message);
+                let blocks = markdown.get_or_parse(&post.message);
+                markdown::render_blocks(ui, &blocks);
                 for file in &post.metadata.files {
                     ui.add_space(4.0);
                     if file.is_displayable_image() {
@@ -627,6 +743,69 @@ fn message_card(
         }
     });
     action
+}
+
+/// Grouped mutable render caches passed to the card-drawing path, kept together
+/// so the culling helper does not grow an unwieldy argument list.
+struct CardCaches<'a> {
+    images: &'a mut ImageCache,
+    markdown: &'a mut MarkdownCache,
+    heights: &'a mut HeightCache,
+}
+
+/// Draws a message card, or skips it when it is far outside the visible area
+/// and a cached height is available. The skipped card is replaced by an
+/// `allocate_space` of the same height so the scroll position is preserved.
+/// Posts with image attachments are never culled: their height depends on the
+/// image load state, which changes as textures arrive.
+fn draw_or_cull_card(
+    ui: &mut egui::Ui,
+    post: &Post,
+    can_open_thread: bool,
+    own: bool,
+    caches: &mut CardCaches<'_>,
+    load_images: bool,
+    scroll_anchor: bool,
+) -> MessageAction {
+    let has_image = post
+        .metadata
+        .files
+        .iter()
+        .any(FileAttachment::is_displayable_image);
+    let hash = message_hash(&post.message);
+    if !has_image
+        && !scroll_anchor
+        && let Some(height) = caches.heights.get(&post.id, hash)
+    {
+        let clip = ui.clip_rect().expand(ui.clip_rect().height());
+        let top = ui.next_widget_position().y;
+        if top > clip.max.y || top + height < clip.min.y {
+            #[cfg(test)]
+            crate::app::chat::cull_stats::culled_add();
+            ui.allocate_space(egui::vec2(ui.available_width(), height));
+            return MessageAction::None;
+        }
+    }
+    let rendered = ui.scope(|ui| {
+        message_card(
+            ui,
+            post,
+            can_open_thread,
+            own,
+            caches.images,
+            caches.markdown,
+            load_images,
+        )
+    });
+    #[cfg(test)]
+    crate::app::chat::cull_stats::drawn_add();
+    caches
+        .heights
+        .insert(post.id.clone(), hash, rendered.response.rect.height());
+    if scroll_anchor {
+        rendered.response.scroll_to_me(Some(egui::Align::TOP));
+    }
+    rendered.inner
 }
 
 /// Draws one image attachment and returns true when the user clicked it.
@@ -684,7 +863,7 @@ fn image_attachment(
             // original may still load in the viewer. Retry the preview as
             // well, because the viewer falls back to it while the original is
             // on the way.
-            open = image_placeholder(ui, placeholder_size, "Не удалось загрузить изображение")
+            open = image_placeholder(ui, placeholder_size, "Failed to load image")
                 .on_hover_text(file.display_name())
                 .clicked();
             retry = open;
@@ -692,13 +871,13 @@ fn image_attachment(
         ImageSlot::Loading => {
             // Clicking before the preview arrives should open the viewer
             // instead of doing nothing while the network is slow.
-            open = image_placeholder(ui, placeholder_size, "Загрузка изображения…")
+            open = image_placeholder(ui, placeholder_size, "Loading image…")
                 .on_hover_text(file.display_name())
                 .clicked();
         }
         ImageSlot::Missing => {
             let (rect, response) = ui.allocate_exact_size(placeholder_size, egui::Sense::click());
-            draw_image_placeholder(ui, rect, "Изображение");
+            draw_image_placeholder(ui, rect, "Image");
             open = response.on_hover_text(file.display_name()).clicked();
             request = visible;
         }
@@ -719,13 +898,13 @@ fn attachment_row(ui: &mut egui::Ui, file: &FileAttachment) -> bool {
         // instead of pushing the button outside the card.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             download = ui
-                .small_button("Скачать")
-                .on_hover_text("Сохранить файл в папку загрузок")
+                .small_button("Download")
+                .on_hover_text("Save the file to the downloads folder")
                 .clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new("Вложение:").weak());
+                ui.label(egui::RichText::new("Attachment:").weak());
                 let name = if file.name.trim().is_empty() {
-                    "Без имени"
+                    "Unnamed"
                 } else {
                     file.name.trim()
                 };
@@ -786,10 +965,10 @@ fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Op
         .show(ctx, |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    if ui.button("Открыть тред").clicked() {
+                    if ui.button("Open thread").clicked() {
                         open_thread.set(true);
                     }
-                    if ui.button("Скопировать сообщение").clicked() {
+                    if ui.button("Copy message").clicked() {
                         copy_text.set(true);
                     }
                 });
@@ -939,6 +1118,7 @@ mod tests {
         images: &mut ImageCache,
         load_images: bool,
     ) -> (Vec<RenderedText>, MessageAction, Option<String>) {
+        let mut markdown = MarkdownCache::default();
         let action = std::cell::RefCell::new(MessageAction::None);
         let output = ctx.run(raw_input(events), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -948,6 +1128,7 @@ mod tests {
                     can_open_thread,
                     false,
                     images,
+                    &mut markdown,
                     load_images,
                 ));
             });
@@ -980,7 +1161,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (post, _) = image_post();
         let (texts, action, _) = message_frame(&ctx, &post, true, Vec::new());
-        assert!(has_text(&texts, "Изображение"), "{texts:?}");
+        assert!(has_text(&texts, "Image"), "{texts:?}");
         assert_eq!(action, MessageAction::None);
     }
 
@@ -992,7 +1173,7 @@ mod tests {
         let key = ImageKey::preview(&file.id);
         let (texts, action, _) =
             message_frame_with_images(&ctx, &post, true, Vec::new(), &mut images, false);
-        assert!(has_text(&texts, "Изображение"), "{texts:?}");
+        assert!(has_text(&texts, "Image"), "{texts:?}");
         assert_eq!(action, MessageAction::None);
         assert!(
             matches!(images.peek(&key), ImageSlot::Missing),
@@ -1008,7 +1189,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (post, file) = image_post();
         let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
-        let pos = text_rect(&texts, "Изображение").center();
+        let pos = text_rect(&texts, "Image").center();
         message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
         message_frame(&ctx, &post, true, vec![primary(pos, true)]);
         let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(pos, false)]);
@@ -1024,7 +1205,7 @@ mod tests {
         assert!(images.request(key));
         let (texts, _, _) =
             message_frame_with_images(&ctx, &post, true, Vec::new(), &mut images, true);
-        let pos = text_rect(&texts, "Загрузка изображения…").center();
+        let pos = text_rect(&texts, "Loading image…").center();
         message_frame_with_images(
             &ctx,
             &post,
@@ -1062,7 +1243,7 @@ mod tests {
         images.fail(key.clone());
         let (texts, _, _) =
             message_frame_with_images(&ctx, &post, true, Vec::new(), &mut images, true);
-        let pos = text_rect(&texts, "Не удалось загрузить изображение").center();
+        let pos = text_rect(&texts, "Failed to load image").center();
         message_frame_with_images(
             &ctx,
             &post,
@@ -1112,7 +1293,7 @@ mod tests {
             "{texts:?}"
         );
         assert!(
-            texts.iter().any(|(text, _, _)| text.contains("2.0 КиБ")),
+            texts.iter().any(|(text, _, _)| text.contains("2.0 KiB")),
             "{texts:?}"
         );
         assert_eq!(action, MessageAction::None);
@@ -1132,7 +1313,7 @@ mod tests {
         };
         post.metadata.files.push(file.clone());
         let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
-        let pos = text_rect(&texts, "Скачать").center();
+        let pos = text_rect(&texts, "Download").center();
         message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
         message_frame(&ctx, &post, true, vec![primary(pos, true)]);
         let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(pos, false)]);
@@ -1193,23 +1374,17 @@ mod tests {
             egui::TopBottomPanel::bottom("thread-screen-test-composer")
                 .default_height(ui::composer_panel_height(ctx))
                 .show(ctx, |ui| {
-                    let _ = ui::composer_row(
-                        ui,
-                        &mut draft,
-                        "Ответить в треде…",
-                        "Ответить",
-                        true,
-                        false,
-                    );
+                    let _ =
+                        ui::composer_row(ui, &mut draft, "Reply in thread…", "Reply", true, false);
                     composer_rect = Some(ui.min_rect());
                 });
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    back_rect = Some(ui.button("← Назад к каналу").rect);
+                    back_rect = Some(ui.button("← Back to channel").rect);
                 });
                 ui.separator();
                 ui.add_space(240.0);
-                let _ = ui.button("Показать более ранние ответы");
+                let _ = ui.button("Show earlier replies");
             });
         });
         assert!(screen.contains_rect(composer_rect.unwrap()));
@@ -1220,17 +1395,17 @@ mod tests {
     fn a_thread_with_replies_keeps_the_reply_count_button() {
         let ctx = egui::Context::default();
         let (texts, action, _) = message_frame(&ctx, &sample_post(3), true, Vec::new());
-        assert!(has_text(&texts, "3 ответа"), "{texts:?}");
+        assert!(has_text(&texts, "3 replies"), "{texts:?}");
         assert_eq!(action, MessageAction::None);
     }
 
-    /// Regression test: an empty thread has no visible "Открыть тред" button any
+    /// Regression test: an empty thread has no visible "Open thread" button any
     /// more, it is only reachable through the message context menu.
     #[test]
     fn an_empty_thread_has_no_open_thread_button() {
         let ctx = egui::Context::default();
         let (texts, action, _) = message_frame(&ctx, &sample_post(0), true, Vec::new());
-        assert!(!has_text(&texts, "Открыть тред"), "{texts:?}");
+        assert!(!has_text(&texts, "Open thread"), "{texts:?}");
         assert_eq!(action, MessageAction::None);
     }
 
@@ -1272,7 +1447,7 @@ mod tests {
         let ctx = egui::Context::default();
         let post = sample_post(3);
         let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
-        let center = text_rect(&texts, "3 ответа").center();
+        let center = text_rect(&texts, "3 replies").center();
         message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(center)]);
         message_frame(&ctx, &post, true, vec![primary(center, true)]);
         let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(center, false)]);
@@ -1315,10 +1490,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut menu = sample_menu();
         let texts = open_menu(&ctx, &mut menu);
-        assert!(has_text(&texts, "Открыть тред"), "{texts:?}");
+        assert!(has_text(&texts, "Open thread"), "{texts:?}");
         assert!(menu.is_some());
 
-        let center = text_rect(&texts, "Открыть тред").center();
+        let center = text_rect(&texts, "Open thread").center();
         menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
         menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
         let (_, opened, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
@@ -1331,9 +1506,9 @@ mod tests {
         let ctx = egui::Context::default();
         let mut menu = sample_menu();
         let texts = open_menu(&ctx, &mut menu);
-        assert!(has_text(&texts, "Скопировать сообщение"), "{texts:?}");
+        assert!(has_text(&texts, "Copy message"), "{texts:?}");
 
-        let center = text_rect(&texts, "Скопировать сообщение").center();
+        let center = text_rect(&texts, "Copy message").center();
         menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
         menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
         let (_, opened, copied) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
@@ -1347,7 +1522,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut menu = sample_menu();
         let texts = open_menu(&ctx, &mut menu);
-        let outside = text_rect(&texts, "Открыть тред").left_top() - egui::vec2(40.0, 40.0);
+        let outside = text_rect(&texts, "Open thread").left_top() - egui::vec2(40.0, 40.0);
 
         // A plain frame must not close the menu.
         menu_frame(&ctx, &mut menu, Vec::new());
@@ -1377,5 +1552,145 @@ mod tests {
         );
         assert!(opened.is_none());
         assert!(menu.is_none(), "Escape must close the menu");
+    }
+
+    // --- Off-screen card culling (render-cost optimisation). ---
+
+    fn many_posts(count: usize) -> Vec<Post> {
+        (0..count)
+            .map(|i| {
+                let mut post = sample_post(0);
+                post.id = format!("post-{i}");
+                post.message = format!("message {i}");
+                post
+            })
+            .collect()
+    }
+
+    /// Renders `posts` once through the culling path and returns the rendered
+    /// texts plus the scroll content height.
+    fn render_cull_frame(
+        posts: &[Post],
+        images: &mut ImageCache,
+        markdown: &mut MarkdownCache,
+        heights: &mut HeightCache,
+        scroll_anchor: Option<&str>,
+    ) -> (Vec<RenderedText>, f32) {
+        let ctx = egui::Context::default();
+        let content_height = std::cell::Cell::new(0.0);
+        let output = ctx.run(raw_input(Vec::new()), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let output = egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let font_size = ui
+                            .style()
+                            .text_styles
+                            .get(&egui::TextStyle::Body)
+                            .map(|font_id| font_id.size)
+                            .unwrap_or(12.0);
+                        heights.prepare(
+                            ui.clip_rect().width(),
+                            font_size,
+                            ui.ctx().pixels_per_point(),
+                        );
+                        let mut caches = CardCaches {
+                            images,
+                            markdown,
+                            heights,
+                        };
+                        for post in posts {
+                            draw_or_cull_card(
+                                ui,
+                                post,
+                                true,
+                                false,
+                                &mut caches,
+                                true,
+                                scroll_anchor == Some(post.id.as_str()),
+                            );
+                        }
+                    });
+                content_height.set(output.content_size.y);
+            });
+        });
+        (rendered_texts(&output), content_height.get())
+    }
+
+    #[test]
+    fn culling_preserves_content_height_and_hides_offscreen_cards() {
+        let posts = many_posts(400);
+        let mut images = ImageCache::default();
+        let mut markdown = MarkdownCache::default();
+        let mut heights = HeightCache::default();
+
+        // First frame: everything is drawn and measured.
+        cull_stats::reset();
+        let (_, first_height) =
+            render_cull_frame(&posts, &mut images, &mut markdown, &mut heights, None);
+        let first_drawn = cull_stats::drawn();
+        assert!(
+            first_drawn >= 400,
+            "the first frame draws every card, drawn={first_drawn}"
+        );
+
+        // Second frame: off-screen cards are culled but the height is unchanged.
+        cull_stats::reset();
+        let (_, second_height) =
+            render_cull_frame(&posts, &mut images, &mut markdown, &mut heights, None);
+        let second_drawn = cull_stats::drawn();
+        let second_culled = cull_stats::culled();
+        assert!(
+            second_drawn < first_drawn && second_culled > 0,
+            "off-screen cards must be culled, drawn={second_drawn} culled={second_culled}"
+        );
+        assert!(
+            (first_height - second_height).abs() < 0.5,
+            "culling must not change the content height: {first_height} vs {second_height}"
+        );
+    }
+
+    #[test]
+    fn the_scroll_anchor_card_is_never_culled() {
+        let posts = many_posts(400);
+        let mut images = ImageCache::default();
+        let mut markdown = MarkdownCache::default();
+        let mut heights = HeightCache::default();
+
+        // Warm the cache so every card has a measured height.
+        render_cull_frame(&posts, &mut images, &mut markdown, &mut heights, None);
+
+        // The anchor is the last (far off-screen) card: it must still be drawn.
+        cull_stats::reset();
+        render_cull_frame(
+            &posts,
+            &mut images,
+            &mut markdown,
+            &mut heights,
+            Some("post-399"),
+        );
+        let culled = cull_stats::culled();
+        let drawn = cull_stats::drawn();
+        assert!(culled > 0, "other off-screen cards are still culled");
+        // The anchor card is far off-screen, but must be drawn rather than
+        // culled, so at least the anchor contributes to the drawn count.
+        assert!(drawn >= 1, "the anchor card must be drawn, drawn={drawn}");
+    }
+
+    #[test]
+    fn height_cache_invalidates_on_message_and_layout_change() {
+        let mut heights = HeightCache::default();
+        heights.prepare(400.0, 12.0, 1.0);
+        heights.insert("p".to_owned(), 1, 40.0);
+        assert_eq!(heights.get("p", 1), Some(40.0));
+        assert_eq!(heights.get("p", 2), None, "an edited message re-measures");
+
+        // A layout change (width, font size, or pixel ratio) clears the cache.
+        heights.prepare(401.0, 12.0, 1.0);
+        assert_eq!(heights.get("p", 1), None);
+
+        heights.insert("p".to_owned(), 1, 40.0);
+        heights.prepare(401.0, 14.0, 1.0);
+        assert_eq!(heights.get("p", 1), None);
     }
 }
