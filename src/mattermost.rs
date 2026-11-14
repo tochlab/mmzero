@@ -429,10 +429,9 @@ impl ApiClient {
         timestamp: i64,
     ) -> Result<(), ApiError> {
         let user_id = self.current_user_id()?;
+        let path = thread_read_path(user_id, team_id, thread_id, timestamp);
         let response = self
-            .authorized(self.http.put(self.endpoint(&format!(
-                "users/{user_id}/teams/{team_id}/threads/{thread_id}/read/{timestamp}"
-            ))?))?
+            .authorized(self.http.put(self.endpoint(&path)?))?
             .send()
             .await?;
         checked(response).await?;
@@ -446,6 +445,7 @@ impl ApiClient {
         &self,
         channels: &[Channel],
         team_id: Option<&str>,
+        all_team_ids: &[String],
     ) -> Result<UnreadSnapshot, ApiError> {
         use futures_util::stream::{self, StreamExt};
 
@@ -568,6 +568,16 @@ impl ApiClient {
         }
         self.exclude_membership_system_posts(&mut snapshot, channels, &current_user_id)
             .await?;
+        // The tray also needs a yes/no across all followed threads, which span
+        // every team (the team endpoint covers DM/GM threads too). Querying it
+        // here keeps the tray and the channel counters on one combined poll
+        // instead of a separate request. A polling failure leaves `thread_unread`
+        // as `None` so a previously lit icon is not cleared by a blip.
+        match self.has_unread_threads(all_team_ids).await {
+            Ok(unread) => snapshot.thread_unread = Some(unread),
+            Err(error) if error.is_unauthorized() => return Err(error),
+            Err(_) => {}
+        }
         Ok(snapshot)
     }
 
@@ -653,7 +663,9 @@ impl ApiClient {
 
     /// Checks every team for an unread followed thread. Threads are followed
     /// across teams, and the team endpoint also returns DM/GM threads, so one
-    /// request per team is enough for a global tray indicator.
+    /// request per team is enough for a global tray indicator. Called from
+    /// [`Self::unread_snapshot`] so the tray and the channel counters share one
+    /// combined poll.
     pub async fn has_unread_threads(&self, team_ids: &[String]) -> Result<bool, ApiError> {
         use futures_util::stream::{self, StreamExt};
 
@@ -1271,6 +1283,20 @@ fn older_thread_query(before: &str, before_create_at: i64) -> Vec<(&'static str,
     ]
 }
 
+/// Path for `PUT .../threads/{thread_id}/read/{timestamp}`.
+///
+/// The server recomputes unread mentions with an inclusive comparison
+/// (`Posts.CreateAt >= last_viewed`), unlike unread replies which use a strict
+/// one (`> last_viewed`). Marking read exactly at the last reply's timestamp
+/// still counts that reply as an unread mention (in a direct message, any last
+/// message from the other user), so the thread comes back as unread on the next
+/// server fetch. Advance by one millisecond so the last reply itself is excluded
+/// and the thread is fully read.
+fn thread_read_path(user_id: &str, team_id: &str, thread_id: &str, timestamp: i64) -> String {
+    let read_at = timestamp.saturating_add(1);
+    format!("users/{user_id}/teams/{team_id}/threads/{thread_id}/read/{read_at}")
+}
+
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -1465,6 +1491,10 @@ fn count_unread_root_posts(posts: &[Post], since: i64, current_user_id: &str) ->
 pub struct UnreadSnapshot {
     pub states: HashMap<String, ChannelUnread>,
     pub failed: HashSet<String>,
+    /// Server answer for "any followed thread is unread" across all teams.
+    /// `true`/`false` are authoritative; `None` means every team request failed,
+    /// so the previous tray signal is kept.
+    pub thread_unread: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -2076,6 +2106,25 @@ mod tests {
         assert_eq!(query[1], ("fromCreateAt", "1735000000123".to_owned()));
         assert_eq!(query[2], ("direction", "up".to_owned()));
         assert_eq!(query[3], ("perPage", (PAGE_SIZE + 2).to_string()));
+    }
+
+    #[test]
+    fn thread_read_path_advances_past_the_last_reply() {
+        // The endpoint recomputes unread mentions inclusively (`CreateAt >=
+        // last_viewed`), so the read mark must land strictly after the last
+        // reply or that reply stays counted as an unread mention.
+        assert_eq!(
+            thread_read_path("user-id", "team-id", "thread-id", 1_735_000_000_123),
+            "users/user-id/teams/team-id/threads/thread-id/read/1735000000124"
+        );
+    }
+
+    #[test]
+    fn thread_read_path_does_not_overflow_at_max_timestamp() {
+        assert_eq!(
+            thread_read_path("u", "t", "th", i64::MAX),
+            "users/u/teams/t/threads/th/read/9223372036854775807"
+        );
     }
 
     #[test]

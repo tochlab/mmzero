@@ -188,40 +188,29 @@ impl App {
         let mut channels = self.state.channels.clone();
         channels.extend(self.state.direct_channels.clone());
         let team_id = self.state.selected_team.clone();
-        self.cancel_task(TaskKind::Unread);
-        let generation = self.state.begin_unread_refresh();
-        let events = self.sender();
-        self.spawn_task(TaskKind::Unread, async move {
-            let result = api
-                .unread_snapshot(&channels, team_id.as_deref())
-                .await
-                .map(|snapshot| (generation, snapshot));
-            events.send(UiEvent::UnreadRefreshed(result));
-        });
-        self.refresh_tray_threads();
-    }
-
-    /// The visible threads list is limited to the selected team and one page.
-    /// The tray needs a server-side yes/no across all followed threads, so it
-    /// asks every team (the endpoint also covers DM/GM threads).
-    pub(super) fn refresh_tray_threads(&mut self) {
-        let Some(api) = self.state.api.clone() else {
-            return;
-        };
-        let team_ids = self
+        // The combined poll covers the tray's thread indicator too: followed
+        // threads span every team, so pass them all.
+        let all_team_ids = self
             .state
             .teams
             .iter()
             .map(|team| team.id.clone())
             .collect::<Vec<_>>();
-        self.cancel_task(TaskKind::TrayThreads);
+        self.cancel_task(TaskKind::Unread);
+        let generation = self.state.begin_unread_refresh();
         let events = self.sender();
-        self.spawn_task(TaskKind::TrayThreads, async move {
-            let result = api.has_unread_threads(&team_ids).await;
-            events.send(UiEvent::TrayThreadsUnread(result));
+        self.spawn_task(TaskKind::Unread, async move {
+            let result = api
+                .unread_snapshot(&channels, team_id.as_deref(), &all_team_ids)
+                .await
+                .map(|snapshot| (generation, snapshot));
+            events.send(UiEvent::UnreadRefreshed(result));
         });
     }
 
+    /// The visible threads list is limited to the selected team and one page.
+    /// The tray needs a server-side yes/no across all followed threads, so it
+    /// asks every team (the endpoint also covers DM/GM threads).
     pub(super) fn refresh_navigation(&mut self) {
         let Some(api) = self.state.api.clone() else {
             return;
@@ -278,7 +267,8 @@ impl App {
             self.last_threads_refresh = Some(now);
             self.threads_refresh_due = None;
             self.refresh_threads(true);
-            self.refresh_tray_threads();
+            // The tray's thread indicator lives on the combined unread poll.
+            self.refresh_unread();
         }
     }
 
@@ -290,7 +280,7 @@ impl App {
             self.threads_refresh_due = None;
             self.last_threads_refresh = Some(std::time::Instant::now());
             self.refresh_threads(true);
-            self.refresh_tray_threads();
+            self.refresh_unread();
         }
     }
 

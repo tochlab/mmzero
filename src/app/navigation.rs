@@ -231,16 +231,26 @@ impl App {
                     search_response.request_focus();
                 }
                 ui.add_space(5.0);
+                let (channels_unread, direct_unread, threads_unread) = self.state.unread_counts();
                 ui.horizontal_wrapped(|ui| {
-                    for (label, candidate) in [
-                        ("Все", NavigationFilter::All),
-                        ("Каналы", NavigationFilter::Channels),
-                        ("Личные", NavigationFilter::Direct),
-                        ("Треды", NavigationFilter::Threads),
+                    for (label, candidate, count) in [
+                        (
+                            "Все",
+                            NavigationFilter::All,
+                            channels_unread + direct_unread,
+                        ),
+                        ("Каналы", NavigationFilter::Channels, channels_unread),
+                        ("Личные", NavigationFilter::Direct, direct_unread),
+                        ("Треды", NavigationFilter::Threads, threads_unread),
                     ] {
                         let selected = filter == candidate;
+                        let text = if count > 0 {
+                            format!("{label} ({count})")
+                        } else {
+                            label.to_owned()
+                        };
                         if ui
-                            .selectable_label(selected, egui::RichText::new(label))
+                            .selectable_label(selected, egui::RichText::new(text))
                             .clicked()
                         {
                             self.navigation_filter = candidate;
@@ -637,9 +647,7 @@ fn conversation_button(ui: &mut egui::Ui, row: &ConversationRow, cursor: bool) -
 
 fn navigation_filter_matches(target: &ConversationTarget, filter: NavigationFilter) -> bool {
     match filter {
-        NavigationFilter::All => {
-            matches!(target, ConversationTarget::Channel { .. } | ConversationTarget::Thread(_))
-        }
+        NavigationFilter::All => matches!(target, ConversationTarget::Channel { .. }),
         NavigationFilter::Channels => {
             matches!(target, ConversationTarget::Channel { direct: false })
         }
@@ -883,12 +891,21 @@ mod tests {
             },
         }));
         assert!(
-            navigation_filter_matches(&thread, NavigationFilter::All),
-            "threads must appear in the \"Все\" (All) tab"
+            !navigation_filter_matches(&thread, NavigationFilter::All),
+            "threads must NOT appear in the \"Все\" (All) tab"
         );
-        assert!(navigation_filter_matches(&thread, NavigationFilter::Threads));
-        assert!(!navigation_filter_matches(&thread, NavigationFilter::Channels));
-        assert!(!navigation_filter_matches(&thread, NavigationFilter::Direct));
+        assert!(navigation_filter_matches(
+            &thread,
+            NavigationFilter::Threads
+        ));
+        assert!(!navigation_filter_matches(
+            &thread,
+            NavigationFilter::Channels
+        ));
+        assert!(!navigation_filter_matches(
+            &thread,
+            NavigationFilter::Direct
+        ));
     }
 
     #[test]

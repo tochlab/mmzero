@@ -94,7 +94,6 @@ pub enum UiEvent {
         error: ApiError,
     },
     ThreadsLoaded(Result<(u64, bool, ThreadsPage), ApiError>),
-    TrayThreadsUnread(Result<bool, ApiError>),
     ThreadMarkedRead {
         thread_id: String,
         timestamp: i64,
@@ -137,7 +136,6 @@ pub enum Action {
         message: String,
     },
     RefreshThreads,
-    RefreshTrayThreads,
     LoadMoreThreads,
     MarkThreadRead {
         thread_id: String,
@@ -208,6 +206,19 @@ impl Default for ThreadState {
     }
 }
 
+/// Server-authoritative tray icon signal. Only server responses flip the
+/// states; local state (viewing a channel, marking a thread read) never moves
+/// the signal directly and merely schedules a fresh server poll. `Unknown`
+/// means no server answer has arrived yet this session and is shown with a
+/// local approximation so the icon is not wrong for the very first frames.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TraySignal {
+    #[default]
+    Unknown,
+    Read,
+    Unread,
+}
+
 /// Followed threads in the selected team plus the global "any followed thread
 /// is unread" signal used for the tray icon.
 #[derive(Default)]
@@ -216,9 +227,10 @@ pub struct ThreadsState {
     pub threads_total: i64,
     pub threads_has_more: bool,
     pub threads_loaded: bool,
-    /// Any followed thread on the server is unread, including threads from
-    /// other teams and beyond the first page of the visible list.
-    pub tray_threads_unread: bool,
+    /// The global "any followed thread on the server is unread" signal, driven
+    /// only by the combined unread poll (`UnreadRefreshed`). Local read marks
+    /// and the visible list never set it directly.
+    pub tray_signal: TraySignal,
     /// The last followed-threads request failed, so the list may be incomplete.
     pub threads_load_failed: bool,
     pub threads_generation: u64,
@@ -376,6 +388,9 @@ impl AppState {
     /// The tray icon represents only conversations the user asked to follow:
     /// direct messages, top-level messages in team channels, and followed
     /// threads. Group conversations and membership system posts are excluded.
+    /// Channels use the live per-server unread snapshot; the thread portion is
+    /// the server-authoritative `TraySignal`, with the locally loaded list as a
+    /// fallback only until the first server answer arrives (`Unknown`).
     pub fn tray_has_unread(&self) -> bool {
         let team_unread = self.channels.iter().any(|channel| {
             self.unread
@@ -391,10 +406,49 @@ impl AppState {
                     .get(&channel.id)
                     .is_some_and(|unread| unread.has_unread_all())
         });
-        team_unread
-            || direct_unread
-            || self.threads.tray_threads_unread
-            || self.threads.threads.iter().any(UserThread::is_unread)
+        let thread_unread = match self.threads.tray_signal {
+            TraySignal::Unread => true,
+            TraySignal::Read => false,
+            TraySignal::Unknown => self.threads.threads.iter().any(UserThread::is_unread),
+        };
+        team_unread || direct_unread || thread_unread
+    }
+
+    /// Counts of unread conversations split by navigation tab: `(channels,
+    /// direct messages, threads)`. Channels use the per-server unread snapshot
+    /// mirrored in `self.unread`; threads use the locally loaded list since the
+    /// server only gives us a boolean signal (`TraySignal`), not a count. The
+    /// thread count is therefore best-effort against the loaded pages.
+    pub fn unread_counts(&self) -> (usize, usize, usize) {
+        let channels = self
+            .channels
+            .iter()
+            .filter(|channel| {
+                self.unread
+                    .unread
+                    .get(&channel.id)
+                    .is_some_and(|unread| unread.is_unread())
+            })
+            .count();
+        let direct = self
+            .direct_channels
+            .iter()
+            .filter(|channel| {
+                channel.channel_type == "D"
+                    && self
+                        .unread
+                        .unread
+                        .get(&channel.id)
+                        .is_some_and(|unread| unread.has_unread_all())
+            })
+            .count();
+        let threads = self
+            .threads
+            .threads
+            .iter()
+            .filter(|t| t.is_unread())
+            .count();
+        (channels, direct, threads)
     }
 
     pub fn begin_login(&mut self) -> u64 {
@@ -539,7 +593,7 @@ impl AppState {
         self.thread.thread_posts.clear();
         self.thread.can_load_older_thread = false;
         self.thread.thread_viewing_latest = true;
-        self.thread.thread_jump_to_latest = false;
+        self.thread.thread_jump_to_latest = true;
         self.thread.thread_draft.clear();
     }
 
@@ -561,6 +615,10 @@ impl AppState {
         self.thread.thread_viewing_latest = true;
         self.thread.thread_jump_to_latest = true;
         self.thread.thread_draft.clear();
+        // Opening a thread again offers a fresh chance to mark it read. A
+        // previously failed read must not block the next attempt forever (the
+        // timestamp is recorded again after a successful mark).
+        self.threads.thread_last_read_at.remove(&thread.id);
     }
 
     fn set_selected_thread(&mut self, root_id: String) {
@@ -582,6 +640,10 @@ impl AppState {
         self.thread.thread_viewing_latest = true;
         self.thread.thread_jump_to_latest = true;
         self.thread.thread_draft.clear();
+        // Opening a thread again offers a fresh chance to mark it read. A
+        // previously failed read must not block the next attempt forever (the
+        // timestamp is recorded again after a successful mark).
+        self.threads.thread_last_read_at.remove(&root_id);
     }
 
     pub fn mark_current_channel_read(&mut self) -> Option<Action> {
@@ -711,7 +773,7 @@ impl AppState {
         self.threads.threads_has_more = false;
         self.threads.threads_loaded = false;
         self.threads.threads_load_failed = false;
-        self.threads.tray_threads_unread = false;
+        self.threads.tray_signal = TraySignal::Unknown;
         self.threads.threads_generation = self.threads.threads_generation.wrapping_add(1);
         self.thread.thread_root_post = None;
         self.thread.thread_channel_id = None;
@@ -762,7 +824,7 @@ impl AppState {
                         self.threads.threads_has_more = false;
                         self.threads.threads_loaded = false;
                         self.threads.threads_load_failed = false;
-                        self.threads.tray_threads_unread = false;
+                        self.threads.tray_signal = TraySignal::Unknown;
                         self.threads.thread_last_read_at.clear();
                         self.threads.pending_thread_reads.clear();
                         self.clear_status();
@@ -974,8 +1036,20 @@ impl AppState {
             UiEvent::UnreadRefreshed(result) => match result {
                 Ok((generation, snapshot)) if generation == self.unread_generation => {
                     let failed_count = snapshot.failed.len();
+                    // The combined unread poll also returns the server's answer
+                    // for "any followed thread is unread". It is the single
+                    // authority for the tray signal: a read thread may take a
+                    // moment to propagate, but this answer is always newer than
+                    // a locally cached one. `None` means the thread requests
+                    // all failed, so keep the previous signal.
+                    let thread_unread = snapshot.thread_unread;
                     self.apply_unread_snapshot(snapshot);
                     self.unread.unread_initialized = true;
+                    self.threads.tray_signal = match thread_unread {
+                        Some(true) => TraySignal::Unread,
+                        Some(false) => TraySignal::Read,
+                        None => self.threads.tray_signal,
+                    };
                     if let Some(action) = self.mark_current_channel_read() {
                         actions.push(action);
                     }
@@ -1024,10 +1098,26 @@ impl AppState {
             UiEvent::ThreadsLoaded(result) => match result {
                 Ok((generation, reset, page)) if generation == self.threads.threads_generation => {
                     let page_len = page.threads.len();
+                    let mut incoming = page.threads;
+                    // A read-marked thread may still arrive as unread in a
+                    // server snapshot that predates the read commit (the list
+                    // refresh races with the PUT). Re-apply the local watermark:
+                    // once we have marked a thread read up to its last reply,
+                    // the authoritative state is read even if this page reports
+                    // it as unread.
+                    for thread in &mut incoming {
+                        if let Some(read_at) = self.threads.thread_last_read_at.get(&thread.id)
+                            && *read_at >= thread.last_reply_at
+                        {
+                            thread.unread_replies = 0;
+                            thread.unread_mentions = 0;
+                            thread.last_viewed_at = thread.last_viewed_at.max(*read_at);
+                        }
+                    }
                     if reset {
-                        self.threads.threads = page.threads;
+                        self.threads.threads = incoming;
                     } else {
-                        for thread in page.threads {
+                        for thread in incoming {
                             if !self
                                 .threads
                                 .threads
@@ -1047,12 +1137,10 @@ impl AppState {
                     };
                     self.threads.threads_loaded = true;
                     self.threads.threads_load_failed = false;
-                    // A loaded page is only an additional signal. Clearing the
-                    // flag needs the global check, because other teams and
-                    // later pages may still have unread threads.
-                    if self.threads.threads.iter().any(UserThread::is_unread) {
-                        self.threads.tray_threads_unread = true;
-                    }
+                    // The visible list is not the tray signal source: it covers
+                    // only the current team's first page, while the icon comes
+                    // from the combined unread poll across all teams. Local read
+                    // marks never lift the signal; a fresh server poll does.
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -1060,14 +1148,6 @@ impl AppState {
                     self.threads.threads_load_failed = true;
                     actions.extend(self.handle_api_error(&error));
                 }
-            },
-            UiEvent::TrayThreadsUnread(result) => match result {
-                Ok(unread) => self.threads.tray_threads_unread = unread,
-                Err(error) if error.is_unauthorized() => {
-                    actions.extend(self.handle_api_error(&error));
-                }
-                // A transient failure must keep the previous tray state.
-                Err(_) => {}
             },
             UiEvent::ThreadMarkedRead {
                 thread_id,
@@ -1087,7 +1167,12 @@ impl AppState {
                     thread.unread_mentions = 0;
                     thread.last_viewed_at = thread.last_viewed_at.max(timestamp);
                 }
-                actions.push(Action::RefreshTrayThreads);
+                // Marking a thread read does not flip the tray signal itself:
+                // only a fresh combined unread poll (which the server answers
+                // after this PUT committed) can move `tray_signal`. The list
+                // entries are cleared here so badges stop showing a count while
+                // the server confirms.
+                actions.push(Action::RefreshUnread);
             }
             UiEvent::ThreadMarkFailed {
                 thread_id,
@@ -1761,6 +1846,18 @@ mod tests {
         state
     }
 
+    /// A combined unread poll carrying the thread indicator. Generation 0
+    /// matches the freshly constructed state, so `apply_event` accepts it.
+    fn unread_with_thread(thread_unread: bool) -> UiEvent {
+        UiEvent::UnreadRefreshed(Ok((
+            0,
+            UnreadSnapshot {
+                thread_unread: Some(thread_unread),
+                ..UnreadSnapshot::default()
+            },
+        )))
+    }
+
     #[test]
     fn server_unread_snapshot_is_not_wiped_and_prunes_unknown_channels() {
         let mut state = state_with_channels();
@@ -1993,13 +2090,20 @@ mod tests {
     #[test]
     fn tray_counts_unread_followed_threads() {
         let mut state = state_with_channels();
-        state.threads.tray_threads_unread = true;
+        // The server is the only source: a Read answer keeps the icon clean even
+        // if a local thread list still shows unread.
+        state.apply_event(unread_with_thread(true));
         assert!(state.tray_has_unread());
-        state.threads.tray_threads_unread = false;
+        state.apply_event(unread_with_thread(false));
         assert!(!state.tray_has_unread());
+        // Before any server answer (`Unknown`), the visible list is a fallback.
+        state.threads.tray_signal = TraySignal::Unknown;
         state.threads.threads = vec![user_thread("root", "a", 2)];
         state.threads.threads[0].unread_replies = 1;
         assert!(state.tray_has_unread());
+        // Once the server answers, the local list no longer lifts the icon.
+        state.apply_event(unread_with_thread(false));
+        assert!(!state.tray_has_unread());
     }
 
     #[test]
@@ -2989,6 +3093,195 @@ mod tests {
         });
         assert!(!state.threads.threads[0].is_unread());
         assert!(state.mark_current_thread_read().is_none());
+    }
+
+    #[test]
+    fn reopening_a_failed_thread_refreshes_the_read_attempt() {
+        let mut state = state_with_channels();
+        state.threads.threads = vec![user_thread("t1", "a", 20)];
+
+        // First open sends the read request, which the server rejects.
+        state.select_thread(user_thread("t1", "a", 20));
+        let action = state.mark_current_thread_read().unwrap();
+        assert_eq!(
+            action,
+            Action::MarkThreadRead {
+                thread_id: "t1".to_owned(),
+                timestamp: 20,
+            }
+        );
+        state.apply_event(UiEvent::ThreadMarkFailed {
+            thread_id: "t1".to_owned(),
+            timestamp: 20,
+            error: ApiError::Server {
+                status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                message: "temporary failure".to_owned(),
+            },
+        });
+        // The failed timestamp was remembered; a retry on the same open would
+        // be suppressed.
+        assert!(state.mark_current_thread_read().is_none());
+
+        // Closing and reopening the thread must lift the stale read marker, so
+        // the read can be attempted (and complete) again.
+        state.close_thread();
+        state.select_thread(user_thread("t1", "a", 20));
+        let action = state.mark_current_thread_read();
+        assert_eq!(
+            action,
+            Some(Action::MarkThreadRead {
+                thread_id: "t1".to_owned(),
+                timestamp: 20,
+            })
+        );
+        state.apply_event(UiEvent::ThreadMarkedRead {
+            thread_id: "t1".to_owned(),
+            timestamp: 20,
+        });
+        assert!(!state.threads.threads[0].is_unread());
+    }
+
+    #[test]
+    fn marking_the_only_unread_thread_read_then_server_confirms_clears_the_tray() {
+        let mut state = state_with_channels();
+        state.threads.threads = vec![user_thread("t1", "a", 20)];
+        state.threads.threads_loaded = true;
+        state.threads.threads_has_more = false;
+        state.threads.tray_signal = TraySignal::Unread;
+
+        state.select_thread(user_thread("t1", "a", 20));
+        let action = state.mark_current_thread_read().unwrap();
+        assert_eq!(
+            action,
+            Action::MarkThreadRead {
+                thread_id: "t1".to_owned(),
+                timestamp: 20,
+            }
+        );
+        state.apply_event(UiEvent::ThreadMarkedRead {
+            thread_id: "t1".to_owned(),
+            timestamp: 20,
+        });
+
+        assert!(!state.threads.threads[0].is_unread());
+        // The read mark alone does not clear the tray: only the follow-up
+        // combined server poll is authoritative.
+        assert!(state.tray_has_unread());
+        state.apply_event(unread_with_thread(false));
+        assert!(
+            !state.tray_has_unread(),
+            "tray clears only once the server confirms nothing is unread"
+        );
+    }
+
+    #[test]
+    fn tray_signal_follows_the_server_and_is_not_moved_by_local_state() {
+        let mut state = state_with_channels();
+        // The visible list is incomplete; once the server says Read the icon is
+        // clean regardless of any stale local unread.
+        state.threads.threads = vec![user_thread("t1", "a", 20)];
+        state.threads.threads_loaded = true;
+        state.threads.threads_has_more = true;
+        state.threads.tray_signal = TraySignal::Unread;
+
+        state.apply_event(unread_with_thread(false));
+        assert!(!state.tray_has_unread());
+
+        // A later server answer to the unread side flips it back, even if the
+        // local list itself did not change.
+        state.apply_event(unread_with_thread(true));
+        assert!(state.tray_has_unread());
+    }
+
+    #[test]
+    fn complete_threads_reload_does_not_clear_the_signal_without_a_server_answer() {
+        let mut state = state_with_channels();
+        state.threads.tray_signal = TraySignal::Unread;
+
+        let mut read_thread = user_thread("t1", "a", 10);
+        read_thread.unread_replies = 0;
+        let (generation, _) = state.begin_threads_load(true).unwrap();
+        state.apply_event(UiEvent::ThreadsLoaded(Ok((
+            generation,
+            true,
+            ThreadsPage {
+                threads: vec![read_thread],
+                total: 1,
+            },
+        ))));
+
+        assert!(state.threads.threads_loaded);
+        assert!(!state.threads.threads_has_more);
+        // A forwarded list is not the tray source: the server still has to
+        // confirm whether anything is unread before the signal moves.
+        assert!(
+            state.tray_has_unread(),
+            "the tray signal must stay put until the server poll answers"
+        );
+        state.apply_event(unread_with_thread(false));
+        assert!(!state.tray_has_unread());
+    }
+
+    #[test]
+    fn incomplete_threads_reload_leaves_the_tray_signal_with_the_server() {
+        let mut state = state_with_channels();
+        state.threads.tray_signal = TraySignal::Unread;
+
+        let (generation, _) = state.begin_threads_load(true).unwrap();
+        state.apply_event(UiEvent::ThreadsLoaded(Ok((
+            generation,
+            true,
+            ThreadsPage {
+                threads: vec![],
+                total: 5,
+            },
+        ))));
+        // The list is pageable but that never lifts or clears the signal by
+        // itself; only the server does.
+        state.threads.tray_signal = TraySignal::Read;
+        assert!(!state.tray_has_unread());
+        state.threads.tray_signal = TraySignal::Unknown;
+        assert!(
+            !state.tray_has_unread(),
+            "an empty local list is not unread"
+        );
+    }
+
+    #[test]
+    fn stale_threads_snapshot_does_not_resurrect_a_read_thread() {
+        let mut state = state_with_channels();
+        state.threads.threads = vec![user_thread("t1", "a", 20)];
+        state.threads.threads_loaded = true;
+        state.threads.threads_has_more = false;
+
+        // Mark the thread read up to its last reply.
+        state.select_thread(user_thread("t1", "a", 20));
+        let action = state.mark_current_thread_read().unwrap();
+        state.apply_event(UiEvent::ThreadMarkedRead {
+            thread_id: "t1".to_owned(),
+            timestamp: match action {
+                Action::MarkThreadRead { timestamp, .. } => timestamp,
+                _ => panic!("expected a read-mark action"),
+            },
+        });
+
+        // A server refresh that still reports the thread unread races with the
+        // read commit. The local watermark must keep the row read; the `@N`
+        // badge must not flicker back.
+        let (generation, _) = state.begin_threads_load(true).unwrap();
+        state.apply_event(UiEvent::ThreadsLoaded(Ok((
+            generation,
+            true,
+            ThreadsPage {
+                threads: vec![user_thread("t1", "a", 20)],
+                total: 1,
+            },
+        ))));
+
+        assert!(
+            !state.threads.threads[0].is_unread(),
+            "a stale unread snapshot must not resurrect a thread already read locally"
+        );
     }
 
     #[test]

@@ -62,7 +62,6 @@ pub(super) enum TaskKind {
     Thread,
     SendPost,
     Threads,
-    TrayThreads,
     RefreshPosts,
     Unread,
     Navigation,
@@ -77,11 +76,7 @@ impl TaskKind {
             Self::OlderPosts => Some(OperationKind::OlderPosts),
             Self::Thread => Some(OperationKind::Thread),
             Self::SendPost => Some(OperationKind::SendPost),
-            Self::Threads
-            | Self::TrayThreads
-            | Self::RefreshPosts
-            | Self::Unread
-            | Self::Navigation => None,
+            Self::Threads | Self::RefreshPosts | Self::Unread | Self::Navigation => None,
         }
     }
 }
@@ -320,7 +315,6 @@ impl App {
                 message,
             } => self.send_post(channel_id, root_id, message),
             Action::RefreshThreads => self.schedule_threads_refresh(),
-            Action::RefreshTrayThreads => self.refresh_tray_threads(),
             Action::LoadMoreThreads => self.refresh_threads(false),
             Action::MarkThreadRead {
                 thread_id,
