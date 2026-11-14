@@ -637,7 +637,9 @@ fn conversation_button(ui: &mut egui::Ui, row: &ConversationRow, cursor: bool) -
 
 fn navigation_filter_matches(target: &ConversationTarget, filter: NavigationFilter) -> bool {
     match filter {
-        NavigationFilter::All => matches!(target, ConversationTarget::Channel { .. }),
+        NavigationFilter::All => {
+            matches!(target, ConversationTarget::Channel { .. } | ConversationTarget::Thread(_))
+        }
         NavigationFilter::Channels => {
             matches!(target, ConversationTarget::Channel { direct: false })
         }
@@ -858,6 +860,35 @@ mod tests {
             &channel,
             NavigationFilter::Threads
         ));
+
+        let thread = ConversationTarget::Thread(Box::new(crate::mattermost::UserThread {
+            id: "thread".to_owned(),
+            reply_count: 0,
+            last_reply_at: 0,
+            last_viewed_at: 0,
+            unread_replies: 0,
+            unread_mentions: 0,
+            post: crate::mattermost::Post {
+                id: "post".to_owned(),
+                user_id: String::new(),
+                channel_id: "channel".to_owned(),
+                message: String::new(),
+                create_at: 0,
+                root_id: String::new(),
+                reply_count: 0,
+                file_ids: Vec::new(),
+                metadata: Default::default(),
+                post_type: String::new(),
+                username: String::new(),
+            },
+        }));
+        assert!(
+            navigation_filter_matches(&thread, NavigationFilter::All),
+            "threads must appear in the \"Все\" (All) tab"
+        );
+        assert!(navigation_filter_matches(&thread, NavigationFilter::Threads));
+        assert!(!navigation_filter_matches(&thread, NavigationFilter::Channels));
+        assert!(!navigation_filter_matches(&thread, NavigationFilter::Direct));
     }
 
     #[test]
@@ -1165,7 +1196,6 @@ mod tests {
             subtitle: ConversationSubtitle {
                 author: "alice".to_owned(),
                 text: "последнее сообщение".to_owned(),
-                ..ConversationSubtitle::default()
             },
             timestamp: 3_600_000,
             badge: Some("●".to_owned()),
