@@ -122,15 +122,171 @@ pub fn composer_row(
     let mut send_pressed = false;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let send = ui.add_enabled(send_enabled, egui::Button::new(send_label));
+        let editor_id = egui::Id::new("message-composer-input");
+        handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
         let response = ui.add_sized(
             [ui.available_width(), COMPOSER_INPUT_HEIGHT],
             egui::TextEdit::multiline(draft)
+                .id(editor_id)
                 .desired_rows(2)
                 .hint_text(hint),
         );
         send_pressed = send.clicked() || (response.has_focus() && ctrl_enter && send_enabled);
     });
     send_pressed
+}
+
+#[derive(Clone, Copy)]
+enum ComposerWordShortcut {
+    Backspace,
+    Left { shift: bool },
+    Right { shift: bool },
+}
+
+/// egui 0.31 treats only ASCII letters and digits as word characters. Handle
+/// word shortcuts for the message editors here so Unicode letters (including
+/// Cyrillic) have the same behavior as ASCII text.
+fn handle_composer_word_shortcuts(ctx: &egui::Context, id: egui::Id, text: &mut String) {
+    if !ctx.memory(|memory| memory.has_focus(id)) {
+        return;
+    }
+
+    let shortcuts = ctx.input_mut(|input| {
+        let mut shortcuts = Vec::new();
+        input.events.retain(|event| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            if !modifiers.ctrl {
+                return true;
+            }
+            let shortcut = match key {
+                egui::Key::Backspace => ComposerWordShortcut::Backspace,
+                egui::Key::ArrowLeft => ComposerWordShortcut::Left {
+                    shift: modifiers.shift,
+                },
+                egui::Key::ArrowRight => ComposerWordShortcut::Right {
+                    shift: modifiers.shift,
+                },
+                _ => return true,
+            };
+            shortcuts.push(shortcut);
+            false
+        });
+        shortcuts
+    });
+
+    if shortcuts.is_empty() {
+        return;
+    }
+
+    use egui::text::{CCursor, CCursorRange};
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let char_count = text.chars().count();
+    let mut range = state
+        .cursor
+        .char_range()
+        .unwrap_or_else(|| CCursorRange::one(CCursor::new(char_count)));
+
+    for shortcut in shortcuts {
+        let [start, end] = range.sorted();
+        let low = start.index.min(char_count);
+        let high = end.index.min(char_count);
+        match shortcut {
+            ComposerWordShortcut::Backspace => {
+                let from = if low != high {
+                    low
+                } else {
+                    previous_word_boundary(text, low)
+                };
+                if from < high {
+                    let byte_start = byte_index_at_char(text, from);
+                    let byte_end = byte_index_at_char(text, high);
+                    text.replace_range(byte_start..byte_end, "");
+                    range = CCursorRange::one(CCursor::new(from));
+                }
+            }
+            ComposerWordShortcut::Left { shift } => {
+                let cursor = range.primary.index.min(char_count);
+                let next = if low != high && !shift {
+                    low
+                } else {
+                    previous_word_boundary(text, cursor)
+                };
+                range = if shift {
+                    CCursorRange {
+                        primary: CCursor::new(next),
+                        secondary: range.secondary,
+                    }
+                } else {
+                    CCursorRange::one(CCursor::new(next))
+                };
+            }
+            ComposerWordShortcut::Right { shift } => {
+                let cursor = range.primary.index.min(char_count);
+                let next = if low != high && !shift {
+                    high
+                } else {
+                    next_word_boundary(text, cursor)
+                };
+                range = if shift {
+                    CCursorRange {
+                        primary: CCursor::new(next),
+                        secondary: range.secondary,
+                    }
+                } else {
+                    CCursorRange::one(CCursor::new(next))
+                };
+            }
+        }
+    }
+
+    state.cursor.set_char_range(Some(range));
+    state.store(ctx, id);
+}
+
+fn is_word_char(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+/// Move to the start of the previous word, skipping separators before it.
+fn previous_word_boundary(text: &str, cursor: usize) -> usize {
+    let characters: Vec<char> = text.chars().collect();
+    let mut boundary = cursor.min(characters.len());
+    if boundary > 0 && !is_word_char(characters[boundary - 1]) {
+        while boundary > 0 && !is_word_char(characters[boundary - 1]) {
+            boundary -= 1;
+        }
+    }
+    while boundary > 0 && is_word_char(characters[boundary - 1]) {
+        boundary -= 1;
+    }
+    boundary
+}
+
+/// Move to the end of this word, or (when on a separator) the next word.
+fn next_word_boundary(text: &str, cursor: usize) -> usize {
+    let characters: Vec<char> = text.chars().collect();
+    let mut boundary = cursor.min(characters.len());
+    while boundary < characters.len() && !is_word_char(characters[boundary]) {
+        boundary += 1;
+    }
+    while boundary < characters.len() && is_word_char(characters[boundary]) {
+        boundary += 1;
+    }
+    boundary
+}
+
+fn byte_index_at_char(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte_index, _)| byte_index)
 }
 
 #[cfg(test)]
@@ -279,6 +435,116 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn composer_word_boundaries_treat_cyrillic_as_letters() {
+        let text = "тест, мир";
+        assert_eq!(previous_word_boundary(text, 9), 6);
+        assert_eq!(previous_word_boundary(text, 6), 0);
+        assert_eq!(next_word_boundary(text, 0), 4);
+        assert_eq!(next_word_boundary(text, 4), 9);
+    }
+
+    #[test]
+    fn ctrl_backspace_deletes_only_the_previous_cyrillic_word() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let editor_id = egui::Id::new("message-composer-input");
+        let mut draft = "Привет, мир".to_owned();
+        let draw = |events: Vec<egui::Event>, draft: &mut String| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                ctx.memory_mut(|memory| memory.request_focus(editor_id));
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = composer_row(ui, draft, "Write…", "Send", true, false);
+                });
+            });
+        };
+
+        draw(Vec::new(), &mut draft);
+        let mut state = egui::TextEdit::load_state(&ctx, editor_id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(draft.chars().count()),
+            )));
+        state.store(&ctx, editor_id);
+        draw(
+            vec![egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            &mut draft,
+        );
+        assert_eq!(draft, "Привет, ");
+    }
+
+    #[test]
+    fn ctrl_arrows_navigate_cyrillic_words_without_deleting_text() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let editor_id = egui::Id::new("message-composer-input");
+        let mut draft = "Привет, мир".to_owned();
+        let draw = |events: Vec<egui::Event>, draft: &mut String| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                ctx.memory_mut(|memory| memory.request_focus(editor_id));
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = composer_row(ui, draft, "Write…", "Send", true, false);
+                });
+            });
+        };
+
+        draw(Vec::new(), &mut draft);
+        let mut state = egui::TextEdit::load_state(&ctx, editor_id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(draft.chars().count()),
+            )));
+        state.store(&ctx, editor_id);
+        // Ctrl+Left moves from the end of "мир" to its start.
+        draw(
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowLeft,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            &mut draft,
+        );
+        let state = egui::TextEdit::load_state(&ctx, editor_id).unwrap();
+        let range = state.cursor.char_range().unwrap();
+        assert_eq!(range.primary.index, 8);
+
+        // Ctrl+Right returns to the end of the next word.
+        draw(
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            &mut draft,
+        );
+        let state = egui::TextEdit::load_state(&ctx, editor_id).unwrap();
+        let range = state.cursor.char_range().unwrap();
+        assert_eq!(range.primary.index, 11);
+        assert_eq!(draft, "Привет, мир");
     }
 
     #[test]
