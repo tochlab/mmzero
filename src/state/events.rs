@@ -410,16 +410,34 @@ impl AppState {
                 self.unread.pending_read_channels.remove(&channel_id);
                 self.unread
                     .last_read_post_by_channel
-                    .insert(channel_id.clone(), post_id);
-                let unread = self.unread.unread.entry(channel_id.clone()).or_default();
-                unread.msg_count = 0;
-                unread.mention_count = 0;
-                unread.all_msg_count = 0;
-                unread.last_viewed_at = unread.last_viewed_at.max(create_at);
-                if self.posts.viewing_latest_messages
-                    && self.selected_channel.as_deref() == Some(&channel_id)
-                {
-                    self.unread.unread.remove(&channel_id);
+                    .insert(channel_id.clone(), post_id.clone());
+                let has_newer_post =
+                    self.posts
+                        .posts
+                        .iter()
+                        .rposition(|post| post.channel_id == channel_id && post.id == post_id)
+                        .map(|read_index| {
+                            self.posts.posts.iter().skip(read_index + 1).any(|post| {
+                                post.channel_id == channel_id && post.create_at >= create_at
+                            })
+                        })
+                        .unwrap_or_else(|| {
+                            self.posts.posts.iter().any(|post| {
+                                post.channel_id == channel_id && post.create_at > create_at
+                            })
+                        });
+                if !has_newer_post {
+                    let unread = self.unread.unread.entry(channel_id.clone()).or_default();
+                    unread.msg_count = 0;
+                    unread.mention_count = 0;
+                    unread.all_msg_count = 0;
+                    unread.last_viewed_at = unread.last_viewed_at.max(create_at);
+                    if self.window_active
+                        && self.posts.viewing_latest_messages
+                        && self.selected_channel.as_deref() == Some(&channel_id)
+                    {
+                        self.unread.unread.remove(&channel_id);
+                    }
                 }
             }
             UiEvent::ReadMarkFailed {

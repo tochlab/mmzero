@@ -97,6 +97,23 @@ fn server_unread_snapshot_is_not_wiped_and_prunes_unknown_channels() {
     assert!(state.unread_for("stale").is_none());
 }
 #[test]
+fn unread_snapshot_does_not_clear_selected_latest_channel_when_window_inactive() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.window_active = false;
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot.states.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            all_msg_count: 1,
+            ..ChannelUnread::default()
+        },
+    );
+    state.apply_unread_snapshot(snapshot);
+    assert_eq!(state.unread_for("a").unwrap().msg_count, 1);
+}
+#[test]
 fn failed_unread_channel_keeps_previous_state() {
     let mut state = state_with_channels();
     state.unread.unread.insert(
@@ -208,6 +225,17 @@ fn realtime_post_in_active_channel_is_added_and_sorted() {
     let mut state = state_with_channels();
     state.selected_channel = Some("a".to_owned());
     state.posts.viewing_latest_messages = false;
+    state.posts.posts = vec![post("old", "a", 1)];
+    state.apply_realtime_post(post("new", "a", 30), false);
+    assert_eq!(state.posts.posts.last().unwrap().id, "new");
+    assert_eq!(state.unread_for("a").unwrap().msg_count, 1);
+}
+#[test]
+fn realtime_post_in_latest_active_channel_stays_unread_when_window_is_inactive() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.window_active = false;
+    state.posts.viewing_latest_messages = true;
     state.posts.posts = vec![post("old", "a", 1)];
     state.apply_realtime_post(post("new", "a", 30), false);
     assert_eq!(state.posts.posts.last().unwrap().id, "new");
@@ -664,6 +692,26 @@ fn read_mark_success_clears_unread_and_sets_divider_timestamp() {
         Some("p")
     );
 }
+
+#[test]
+fn late_read_mark_success_keeps_unread_posts_received_after_the_mark() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("p", "a", 50)];
+    state.unread.pending_read_channels.insert("a".to_owned());
+    state.window_active = false;
+
+    state.apply_realtime_post(post("new", "a", 60), false);
+    state.apply_event(UiEvent::ReadMarkSucceeded {
+        channel_id: "a".to_owned(),
+        post_id: "p".to_owned(),
+        create_at: 50,
+    });
+
+    assert_eq!(state.unread_for("a").unwrap().msg_count, 1);
+    assert_eq!(state.unread_for("a").unwrap().all_msg_count, 1);
+}
+
 fn team(id: &str, name: &str) -> Team {
     Team {
         id: id.to_owned(),
@@ -995,6 +1043,24 @@ fn mark_read_carries_previous_channel() {
         }
     );
     assert!(state.mark_current_channel_read().is_none());
+}
+#[test]
+fn inactive_window_does_not_mark_latest_channel_read() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("p", "a", 1)];
+    state.window_active = false;
+    assert!(state.mark_current_channel_read().is_none());
+}
+
+#[test]
+fn inactive_window_does_not_mark_latest_thread_read() {
+    let mut state = state_with_channels();
+    state.window_active = false;
+    state.thread.selected_thread = Some("root".to_owned());
+    state.thread.thread_channel_id = Some("a".to_owned());
+    state.thread.thread_posts = vec![reply("reply", "root", 2)];
+    assert!(state.mark_current_thread_read().is_none());
 }
 #[test]
 fn navigation_preserves_open_channel_and_drops_unknown_selection() {
