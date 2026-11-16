@@ -77,6 +77,7 @@ pub struct App {
     threads_refresh_due: Option<std::time::Instant>,
     tray: crate::tray::SystemTray,
     shutting_down: bool,
+    window_hidden: bool,
 }
 
 impl App {
@@ -142,6 +143,7 @@ impl App {
             threads_refresh_due: None,
             tray,
             shutting_down: false,
+            window_hidden: false,
         }
     }
 
@@ -158,6 +160,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if self.tray.take_show_request() {
+            self.window_hidden = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
@@ -166,6 +169,7 @@ impl eframe::App for App {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.window_hidden = true;
             // NOTE: while the window is hidden the event pump (`drain_events`,
             // `tray.set_unread`) only runs if the backend keeps delivering
             // repaint events. This has not been verified on every platform; if
@@ -173,6 +177,11 @@ impl eframe::App for App {
             // reflecting unread state until the window is restored.
         }
         self.update_window_geometry(ctx);
+        self.state.window_active = !self.window_hidden
+            && ctx.input(|input| {
+                let viewport = input.viewport();
+                viewport.focused == Some(true) && viewport.minimized != Some(true)
+            });
         self.drain_events();
         self.settle_tasks();
         self.tray.set_unread(self.state.tray_has_unread());

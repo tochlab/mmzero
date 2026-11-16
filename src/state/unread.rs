@@ -66,6 +66,7 @@ impl AppState {
         let latest = self.posts.posts.last()?;
         let now = Instant::now();
         if !self.posts.viewing_latest_messages
+            || !self.window_active
             || self.unread.last_read_post_by_channel.get(&channel_id) == Some(&latest.id)
             || self.unread.pending_read_channels.contains(&channel_id)
             || self
@@ -89,6 +90,9 @@ impl AppState {
     }
 
     pub fn mark_current_thread_read(&mut self) -> Option<Action> {
+        if !self.window_active {
+            return None;
+        }
         let thread_id = self.thread.selected_thread.clone()?;
         // A thread without a known channel cannot be opened, let alone read.
         self.thread.thread_channel_id.as_ref()?;
@@ -161,7 +165,8 @@ impl AppState {
                 self.unread.unread.remove(channel_id);
             }
         }
-        if self.posts.viewing_latest_messages
+        if self.window_active
+            && self.posts.viewing_latest_messages
             && self.thread.selected_thread.is_none()
             && let Some(channel_id) = self.selected_channel.as_deref()
         {

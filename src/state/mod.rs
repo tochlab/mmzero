@@ -193,6 +193,9 @@ pub struct AppState {
     pub status_is_error: bool,
     pub busy: bool,
     pub ws_connected: bool,
+    /// Whether the native window is visible, focused, and not minimized. The
+    /// UI refreshes this before processing events each frame.
+    pub window_active: bool,
 
     pub pending_operations: HashMap<OperationKind, usize>,
     pub data_generation: u64,
@@ -229,6 +232,9 @@ impl AppState {
             status_is_error: false,
             busy: false,
             ws_connected: false,
+            // Keep the state-only API's historical behavior; the UI overwrites
+            // this from viewport state before handling any events.
+            window_active: true,
             pending_operations: HashMap::new(),
             data_generation: 0,
             refresh_generation: 0,

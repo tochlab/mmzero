@@ -285,6 +285,7 @@ impl AppState {
         // selected channel is still unread even if the channel was scrolled to
         // the bottom before the thread was opened.
         if active_channel
+            && self.window_active
             && self.thread.selected_thread.is_none()
             && self.posts.viewing_latest_messages
         {
@@ -304,7 +305,8 @@ impl AppState {
     /// channel badge stays root-only, but the tray icon counts it. Viewing the
     /// same thread at its latest reply means the message was already seen.
     pub(crate) fn note_direct_reply_unread(&mut self, channel_id: &str, root_id: &str) {
-        if self.selected_channel.as_deref() == Some(channel_id)
+        if self.window_active
+            && self.selected_channel.as_deref() == Some(channel_id)
             && self.thread.selected_thread.as_deref() == Some(root_id)
             && self.thread.thread_viewing_latest
         {
