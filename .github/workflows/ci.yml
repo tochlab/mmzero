@@ -11,9 +11,9 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install GUI build dependencies
         run: |
@@ -41,9 +41,9 @@ jobs:
 
   # Guard the declared MSRV so a dependency cannot silently raise it.
   msrv:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install GUI build dependencies
         run: |
