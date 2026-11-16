@@ -66,7 +66,7 @@ impl SystemTray {
 
         let quit_flag = quit_requested.clone();
         let repaint_ctx = ctx;
-        MenuEvent::set_event_handler(Some(move |event| {
+        MenuEvent::set_event_handler(Some(move |event: tray_icon::menu::MenuEvent| {
             if event.id == QUIT_MENU_ID {
                 quit_flag.store(true, Ordering::Release);
                 repaint_ctx.request_repaint();
