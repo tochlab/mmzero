@@ -17,11 +17,16 @@ impl App {
         let mut decrease_font = false;
         let mut logout = false;
         egui::TopBottomPanel::top("header")
-            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 4)))
+            .frame(
+                egui::Frame::new()
+                    .fill(ctx.style().visuals.panel_fill)
+                    .inner_margin(egui::Margin::symmetric(10, 4)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if self.state.api.is_some() {
                         ui.strong("mmzero");
+                        ui.label(env!("CARGO_PKG_VERSION"));
                     }
                     if self.state.api.is_some() {
                         let (symbol, color, tooltip) = connection_dot(
