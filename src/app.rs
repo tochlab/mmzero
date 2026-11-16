@@ -157,6 +157,12 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.tray.take_quit_request() {
             self.shutting_down = true;
+            // A tray exit can be requested while the root viewport is hidden.
+            // Restore it before closing so Windows runs the normal viewport
+            // teardown (including `on_exit`) instead of leaving the hidden
+            // application event loop alive.
+            self.window_hidden = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if self.tray.take_show_request() {
