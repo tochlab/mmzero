@@ -13,11 +13,11 @@ env:
 
 jobs:
   version:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
       - name: Determine version
         id: version
@@ -43,7 +43,7 @@ jobs:
     needs: [version, checks]
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
       - name: Install GUI build dependencies
         run: |
@@ -79,9 +79,9 @@ jobs:
 
   build-windows:
     needs: [version, checks]
-    runs-on: windows-2022
+    runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
       # dtolnay/rust-toolchain@stable
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
@@ -113,7 +113,7 @@ jobs:
   publish:
     if: github.ref_type == 'tag'
     needs: [version, checks, build-linux, build-windows]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:

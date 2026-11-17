@@ -57,7 +57,7 @@ Pushing a tag such as `v0.1.0` builds the release packages and attaches them to 
 - `mmzero-<version>-windows-x86_64.zip` — the same for Windows;
 - `SHA256SUMS` — checksums for both archives.
 
-The Linux package is built on Ubuntu 22.04 and requires X11 or Wayland and OpenGL libraries at runtime. The Windows x86-64 executable is built as a GUI application and does not open a console window; it is intended to run on Windows 10 22H2 and Windows 11. Running the workflow manually (`workflow_dispatch`) builds the archives as workflow artifacts without publishing a release.
+The Linux package is built on Ubuntu 22.04 and requires X11 or Wayland and OpenGL libraries at runtime. The Windows executable is built as a GUI application and does not open a console window. Running the workflow manually (`workflow_dispatch`) builds the archives as workflow artifacts without publishing a release.
 
 ## Settings
 
