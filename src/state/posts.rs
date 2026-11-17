@@ -86,7 +86,7 @@ impl AppState {
 
     pub(crate) fn prepend_older_posts(&mut self, mut older_posts: Vec<Post>) {
         let returned = older_posts.len();
-        let anchor = self.posts.posts.first().map(|post| post.id.clone());
+        let anchor = self.posts.posts.first().map(|post| post.id.to_string());
         older_posts.retain(|older| !self.posts.posts.iter().any(|loaded| loaded.id == older.id));
         let inserted = !older_posts.is_empty();
         older_posts.append(&mut self.posts.posts);
@@ -110,7 +110,11 @@ impl AppState {
 
     pub(crate) fn prepend_older_thread(&mut self, root_id: &str, page: ThreadPage) {
         self.thread.can_load_older_thread = page.has_older;
-        let anchor = self.thread.thread_posts.first().map(|post| post.id.clone());
+        let anchor = self
+            .thread
+            .thread_posts
+            .first()
+            .map(|post| post.id.to_string());
         let mut page = normalize_thread_page(root_id, page);
         page.posts.retain(|post| {
             !self

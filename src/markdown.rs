@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::mem::size_of;
 use std::rc::Rc;
 
 use eframe::egui;
 
-/// Maximum number of parsed messages kept in the render cache before it is
-/// cleared. Messages are parsed once and drawn many times, so the cache stays
-/// small and bounded.
+/// Maximum number of parsed messages kept in the render cache.
 const MAX_MARKDOWN_CACHE_ENTRIES: usize = 4096;
+/// Approximate memory budget for cached parsed messages. This tracks source
+/// text bytes plus estimated parsed blocks, not allocator/GPU overhead.
+const MAX_MARKDOWN_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 /// A parsed message, ready to be drawn without re-parsing the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,30 +139,96 @@ pub fn render_blocks(ui: &mut egui::Ui, blocks: &[Block]) {
     }
 }
 
-/// Bounded cache of parsed messages keyed by a hash of their text. `Rc` keeps
-/// the blocks cheap to share while the UI holds a borrow across a frame.
+struct MarkdownEntry {
+    blocks: Rc<Vec<Block>>,
+    last_used: u64,
+    estimated_bytes: usize,
+}
+
+/// Bounded LRU cache of parsed messages keyed by a hash of their text. `Rc`
+/// keeps the blocks cheap to share while the UI holds a borrow across a frame.
 #[derive(Default)]
 pub struct MarkdownCache {
-    entries: HashMap<u64, Rc<Vec<Block>>>,
+    entries: HashMap<u64, MarkdownEntry>,
+    estimated_bytes: usize,
+    tick: u64,
 }
 
 impl MarkdownCache {
     pub fn get_or_parse(&mut self, text: &str) -> Rc<Vec<Block>> {
         let key = message_hash(text);
-        if let Some(blocks) = self.entries.get(&key) {
-            return Rc::clone(blocks);
+        self.tick = self.tick.wrapping_add(1);
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.last_used = self.tick;
+            return Rc::clone(&entry.blocks);
         }
         let blocks = Rc::new(parse_message(text));
-        if self.entries.len() >= MAX_MARKDOWN_CACHE_ENTRIES {
-            self.entries.clear();
+        let estimated_bytes = estimate_markdown_bytes(text, &blocks);
+        if estimated_bytes <= MAX_MARKDOWN_CACHE_BYTES {
+            while self.entries.len() >= MAX_MARKDOWN_CACHE_ENTRIES
+                || self.estimated_bytes.saturating_add(estimated_bytes) > MAX_MARKDOWN_CACHE_BYTES
+            {
+                let Some(oldest) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(key, _)| *key)
+                else {
+                    break;
+                };
+                if let Some(entry) = self.entries.remove(&oldest) {
+                    self.estimated_bytes =
+                        self.estimated_bytes.saturating_sub(entry.estimated_bytes);
+                }
+            }
+            self.estimated_bytes = self.estimated_bytes.saturating_add(estimated_bytes);
+            self.entries.insert(
+                key,
+                MarkdownEntry {
+                    blocks: Rc::clone(&blocks),
+                    last_used: self.tick,
+                    estimated_bytes,
+                },
+            );
         }
-        self.entries.insert(key, Rc::clone(&blocks));
         blocks
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.estimated_bytes = 0;
+        self.tick = 0;
     }
+}
+
+fn estimate_markdown_bytes(text: &str, blocks: &[Block]) -> usize {
+    fn inline_bytes(spans: &[Inline]) -> usize {
+        spans
+            .iter()
+            .map(|span| match span {
+                Inline::Text(text)
+                | Inline::Bold(text)
+                | Inline::Italic(text)
+                | Inline::Strike(text)
+                | Inline::Code(text) => text.len() + size_of::<Inline>(),
+                Inline::Link { text, url } => text.len() + url.len() + size_of::<Inline>(),
+            })
+            .sum()
+    }
+
+    text.len()
+        + blocks
+            .iter()
+            .map(|block| match block {
+                Block::Blank | Block::Rule => size_of::<Block>(),
+                Block::Heading { text, .. } | Block::Plain(text) | Block::Code(text) => {
+                    size_of::<Block>() + text.len()
+                }
+                Block::Quote(spans) | Block::ListItem(spans) | Block::Paragraph(spans) => {
+                    size_of::<Block>() + inline_bytes(spans)
+                }
+            })
+            .sum::<usize>()
 }
 
 /// Stable hash of a message text, shared by the markdown cache and the UI
@@ -648,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn markdown_cache_reuses_parsed_blocks_and_clears_on_growth() {
+    fn markdown_cache_reuses_parsed_blocks_and_clears_explicitly() {
         let mut cache = MarkdownCache::default();
         let first = cache.get_or_parse("hello **world**");
         let second = cache.get_or_parse("hello **world**");
@@ -657,5 +725,34 @@ mod tests {
         assert!(!Rc::ptr_eq(&first, &third));
         cache.clear();
         assert!(!Rc::ptr_eq(&first, &cache.get_or_parse("hello **world**")));
+    }
+
+    #[test]
+    fn markdown_cache_evicts_lru_entry_without_clearing_recent_entries() {
+        let mut cache = MarkdownCache::default();
+        let texts = (0..MAX_MARKDOWN_CACHE_ENTRIES)
+            .map(|index| format!("message-{index}"))
+            .collect::<Vec<_>>();
+        let oldest_key = message_hash(&texts[0]);
+        let next_oldest_key = message_hash(&texts[1]);
+        for text in &texts {
+            cache.get_or_parse(text);
+        }
+        // Touch the oldest so the second one becomes least recently used.
+        cache.get_or_parse(&texts[0]);
+        cache.get_or_parse("overflow");
+        assert!(cache.entries.contains_key(&oldest_key));
+        assert!(!cache.entries.contains_key(&next_oldest_key));
+        assert!(cache.estimated_bytes <= MAX_MARKDOWN_CACHE_BYTES);
+    }
+
+    #[test]
+    fn oversized_markdown_is_rendered_but_not_cached() {
+        let mut cache = MarkdownCache::default();
+        let huge = "x".repeat(MAX_MARKDOWN_CACHE_BYTES + 1);
+        let parsed = cache.get_or_parse(&huge);
+        assert!(!parsed.is_empty());
+        assert!(cache.entries.is_empty());
+        assert_eq!(cache.estimated_bytes, 0);
     }
 }

@@ -2,6 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use crate::mattermost::Post;
 
+/// Maximum number of characters kept in a [`CachedPreview`]. The navigation
+/// list renders a single truncated line, so storing the full body would only
+/// duplicate a potentially very large message in memory.
+const MAX_PREVIEW_CHARS: usize = 256;
+
 /// Cache of the "last message" preview shown under each conversation title.
 ///
 /// Only root posts (no thread root) qualify, and an incoming post replaces the
@@ -48,11 +53,11 @@ impl PreviewCache {
             self.insert(
                 channel_id.to_owned(),
                 CachedPreview {
-                    post_id: post.id.clone(),
+                    post_id: post.id.to_string(),
                     create_at: post.create_at,
-                    user_id: post.user_id.clone(),
-                    username: post.username.clone(),
-                    message: summary(post).to_owned(),
+                    user_id: post.user_id.to_string(),
+                    username: post.username.to_string(),
+                    message: truncate_preview(summary(post)),
                 },
             );
         }
@@ -83,6 +88,16 @@ impl PreviewCache {
     pub fn clear(&mut self) {
         self.by_channel.clear();
     }
+}
+
+/// Truncates a message body to the preview budget, on a character boundary.
+/// The list renders a single line, so the tail beyond [`MAX_PREVIEW_CHARS`] is
+/// never shown and keeping it would only waste memory.
+fn truncate_preview(message: &str) -> String {
+    if message.chars().count() <= MAX_PREVIEW_CHARS {
+        return message.to_owned();
+    }
+    message.chars().take(MAX_PREVIEW_CHARS).collect()
 }
 
 /// A conversation summary for posts without text. Image-only messages are very
@@ -123,41 +138,41 @@ mod tests {
 
     fn root_post(id: &str, create_at: i64) -> Post {
         let mut post = Post {
-            id: id.to_owned(),
-            user_id: String::new(),
-            channel_id: String::new(),
-            message: String::new(),
+            id: id.to_owned().into(),
+            user_id: String::new().into(),
+            channel_id: String::new().into(),
+            message: String::new().into(),
             create_at,
-            root_id: String::new(),
+            root_id: String::new().into(),
             reply_count: 0,
             file_ids: Vec::new(),
             metadata: crate::mattermost::PostMetadata::default(),
             post_type: String::new(),
-            username: String::new(),
+            username: String::new().into(),
         };
-        post.root_id = "root".to_owned();
+        post.root_id = "root".to_owned().into();
         post
     }
 
     fn regular_post(id: &str, create_at: i64) -> Post {
         Post {
-            id: id.to_owned(),
-            user_id: id.to_owned(),
-            channel_id: String::new(),
-            message: id.to_owned(),
+            id: id.to_owned().into(),
+            user_id: id.to_owned().into(),
+            channel_id: String::new().into(),
+            message: id.to_owned().into(),
             create_at,
-            root_id: String::new(),
+            root_id: String::new().into(),
             reply_count: 0,
             file_ids: Vec::new(),
             metadata: crate::mattermost::PostMetadata::default(),
             post_type: String::new(),
-            username: id.to_owned(),
+            username: id.to_owned().into(),
         }
     }
 
     fn attachment_only_post(id: &str, mime_type: &str) -> Post {
         let mut post = regular_post(id, 10);
-        post.message.clear();
+        post.message = "".into();
         post.metadata.files.push(crate::mattermost::FileAttachment {
             id: "file".to_owned(),
             name: "file".to_owned(),
@@ -242,7 +257,7 @@ mod tests {
     fn text_takes_precedence_over_attachment_preview() {
         let mut cache = PreviewCache::default();
         let mut post = attachment_only_post("post", "image/png");
-        post.message = "подпись".to_owned();
+        post.message = "подпись".to_owned().into();
         cache.record("c", &post);
         assert_eq!(cache.get("c").unwrap().message, "подпись");
     }
@@ -252,9 +267,38 @@ mod tests {
         // Older servers and realtime payloads may only carry `file_ids` until
         // the metadata is hydrated. The row must not look empty meanwhile.
         let mut post = regular_post("post", 10);
-        post.message.clear();
-        post.file_ids.push("file-id".to_owned());
+        post.message = "".into();
+        post.file_ids.push("file-id".into());
         assert_eq!(summary(&post), "Attachment");
+    }
+
+    #[test]
+    fn preview_truncates_long_messages() {
+        let mut cache = PreviewCache::default();
+        let mut post = regular_post("post", 10);
+        post.message = "x".repeat(MAX_PREVIEW_CHARS + 100).into();
+        cache.record("c", &post);
+        let message = &cache.get("c").unwrap().message;
+        assert_eq!(message.chars().count(), MAX_PREVIEW_CHARS);
+    }
+
+    #[test]
+    fn preview_keeps_short_messages_unchanged() {
+        let mut cache = PreviewCache::default();
+        cache.record("c", &regular_post("post", 10));
+        assert_eq!(cache.get("c").unwrap().message, "post");
+    }
+
+    #[test]
+    fn preview_truncates_on_a_character_boundary() {
+        let mut cache = PreviewCache::default();
+        let mut post = regular_post("post", 10);
+        // 'ё' is two UTF-8 bytes, so a byte-slice truncation would panic here.
+        post.message = "ё".repeat(MAX_PREVIEW_CHARS + 1).into();
+        cache.record("c", &post);
+        let message = &cache.get("c").unwrap().message;
+        assert_eq!(message.chars().count(), MAX_PREVIEW_CHARS);
+        assert!(message.chars().all(|c| c == 'ё'));
     }
 
     #[test]

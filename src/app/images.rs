@@ -7,7 +7,10 @@
 
 use eframe::egui;
 
-use crate::images::{DecodedImage, ImageKey, ImageSlot, decode_image, fit_attachment_size};
+use crate::images::{
+    DecodedImage, ImageKey, ImageSlot, MAX_ORIGINAL_TEXTURE_SIDE, decode_image,
+    fit_attachment_size, preview_decode_side,
+};
 use crate::mattermost::{ApiClient, ApiError, FileAttachment, FileVariant};
 use crate::state::{Action, SESSION_EXPIRED_MESSAGE, UiEvent};
 
@@ -44,6 +47,10 @@ impl App {
                 break;
             };
             let task_key = key.clone();
+            let max_side = match key.variant {
+                FileVariant::Preview => preview_decode_side(self.events.ctx.pixels_per_point()),
+                FileVariant::Original => MAX_ORIGINAL_TEXTURE_SIDE,
+            };
             let api = api.clone();
             let events = self.sender();
             // Build the permit guard before spawning so even a task canceled
@@ -51,7 +58,7 @@ impl App {
             // permit.
             let permit = ImagePermit::new(permit, self.events.ctx.clone());
             let handle = self.runtime.spawn(async move {
-                let result = load_image(&api, &task_key, permit).await;
+                let result = load_image(&api, &task_key, permit, max_side).await;
                 events.send(UiEvent::ImageLoaded {
                     key: task_key,
                     result,
@@ -284,6 +291,7 @@ async fn load_image(
     api: &ApiClient,
     key: &ImageKey,
     permit: ImagePermit,
+    max_side: u32,
 ) -> Result<DecodedImage, ApiError> {
     // The permit is released by a guard that also wakes the UI. An aborted
     // task can drop its future on a runtime worker after the current frame has
@@ -303,13 +311,12 @@ async fn load_image(
         }
         FileVariant::Original => api.file_bytes(&key.file_id, FileVariant::Original).await?,
     };
-    let variant = key.variant;
     // Aborting the async wrapper cannot stop `spawn_blocking`. Keeping the
     // permit inside the blocking task bounds the number of decoders that keep
     // running after the viewer or channel was closed; otherwise rapid
     // open/close cycles could pile up large decodes beyond the semaphore.
     tokio::task::spawn_blocking(move || {
-        let result = decode_image(&bytes, variant);
+        let result = decode_image(&bytes, max_side);
         // Dropping the guard releases the permit and requests a repaint even
         // when the wrapper was aborted while the decode was still running.
         drop(permit);

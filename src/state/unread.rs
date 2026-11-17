@@ -67,7 +67,11 @@ impl AppState {
         let now = Instant::now();
         if !self.posts.viewing_latest_messages
             || !self.window_active
-            || self.unread.last_read_post_by_channel.get(&channel_id) == Some(&latest.id)
+            || self
+                .unread
+                .last_read_post_by_channel
+                .get(&channel_id)
+                .is_some_and(|id| id == latest.id.as_str())
             || self.unread.pending_read_channels.contains(&channel_id)
             || self
                 .unread
@@ -84,7 +88,7 @@ impl AppState {
         Some(Action::MarkChannelRead {
             channel_id,
             previous_channel_id: self.previous_channel.clone(),
-            post_id: latest.id.clone(),
+            post_id: latest.id.to_string(),
             create_at: latest.create_at,
         })
     }

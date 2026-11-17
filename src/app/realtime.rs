@@ -166,7 +166,7 @@ fn hydrate_post(
     api: ApiClient,
     events: EventSender,
     hydration: Arc<Semaphore>,
-    post: Post,
+    mut post: Post,
     edited: bool,
 ) {
     tokio::spawn(async move {
@@ -190,6 +190,9 @@ fn hydrate_post(
                 // The post itself is valid; only the author lookup failed.
                 // Dropping it would lose the message from the channel, so show
                 // it with the neutral fallback name and keep the warning.
+                if post.username.is_empty() {
+                    post.username = crate::mattermost::UNKNOWN_USER.into();
+                }
                 events.send(UiEvent::WebSocketPost { post, edited });
                 events.send(UiEvent::RealtimeWarning {
                     message: format!("could not load the message author: {error}"),

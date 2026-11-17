@@ -24,8 +24,8 @@ pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
         "post_deleted" => {
             if let Some(post) = parse_post_data(data) {
                 Some(RealtimeEvent::PostDeleted {
-                    post_id: post.id,
-                    channel_id: post.channel_id,
+                    post_id: post.id.to_string(),
+                    channel_id: post.channel_id.to_string(),
                 })
             } else {
                 let post_id = data?.get("post_id")?.as_str()?.to_owned();
@@ -60,10 +60,8 @@ pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
 /// Trims a post message to [`MAX_POST_MESSAGE_CHARS`]. Applied to REST responses
 /// and WebSocket payloads alike so a pathological message cannot exhaust memory
 /// or CPU during rendering regardless of how it arrived.
-pub(crate) fn clamp_post_message(message: &mut String) {
-    if message.chars().count() > MAX_POST_MESSAGE_CHARS {
-        *message = message.chars().take(MAX_POST_MESSAGE_CHARS).collect();
-    }
+pub(crate) fn clamp_post_message(message: &mut crate::mattermost::models::SharedString) {
+    message.truncate_chars(MAX_POST_MESSAGE_CHARS);
 }
 
 fn parse_post_data(data: Option<&serde_json::Value>) -> Option<Post> {
@@ -73,20 +71,15 @@ fn parse_post_data(data: Option<&serde_json::Value>) -> Option<Post> {
     } else {
         serde_json::from_value(post.clone()).ok()?
     };
-    // The event-level sender name is the server's already formatted display
-    // name. Prefer it over an extra profile lookup when the post itself did
-    // not carry a name.
-    if post.username.trim().is_empty()
-        && let Some(sender_name) = data
+    if post.username.trim().is_empty() {
+        post.username = data
             .and_then(|data| data.get("sender_name"))
             .and_then(serde_json::Value::as_str)
-    {
-        let sender_name = sender_name.trim();
-        post.username = sender_name
-            .strip_prefix('@')
-            .unwrap_or(sender_name)
-            .trim()
-            .to_owned();
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| name.strip_prefix('@').unwrap_or(name).trim().to_owned())
+            .map(crate::mattermost::models::SharedString::from)
+            .unwrap_or_default();
     }
     clamp_post_message(&mut post.message);
     Some(post)

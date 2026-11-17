@@ -12,9 +12,10 @@ use eframe::egui;
 
 use crate::mattermost::{ApiError, FileVariant};
 
-/// Longest side of a decoded preview texture. Mattermost previews are already
-/// generated server-side, but downscaling them to display size keeps the GPU
-/// and CPU caches small.
+/// Ceiling on the longest side of a decoded preview texture, in physical
+/// pixels. Previews are drawn at most [`ATTACHMENT_MAX_WIDTH`] points wide, so
+/// [`preview_decode_side`] sizes the decode to the display; this bound only
+/// guards very high pixel ratios and keeps a single texture bounded.
 pub const MAX_PREVIEW_TEXTURE_SIDE: u32 = 1024;
 /// Longest side of an original image opened in the viewer.
 pub const MAX_ORIGINAL_TEXTURE_SIDE: u32 = 2048;
@@ -306,6 +307,21 @@ impl ImageCache {
     }
 }
 
+/// Decode size (longest side, physical pixels) for a preview texture. The card
+/// never draws a preview wider than [`ATTACHMENT_MAX_WIDTH`] points, so the
+/// decode is sized to that width on the current display rather than a fixed
+/// size; this keeps the GPU and CPU footprint small on 1x displays while
+/// staying sharp on HiDPI. Invalid pixel ratios fall back to 1.0.
+pub fn preview_decode_side(pixels_per_point: f32) -> u32 {
+    let ppp = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    };
+    let side = (ATTACHMENT_MAX_WIDTH * ppp).ceil() as u32;
+    side.clamp(64, MAX_PREVIEW_TEXTURE_SIDE)
+}
+
 /// Sizes an attachment inside a message card. The result never exceeds the
 /// available width nor the attachment maxima, and small images are not
 /// upscaled. Image dimensions are in physical pixels and are converted to
@@ -331,8 +347,10 @@ pub fn fit_attachment_size(
     egui::vec2(natural.x * scale, natural.y * scale)
 }
 
-/// Decodes an image and downsamples it to the limit for its variant.
-pub fn decode_image(bytes: &[u8], variant: FileVariant) -> Result<DecodedImage, ApiError> {
+/// Decodes an image and downsamples it so its longest side is at most
+/// `max_side`. Callers pick the side from the target use: previews use
+/// [`preview_decode_side`], originals use [`MAX_ORIGINAL_TEXTURE_SIDE`].
+pub fn decode_image(bytes: &[u8], max_side: u32) -> Result<DecodedImage, ApiError> {
     use image::ImageDecoder as _;
 
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -359,10 +377,6 @@ pub fn decode_image(bytes: &[u8], variant: FileVariant) -> Result<DecodedImage, 
     let mut image = image::DynamicImage::from_decoder(decoder)
         .map_err(|error| ApiError::Decode(format!("could not decode image: {error}")))?;
     image.apply_orientation(orientation);
-    let max_side = match variant {
-        FileVariant::Preview => MAX_PREVIEW_TEXTURE_SIDE,
-        FileVariant::Original => MAX_ORIGINAL_TEXTURE_SIDE,
-    };
     let longest = image.width().max(image.height());
     let image = if longest > max_side {
         let scale = max_side as f32 / longest as f32;
@@ -528,14 +542,14 @@ mod tests {
                 image::ExtendedColorType::Rgba8,
             )
             .unwrap();
-        let decoded = decode_image(&bytes, FileVariant::Preview).unwrap();
+        let decoded = decode_image(&bytes, 1024).unwrap();
         assert_eq!((decoded.width, decoded.height), (4, 2));
         assert_eq!(decoded.rgba.len(), 4 * 2 * 4);
     }
 
     #[test]
     fn rejects_corrupt_image_bytes() {
-        assert!(decode_image(b"this is not an image", FileVariant::Preview).is_err());
+        assert!(decode_image(b"this is not an image", 1024).is_err());
     }
 
     #[test]
@@ -550,7 +564,18 @@ mod tests {
                 image::ExtendedColorType::Rgba8,
             )
             .unwrap();
-        let decoded = decode_image(&bytes, FileVariant::Preview).unwrap();
+        let decoded = decode_image(&bytes, 1024).unwrap();
         assert_eq!((decoded.width, decoded.height), (1024, 512));
+    }
+
+    #[test]
+    fn preview_decode_side_tracks_the_display_pixel_ratio() {
+        assert_eq!(preview_decode_side(1.0), 480);
+        assert_eq!(preview_decode_side(2.0), 960);
+        // Invalid or absent pixel ratios fall back to 1.0.
+        assert_eq!(preview_decode_side(0.0), 480);
+        assert_eq!(preview_decode_side(f32::NAN), 480);
+        // Very high ratios are still capped by the absolute ceiling.
+        assert_eq!(preview_decode_side(4.0), MAX_PREVIEW_TEXTURE_SIDE);
     }
 }

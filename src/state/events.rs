@@ -252,10 +252,10 @@ impl AppState {
                     if post.root_id.is_empty()
                         && self
                             .drafts
-                            .get(&post.channel_id)
+                            .get(post.channel_id.as_str())
                             .is_some_and(|draft| submitted(draft))
                     {
-                        self.drafts.remove(&post.channel_id);
+                        self.drafts.remove(post.channel_id.as_str());
                     }
                     if self.selected_channel.as_deref() == Some(post.channel_id.as_str()) {
                         if post.root_id.is_empty() {

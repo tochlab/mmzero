@@ -672,12 +672,12 @@ impl App {
                             scroll_anchor.as_deref() == Some(post.id.as_str()),
                         );
                         match action {
-                            MessageAction::OpenThread => open_thread = Some(post.id.clone()),
+                            MessageAction::OpenThread => open_thread = Some(post.id.to_string()),
                             MessageAction::ShowThreadMenu { pos } => {
                                 menu_request = Some(ThreadMenu {
-                                    post_id: post.id.clone(),
+                                    post_id: post.id.to_string(),
                                     channel_id: channel_id.to_owned(),
-                                    message: post.message.clone(),
+                                    message: post.message.to_string(),
                                     pos,
                                     fresh: true,
                                 });
@@ -1284,7 +1284,7 @@ fn draw_or_cull_card(
     crate::app::chat::cull_stats::drawn_add();
     caches
         .heights
-        .insert(post.id.clone(), hash, rendered.response.rect.height());
+        .insert(post.id.to_string(), hash, rendered.response.rect.height());
     if scroll_anchor {
         rendered.response.scroll_to_me(Some(egui::Align::TOP));
     }
@@ -1490,17 +1490,17 @@ mod tests {
 
     fn sample_post(reply_count: i64) -> Post {
         Post {
-            id: "post-1".to_owned(),
-            user_id: "user-1".to_owned(),
-            channel_id: "channel-1".to_owned(),
-            message: "Привет".to_owned(),
+            id: "post-1".to_owned().into(),
+            user_id: "user-1".to_owned().into(),
+            channel_id: "channel-1".to_owned().into(),
+            message: "Привет".to_owned().into(),
             create_at: 1_700_000_000_000,
-            root_id: String::new(),
+            root_id: String::new().into(),
             reply_count,
             file_ids: Vec::new(),
             metadata: crate::mattermost::PostMetadata::default(),
             post_type: String::new(),
-            username: "Алиса".to_owned(),
+            username: "Алиса".to_owned().into(),
         }
     }
 
@@ -2044,8 +2044,8 @@ mod tests {
         (0..count)
             .map(|i| {
                 let mut post = sample_post(0);
-                post.id = format!("post-{i}");
-                post.message = format!("message {i}");
+                post.id = format!("post-{i}").into();
+                post.message = format!("message {i}").into();
                 post
             })
             .collect()

@@ -16,22 +16,22 @@ fn channel(id: &str, last_post_at: i64) -> Channel {
 }
 fn post(id: &str, channel_id: &str, create_at: i64) -> Post {
     Post {
-        id: id.to_owned(),
-        user_id: "user".to_owned(),
-        channel_id: channel_id.to_owned(),
-        message: id.to_owned(),
+        id: id.to_owned().into(),
+        user_id: "user".to_owned().into(),
+        channel_id: channel_id.to_owned().into(),
+        message: id.to_owned().into(),
         create_at,
-        root_id: String::new(),
+        root_id: String::new().into(),
         reply_count: 0,
         file_ids: Vec::new(),
         metadata: crate::mattermost::PostMetadata::default(),
         post_type: String::new(),
-        username: "User".to_owned(),
+        username: "User".to_owned().into(),
     }
 }
 fn reply(id: &str, root_id: &str, create_at: i64) -> Post {
     Post {
-        root_id: root_id.to_owned(),
+        root_id: root_id.to_owned().into(),
         ..post(id, "a", create_at)
     }
 }
@@ -152,7 +152,7 @@ fn refreshed_posts_are_deduplicated_sorted_and_replies_are_ignored() {
     let mut state = state_with_channels();
     state.posts.posts = vec![post("existing", "a", 10)];
     let mut changed = post("existing", "a", 10);
-    changed.message = "edited on the server".to_owned();
+    changed.message = "edited on the server".to_owned().into();
     changed.reply_count = 3;
     state.merge_refreshed_posts(
         "a",
@@ -207,7 +207,7 @@ fn history_text_budget_keeps_the_newest_posts() {
     let mut posts: Vec<Post> = (0..5)
         .map(|index| {
             let mut post = post(&format!("p{index}"), "a", index);
-            post.message = "x".repeat(4 * 1024 * 1024); // 4 MiB each
+            post.message = "x".repeat(4 * 1024 * 1024).into(); // 4 MiB each
             post
         })
         .collect();
@@ -336,7 +336,7 @@ fn direct_thread_reply_counts_for_tray_but_not_for_channel_badge() {
     let mut state = state_with_channels();
     state.selected_channel = Some("a".to_owned());
     let mut direct_reply = reply("r", "root", 30);
-    direct_reply.channel_id = "dm".to_owned();
+    direct_reply.channel_id = "dm".to_owned().into();
     state.apply_realtime_post(direct_reply, false);
     let unread = state.unread_for("dm").unwrap();
     assert_eq!(unread.msg_count, 0);
@@ -350,7 +350,7 @@ fn read_direct_thread_reply_does_not_mark_the_dm_unread() {
     state.thread.selected_thread = Some("root".to_owned());
     state.thread.thread_viewing_latest = true;
     let mut direct_reply = reply("r", "root", 30);
-    direct_reply.channel_id = "dm".to_owned();
+    direct_reply.channel_id = "dm".to_owned().into();
     state.apply_realtime_post(direct_reply, false);
     assert!(state.unread_for("dm").is_none());
 }
@@ -407,7 +407,7 @@ fn realtime_reply_in_inactive_channel_does_not_mark_unread() {
     let mut state = state_with_channels();
     state.selected_channel = Some("a".to_owned());
     let mut reply = reply("r", "root", 30);
-    reply.channel_id = "b".to_owned();
+    reply.channel_id = "b".to_owned().into();
     state.apply_realtime_post(reply, false);
     assert!(state.unread_for("b").is_none());
 }
@@ -428,7 +428,7 @@ fn edited_post_replaces_existing_text_without_marking_unread() {
     state.selected_channel = Some("a".to_owned());
     state.posts.posts = vec![post("p", "a", 1)];
     let mut edited = post("p", "a", 1);
-    edited.message = "edited".to_owned();
+    edited.message = "edited".to_owned().into();
     state.apply_realtime_post(edited, true);
     assert_eq!(state.posts.posts[0].message, "edited");
     assert!(state.unread_for("a").is_none());
@@ -526,7 +526,7 @@ fn edited_thread_root_updates_the_open_thread_copy() {
     state.select_thread(user_thread("root", "a", 2));
     state.threads.threads = vec![user_thread("root", "a", 2)];
     let mut edited = user_thread("root", "a", 2).post;
-    edited.message = "edited".to_owned();
+    edited.message = "edited".to_owned().into();
     state.apply_realtime_post(edited, true);
     assert_eq!(
         state
@@ -900,7 +900,7 @@ fn direct_conversation_thread_reply_still_moves_recent_activity() {
     // In a direct conversation every reply is still a message in that chat,
     // so it keeps moving the conversation's recent-activity ordering.
     let mut dm_reply = reply("dm-reply", "root", 60);
-    dm_reply.channel_id = "dm".to_owned();
+    dm_reply.channel_id = "dm".to_owned().into();
     state.apply_realtime_post(dm_reply, false);
     let dm = state
         .direct_channels

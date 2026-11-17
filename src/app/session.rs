@@ -355,7 +355,7 @@ impl App {
         let root_id = thread.id.clone();
         let channel_id = thread.post.channel_id.clone();
         if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
-            self.load_posts(channel_id);
+            self.load_posts(channel_id.to_string());
         }
         self.state.select_thread(thread);
         self.load_thread(root_id);

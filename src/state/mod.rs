@@ -409,7 +409,7 @@ impl AppState {
             return None;
         }
         let channel_id = self.selected_channel.clone()?;
-        let oldest = self.posts.posts.first()?.id.clone();
+        let oldest = self.posts.posts.first()?.id.to_string();
         self.begin_operation(OperationKind::OlderPosts);
         self.posts.viewing_latest_messages = false;
         self.set_status("Loading earlier messages…");
@@ -436,7 +436,7 @@ impl AppState {
         }
         let root_id = self.thread.selected_thread.clone()?;
         let oldest = self.thread.thread_posts.first()?;
-        let oldest_id = oldest.id.clone();
+        let oldest_id = oldest.id.to_string();
         let oldest_create_at = oldest.create_at;
         self.begin_operation(OperationKind::Thread);
         self.thread.thread_viewing_latest = false;
@@ -490,7 +490,7 @@ impl AppState {
     pub fn select_thread(&mut self, thread: UserThread) {
         self.thread.thread_generation = self.thread.thread_generation.wrapping_add(1);
         self.thread.selected_thread = Some(thread.id.clone());
-        self.thread.thread_channel_id = Some(thread.post.channel_id.clone());
+        self.thread.thread_channel_id = Some(thread.post.channel_id.to_string());
         self.thread.thread_last_reply_at = thread.last_reply_at.max(thread.post.create_at);
         let mut root = thread.post;
         // The thread list keeps the reply count next to the root post; the

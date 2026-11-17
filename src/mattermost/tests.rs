@@ -6,17 +6,17 @@ use std::time::{Duration, Instant};
 use reqwest::{StatusCode, Url};
 fn test_post(user_id: &str, create_at: i64, post_type: &str, root_id: &str) -> Post {
     Post {
-        id: format!("{user_id}-{create_at}"),
-        user_id: user_id.to_owned(),
-        channel_id: "channel".to_owned(),
-        message: "message".to_owned(),
+        id: format!("{user_id}-{create_at}").into(),
+        user_id: user_id.to_owned().into(),
+        channel_id: "channel".to_owned().into(),
+        message: "message".to_owned().into(),
         create_at,
-        root_id: root_id.to_owned(),
+        root_id: root_id.to_owned().into(),
         reply_count: 0,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: post_type.to_owned(),
-        username: String::new(),
+        username: String::new().into(),
     }
 }
 #[test]
@@ -405,32 +405,67 @@ fn post_list_preserves_server_order() {
     assert_eq!(posts[1].id, "old");
 }
 #[test]
+fn post_list_interns_repeated_ids_and_clones_share_message() {
+    let post_json = |id: &str, create_at: i64| {
+        serde_json::json!({
+            "id": id,
+            "user_id": "same-user",
+            "channel_id": "same-channel",
+            "message": "shared body",
+            "create_at": create_at,
+            "root_id": "",
+            "file_ids": ["same-file"],
+            "username": "Alice"
+        })
+    };
+    let list: PostList = serde_json::from_value(serde_json::json!({
+        "order": ["p1", "p2"],
+        "posts": {
+            "p1": post_json("p1", 1),
+            "p2": post_json("p2", 2)
+        }
+    }))
+    .unwrap();
+    let posts = list.ordered_posts();
+    assert!(posts[0].user_id.shares_storage_with(&posts[1].user_id));
+    assert!(
+        posts[0]
+            .channel_id
+            .shares_storage_with(&posts[1].channel_id)
+    );
+    assert!(posts[0].file_ids[0].shares_storage_with(&posts[1].file_ids[0]));
+    assert_eq!(posts[0].username, "Alice");
+    let clone = posts[0].clone();
+    assert!(posts[0].message.shares_storage_with(&clone.message));
+    assert!(posts[0].username.shares_storage_with(&clone.username));
+}
+#[test]
 fn thread_page_excludes_root_and_reports_older_replies() {
     let mut posts = vec![Post {
-        id: "root".to_owned(),
-        user_id: "user".to_owned(),
-        channel_id: "channel".to_owned(),
-        message: "root message".to_owned(),
+        id: "root".to_owned().into(),
+        user_id: "user".to_owned().into(),
+        channel_id: "channel".to_owned().into(),
+        message: "root message".to_owned().into(),
         create_at: 0,
-        root_id: String::new(),
+        root_id: String::new().into(),
         reply_count: 51,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),
-        username: "User".to_owned(),
+        username: "User".to_owned().into(),
     }];
     posts.extend((0..51).map(|index| Post {
-        id: format!("reply-{index}"),
-        user_id: "user".to_owned(),
-        channel_id: "channel".to_owned(),
-        message: format!("reply {index}"),
+        id: format!("reply-{index}").into(),
+        user_id: "user".to_owned().into(),
+        channel_id: "channel".to_owned().into(),
+        message: format!("reply {index}").into(),
         create_at: index as i64 + 1,
-        root_id: "root".to_owned(),
+        root_id: "root".to_owned().into(),
         reply_count: 0,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),
-        username: "User".to_owned(),
+        username: "User".to_owned().into(),
     }));
     let page = thread_page(posts, "root");
     assert!(page.has_older);
@@ -448,17 +483,17 @@ fn thread_page_excludes_root_and_reports_older_replies() {
 #[test]
 fn thread_page_sorts_replies_chronologically() {
     let reply = |id: &str, create_at: i64| Post {
-        id: id.to_owned(),
-        user_id: "user".to_owned(),
-        channel_id: "channel".to_owned(),
-        message: id.to_owned(),
+        id: id.to_owned().into(),
+        user_id: "user".to_owned().into(),
+        channel_id: "channel".to_owned().into(),
+        message: id.to_owned().into(),
         create_at,
-        root_id: "root".to_owned(),
+        root_id: "root".to_owned().into(),
         reply_count: 0,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),
-        username: "User".to_owned(),
+        username: "User".to_owned().into(),
     };
     let page = thread_page(
         vec![reply("late", 30), reply("early", 10), reply("middle", 20)],
@@ -475,17 +510,17 @@ fn thread_page_sorts_replies_chronologically() {
 #[test]
 fn short_thread_page_does_not_report_older_replies() {
     let posts = vec![Post {
-        id: "root".to_owned(),
-        user_id: "user".to_owned(),
-        channel_id: "channel".to_owned(),
-        message: "root message".to_owned(),
+        id: "root".to_owned().into(),
+        user_id: "user".to_owned().into(),
+        channel_id: "channel".to_owned().into(),
+        message: "root message".to_owned().into(),
         create_at: 0,
-        root_id: String::new(),
+        root_id: String::new().into(),
         reply_count: 0,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),
-        username: "User".to_owned(),
+        username: "User".to_owned().into(),
     }];
     let page = thread_page(posts, "root");
     assert!(!page.has_older);
@@ -494,30 +529,30 @@ fn short_thread_page_does_not_report_older_replies() {
 #[test]
 fn exactly_one_page_of_replies_has_no_older_page() {
     let mut posts = vec![Post {
-        id: "root".to_owned(),
-        user_id: "user".to_owned(),
-        channel_id: "channel".to_owned(),
-        message: "root message".to_owned(),
+        id: "root".to_owned().into(),
+        user_id: "user".to_owned().into(),
+        channel_id: "channel".to_owned().into(),
+        message: "root message".to_owned().into(),
         create_at: 0,
-        root_id: String::new(),
+        root_id: String::new().into(),
         reply_count: PAGE_SIZE as i64,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),
-        username: "User".to_owned(),
+        username: "User".to_owned().into(),
     }];
     posts.extend((0..PAGE_SIZE).map(|index| Post {
-        id: format!("reply-{index}"),
-        user_id: "user".to_owned(),
-        channel_id: "channel".to_owned(),
-        message: format!("reply {index}"),
+        id: format!("reply-{index}").into(),
+        user_id: "user".to_owned().into(),
+        channel_id: "channel".to_owned().into(),
+        message: format!("reply {index}").into(),
         create_at: index as i64 + 1,
-        root_id: "root".to_owned(),
+        root_id: "root".to_owned().into(),
         reply_count: 0,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),
-        username: "User".to_owned(),
+        username: "User".to_owned().into(),
     }));
     let page = thread_page(posts, "root");
     assert!(!page.has_older);
@@ -893,6 +928,7 @@ fn ignores_other_websocket_events() {
 /// behaviour (timeouts, retries, size caps) without a real Mattermost.
 mod test_server {
     use super::*;
+    use crate::mattermost::models::SharedString;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     /// A single scripted response. Body chunks are written `chunk_size`
@@ -1257,7 +1293,7 @@ mod test_server {
         client.user_names.lock().unwrap().insert(
             "u1".to_owned(),
             (
-                "Old".to_owned(),
+                "Old".into(),
                 Instant::now() - USER_NAME_TTL - Duration::from_secs(1),
             ),
         );
@@ -1283,6 +1319,39 @@ mod test_server {
             names.get("u1").map(|(name, _)| name.as_str()),
             Some("New Name")
         );
+    }
+    #[test]
+    fn trim_user_names_drops_expired_and_oldest_entries() {
+        use std::collections::HashMap;
+
+        let mut names: HashMap<String, (SharedString, Instant)> = HashMap::new();
+        // An expired entry is dropped even though the map is under the cap.
+        names.insert(
+            "expired".to_owned(),
+            (
+                "Expired".into(),
+                Instant::now() - USER_NAME_TTL - Duration::from_secs(1),
+            ),
+        );
+        trim_user_names(&mut names);
+        assert!(names.is_empty());
+
+        // Fill past the cap with distinct past timestamps; the newest survive.
+        let base = Instant::now() - Duration::from_secs(60);
+        for index in 0..(MAX_CACHED_USER_NAMES + 5) {
+            names.insert(
+                format!("u{index}"),
+                (
+                    format!("name{index}").into(),
+                    base + Duration::from_millis(index as u64),
+                ),
+            );
+        }
+        trim_user_names(&mut names);
+        assert_eq!(names.len(), MAX_CACHED_USER_NAMES);
+        // The five oldest (u0..u4) were evicted; the newest is kept.
+        assert!(!names.contains_key("u0"));
+        assert!(names.contains_key(&format!("u{}", MAX_CACHED_USER_NAMES + 4)));
     }
     fn upload_dir(name: &str) -> std::path::PathBuf {
         let dir =

@@ -480,7 +480,7 @@ impl App {
                 prompt
             };
             let subtitle = ConversationSubtitle {
-                author: thread.post.username.clone(),
+                author: thread.post.username.to_string(),
                 text: String::new(),
             };
             ConversationRow {
@@ -895,17 +895,17 @@ mod tests {
             unread_replies: 0,
             unread_mentions: 0,
             post: crate::mattermost::Post {
-                id: "post".to_owned(),
-                user_id: String::new(),
-                channel_id: "channel".to_owned(),
-                message: String::new(),
+                id: "post".to_owned().into(),
+                user_id: String::new().into(),
+                channel_id: "channel".to_owned().into(),
+                message: String::new().into(),
                 create_at: 0,
-                root_id: String::new(),
+                root_id: String::new().into(),
                 reply_count: 0,
                 file_ids: Vec::new(),
                 metadata: Default::default(),
                 post_type: String::new(),
-                username: String::new(),
+                username: String::new().into(),
             },
         }));
         assert!(

@@ -1,4 +1,6 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
+use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
 
@@ -6,8 +8,10 @@ use crate::mattermost::PAGE_SIZE;
 
 /// Maximum length of a post message accepted over the WebSocket. Trimming
 /// pathological messages at parse time bounds the cost of later rendering and
-/// prevents an abusive message from exhausting memory or CPU.
-pub(crate) const MAX_POST_MESSAGE_CHARS: usize = 100_000;
+/// prevents an abusive message from exhausting memory or CPU. Mattermost's own
+/// default post limit is 16 383 characters, so 32 000 leaves a comfortable
+/// margin while capping a single message at roughly 128 KiB of UTF-8.
+pub(crate) const MAX_POST_MESSAGE_CHARS: usize = 32_000;
 
 /// Mattermost serializes nil Go slices as `null` even when the field itself is
 /// not omitted. Treat null exactly like a missing collection.
@@ -272,29 +276,155 @@ pub struct PostMetadata {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Post {
-    pub id: String,
-    pub user_id: String,
+    pub id: SharedString,
+    pub user_id: SharedString,
     #[serde(default)]
-    pub channel_id: String,
-    pub message: String,
+    pub channel_id: SharedString,
+    pub message: SharedString,
     pub create_at: i64,
     #[serde(default)]
-    pub root_id: String,
+    pub root_id: SharedString,
     #[serde(default)]
     pub reply_count: i64,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
-    pub file_ids: Vec<String>,
+    pub file_ids: Vec<SharedString>,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub metadata: PostMetadata,
     /// Mattermost post `type`. System join/leave messages carry a special
     /// type (for example `system_join_channel`).
     #[serde(default, rename = "type")]
     pub post_type: String,
-    /// Author display name. A server (or a custom/plugin payload) may send it
-    /// directly in the post JSON; when absent, the client resolves it from the
-    /// user profile by `user_id`.
+    /// Display names are shared with the ApiClient's bounded name cache, so
+    /// retaining them on posts does not duplicate the underlying name bytes.
     #[serde(default)]
-    pub username: String,
+    pub username: SharedString,
+}
+
+/// A serde-compatible reference-counted string used by post data. The wrapper
+/// preserves ergonomic comparisons and `as_str()` at existing call sites.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(transparent)]
+pub struct SharedString(Arc<str>);
+
+impl SharedString {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn truncate_chars(&mut self, max_chars: usize) {
+        if self.chars().count() > max_chars {
+            *self = self.chars().take(max_chars).collect::<String>().into();
+        }
+    }
+}
+
+impl Deref for SharedString {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SharedString {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for SharedString {
+    fn from(value: String) -> Self {
+        Self(Arc::from(value))
+    }
+}
+
+impl From<&str> for SharedString {
+    fn from(value: &str) -> Self {
+        Self(Arc::from(value))
+    }
+}
+
+impl From<&String> for SharedString {
+    fn from(value: &String) -> Self {
+        Self(Arc::from(value.as_str()))
+    }
+}
+
+impl From<Arc<str>> for SharedString {
+    fn from(value: Arc<str>) -> Self {
+        Self(value)
+    }
+}
+
+impl From<SharedString> for Arc<str> {
+    fn from(value: SharedString) -> Self {
+        value.0
+    }
+}
+
+impl From<SharedString> for String {
+    fn from(value: SharedString) -> Self {
+        value.to_string()
+    }
+}
+
+impl PartialEq<str> for SharedString {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for SharedString {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for SharedString {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<SharedString> for String {
+    fn eq(&self, other: &SharedString) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<SharedString> for &str {
+    fn eq(&self, other: &SharedString) -> bool {
+        *self == other.as_str()
+    }
+}
+
+/// Shares equal post identifiers within one decoded batch (a REST page of
+/// history, or the thread-list roots). The pool is intentionally local to the
+/// batch: it releases all identifiers with that batch, unlike a session-wide
+/// interner that could grow indefinitely.
+pub(crate) fn intern_posts<'a>(posts: impl IntoIterator<Item = &'a mut Post>) {
+    let mut pool: HashMap<SharedString, SharedString> = HashMap::new();
+    fn intern(value: &mut SharedString, pool: &mut HashMap<SharedString, SharedString>) {
+        if let Some(shared) = pool.get(value) {
+            *value = shared.clone();
+        } else {
+            pool.insert(value.clone(), value.clone());
+        }
+    }
+    for post in posts {
+        intern(&mut post.id, &mut pool);
+        intern(&mut post.user_id, &mut pool);
+        intern(&mut post.channel_id, &mut pool);
+        intern(&mut post.root_id, &mut pool);
+        for file_id in &mut post.file_ids {
+            intern(file_id, &mut pool);
+        }
+    }
 }
 
 impl Post {
@@ -428,9 +558,12 @@ pub(crate) struct PostList {
 impl PostList {
     pub(crate) fn ordered_posts(self) -> Vec<Post> {
         let mut posts = self.posts;
-        self.order
+        let mut posts = self
+            .order
             .into_iter()
             .filter_map(|id| posts.remove(&id))
-            .collect()
+            .collect::<Vec<_>>();
+        intern_posts(posts.iter_mut());
+        posts
     }
 }
