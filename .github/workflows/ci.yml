@@ -52,8 +52,10 @@ jobs:
             libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev \
             libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
 
-      # dtolnay/rust-toolchain@1.88
+      # dtolnay/rust-toolchain (pinned action commit), minimum supported Rust
       - uses: dtolnay/rust-toolchain@360a4e93673de6630fac2478bc9e35244b01a759
+        with:
+          toolchain: 1.95.0
 
       # Swatinem/rust-cache@v2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0

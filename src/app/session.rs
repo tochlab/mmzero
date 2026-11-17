@@ -70,6 +70,7 @@ impl App {
         // in-flight loads finish so their textures can be reused, but do not
         // start queued previews for the old team.
         self.images.cancel_queued();
+        self.clear_attachments();
         let generation = self.state.prepare_load_channels(team_id.clone());
         self.state.preferred_team_id = team_id.clone();
         self.settings.team_id = team_id.clone();
@@ -413,9 +414,11 @@ impl App {
         channel_id: String,
         root_id: Option<String>,
         message: String,
+        composer_key: String,
+        files: Vec<std::path::PathBuf>,
     ) {
         let message = message.trim().to_owned();
-        if message.is_empty() {
+        if message.is_empty() && files.is_empty() {
             return;
         }
         let Some(api) = self.state.api.clone() else {
@@ -425,11 +428,21 @@ impl App {
         self.state.begin_operation(OperationKind::SendPost);
         let events = self.sender();
         self.spawn_task(TaskKind::SendPost, async move {
-            let result = match root_id.as_deref() {
-                Some(root_id) => api.reply_to_post(&channel_id, root_id, &message).await,
-                None => api.create_post(&channel_id, &message).await,
-            };
-            events.send(UiEvent::PostSent(result, message));
+            let result = async {
+                let file_ids = api.upload_files(&channel_id, &files).await?;
+                match root_id.as_deref() {
+                    Some(root_id) => {
+                        api.reply_to_post_with_files(&channel_id, root_id, &message, &file_ids)
+                            .await
+                    }
+                    None => {
+                        api.create_post_with_files(&channel_id, &message, &file_ids)
+                            .await
+                    }
+                }
+            }
+            .await;
+            events.send(UiEvent::PostSent(result, message, composer_key, files));
         });
     }
 
@@ -437,6 +450,7 @@ impl App {
     /// into a later session or leave a stale filter/search hiding the new data.
     pub(super) fn reset_session_ui(&mut self) {
         self.read_markers.clear();
+        self.clear_attachments();
         self.previews.clear();
         self.close_image_viewer();
         self.images.clear();
@@ -444,7 +458,7 @@ impl App {
         self.heights.clear();
         crate::ui::clear_text_edit_state(
             &self.events.ctx,
-            eframe::egui::Id::new(crate::ui::LOGIN_PASSWORD_ID),
+            eframe::egui::Id::unique(crate::ui::LOGIN_PASSWORD_ID),
         );
         // Aborting drops the save task; its guard removes the partial file.
         for (_, handle) in self.downloads_in_flight.drain() {
@@ -482,9 +496,12 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
+        // `tokio::time::timeout` builds a timer eagerly, which panics without a
+        // running reactor. Wrap it in an async block so it is constructed lazily
+        // inside `block_on`'s runtime context.
         let _ = self
             .runtime
-            .block_on(tokio::time::timeout(EXIT_LOGOUT_TIMEOUT, api.logout()));
+            .block_on(async { tokio::time::timeout(EXIT_LOGOUT_TIMEOUT, api.logout()).await });
         self.state.reset_session();
     }
 }

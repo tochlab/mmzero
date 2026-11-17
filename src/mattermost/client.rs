@@ -49,6 +49,10 @@ const PREVIEW_TOTAL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Total time allowed for an original image download (bounded by
 /// [`ORIGINAL_BYTES_LIMIT`]).
 const ORIGINAL_TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// Total time allowed for uploading the attachments of one post. Uploads have
+/// no client-side byte bound (the server enforces its own limit), so this is a
+/// safety net against a stalled connection rather than a size-based budget.
+const UPLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 /// Above this unread count a channel is assumed to contain real messages. The
 /// per-channel peek used to exclude membership system posts would otherwise
 /// turn a large unread backlog into a large download.
@@ -99,6 +103,7 @@ pub(crate) struct Timeouts {
     pub(crate) request: Duration,
     pub(crate) preview_total: Duration,
     pub(crate) original_total: Duration,
+    pub(crate) upload_total: Duration,
 }
 
 impl Default for Timeouts {
@@ -109,6 +114,7 @@ impl Default for Timeouts {
             request: API_REQUEST_TIMEOUT,
             preview_total: PREVIEW_TOTAL_TIMEOUT,
             original_total: ORIGINAL_TOTAL_TIMEOUT,
+            upload_total: UPLOAD_TOTAL_TIMEOUT,
         }
     }
 }
@@ -1098,18 +1104,74 @@ impl ApiClient {
         Ok(posts.into_iter().next().expect("one post"))
     }
 
-    pub async fn create_post(&self, channel_id: &str, message: &str) -> Result<Post, ApiError> {
-        self.create_post_with_root(channel_id, message, None).await
+    pub async fn create_post_with_files(
+        &self,
+        channel_id: &str,
+        message: &str,
+        file_ids: &[String],
+    ) -> Result<Post, ApiError> {
+        self.create_post_with_root(channel_id, message, None, file_ids)
+            .await
     }
 
-    pub async fn reply_to_post(
+    pub async fn reply_to_post_with_files(
         &self,
         channel_id: &str,
         root_id: &str,
         message: &str,
+        file_ids: &[String],
     ) -> Result<Post, ApiError> {
-        self.create_post_with_root(channel_id, message, Some(root_id))
+        self.create_post_with_root(channel_id, message, Some(root_id), file_ids)
             .await
+    }
+
+    /// Uploads files as a streamed multipart request. Each file is read in
+    /// bounded chunks so large attachments do not have to fit in memory, and it
+    /// is opened only when its turn in the multipart stream comes, so selecting
+    /// many files does not open many descriptors up front.
+    pub async fn upload_files(
+        &self,
+        channel_id: &str,
+        paths: &[std::path::PathBuf],
+    ) -> Result<Vec<String>, ApiError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut form = reqwest::multipart::Form::new().text("channel_id", channel_id.to_owned());
+        for path in paths {
+            // Metadata is cheap and gives an early, precise local error for
+            // missing paths and directories. The file itself is opened lazily.
+            let metadata = tokio::fs::metadata(path)
+                .await
+                .map_err(|error| ApiError::LocalIo(error.to_string()))?;
+            if !metadata.is_file() {
+                return Err(ApiError::LocalIo("selected path is not a file".to_owned()));
+            }
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("attachment")
+                .to_owned();
+            let part = reqwest::multipart::Part::stream_with_length(
+                reqwest::Body::wrap_stream(file_stream(path.clone())),
+                metadata.len(),
+            )
+            .file_name(file_name)
+            .mime_str("application/octet-stream")
+            .map_err(|error| ApiError::Internal(error.to_string()))?;
+            form = form.part("files", part);
+        }
+
+        let _permit = self.acquire_transfer_permit().await?;
+        let response = self
+            .authorized(self.http.post(self.endpoint("files")?))?
+            .timeout(self.timeouts.upload_total)
+            .multipart(form)
+            .send()
+            .await?;
+        let uploaded: UploadResponse = decode(checked(response).await?).await?;
+        upload_file_ids(uploaded, paths.len())
     }
 
     async fn create_post_with_root(
@@ -1117,14 +1179,8 @@ impl ApiClient {
         channel_id: &str,
         message: &str,
         root_id: Option<&str>,
+        file_ids: &[String],
     ) -> Result<Post, ApiError> {
-        #[derive(Serialize)]
-        struct CreatePost<'a> {
-            channel_id: &'a str,
-            message: &'a str,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            root_id: Option<&'a str>,
-        }
         let mut post: Post = self
             .post_json(
                 "posts",
@@ -1132,6 +1188,7 @@ impl ApiClient {
                     channel_id,
                     message,
                     root_id,
+                    file_ids,
                 },
             )
             .await?;
@@ -1373,4 +1430,94 @@ struct ViewChannel<'a> {
     channel_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     prev_channel_id: Option<&'a str>,
+}
+
+/// Body of `POST /posts`.
+#[derive(Serialize)]
+pub(crate) struct CreatePost<'a> {
+    pub(crate) channel_id: &'a str,
+    pub(crate) message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) root_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    pub(crate) file_ids: &'a [String],
+}
+
+/// serde calls `skip_serializing_if` predicates with a reference to the field,
+/// so the parameter is `&&[String]` for a field of type `&[String]`.
+fn slice_is_empty(slice: &&[String]) -> bool {
+    slice.is_empty()
+}
+
+/// The subset of `POST /files` that the client needs.
+#[derive(Deserialize)]
+pub(crate) struct UploadResponse {
+    pub(crate) file_infos: Vec<UploadedFileId>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UploadedFileId {
+    pub(crate) id: String,
+}
+
+/// Validates the upload response and returns the file ids in request order.
+pub(crate) fn upload_file_ids(
+    response: UploadResponse,
+    expected: usize,
+) -> Result<Vec<String>, ApiError> {
+    if response.file_infos.len() != expected
+        || response
+            .file_infos
+            .iter()
+            .any(|file| file.id.trim().is_empty())
+    {
+        return Err(ApiError::InvalidUploadResponse);
+    }
+    Ok(response
+        .file_infos
+        .into_iter()
+        .map(|file| file.id)
+        .collect())
+}
+
+/// Streams one attachment from disk in bounded chunks.
+///
+/// The file is opened on the first poll, not when the multipart form is built,
+/// so a composer with many attachments keeps at most one descriptor open while
+/// the request body is written.
+fn file_stream(
+    path: std::path::PathBuf,
+) -> impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> {
+    use tokio::io::AsyncReadExt as _;
+
+    struct PendingFile {
+        path: Option<std::path::PathBuf>,
+        file: Option<tokio::fs::File>,
+    }
+
+    futures_util::stream::try_unfold(
+        PendingFile {
+            path: Some(path),
+            file: None,
+        },
+        |mut state| async move {
+            let file = if let Some(file) = state.file.as_mut() {
+                file
+            } else {
+                let path = state
+                    .path
+                    .take()
+                    .expect("path is present until the file is opened");
+                state.file = Some(tokio::fs::File::open(path).await?);
+                state.file.as_mut().expect("file was just opened")
+            };
+            let mut buffer = vec![0_u8; 64 * 1024];
+            let read = file.read(&mut buffer).await?;
+            if read == 0 {
+                return Ok::<_, std::io::Error>(None);
+            }
+            buffer.truncate(read);
+            Ok::<_, std::io::Error>(Some((buffer, state)))
+        },
+    )
 }

@@ -65,8 +65,12 @@ pub struct App {
     markdown: MarkdownCache,
     heights: chat::HeightCache,
     image_viewer: Option<ImageViewer>,
+    file_dialog: egui_file_dialog::FileDialog,
+    attachment_picker: Option<(u64, String)>,
     image_permits: Arc<tokio::sync::Semaphore>,
     downloads_in_flight: HashMap<String, tokio::task::AbortHandle>,
+    /// Selected attachment paths keyed by channel or channel/thread composer.
+    attachments: HashMap<String, Vec<std::path::PathBuf>>,
     navigation_filter: NavigationFilter,
     navigation_search: String,
     highlighted_conversation: Option<String>,
@@ -131,8 +135,11 @@ impl App {
             markdown: MarkdownCache::default(),
             heights: chat::HeightCache::default(),
             image_viewer: None,
+            file_dialog: new_file_dialog(),
+            attachment_picker: None,
             image_permits: Arc::new(tokio::sync::Semaphore::new(IMAGE_PARALLELISM)),
             downloads_in_flight: HashMap::new(),
+            attachments: HashMap::new(),
             navigation_filter: NavigationFilter::All,
             navigation_search: String::new(),
             highlighted_conversation: None,
@@ -154,7 +161,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.tray.take_quit_request() {
             self.shutting_down = true;
             // A tray exit can be requested while the root viewport is hidden.
@@ -177,10 +184,10 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.window_hidden = true;
             // NOTE: while the window is hidden the event pump (`drain_events`,
-            // `tray.set_unread`) only runs if the backend keeps delivering
-            // repaint events. This has not been verified on every platform; if
-            // `update` stops firing while hidden, the tray icon would stop
-            // reflecting unread state until the window is restored.
+            // `tray.set_unread`) keeps running because eframe 0.37 repaints
+            // invisible windows directly instead of waiting for
+            // `RedrawRequested` (which Windows never delivers to a hidden
+            // window). See `check_redraw_requests` in eframe's `run.rs`.
         }
         self.update_window_geometry(ctx);
         self.state.window_active = !self.window_hidden
@@ -195,11 +202,14 @@ impl eframe::App for App {
             self.handle_action(action);
         }
         self.run_due_threads_refresh();
-        self.show_header(ctx);
+    }
 
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.show_header(ui);
         if self.state.api.is_none() {
             self.thread_menu = None;
-            self.show_login(ctx);
+            self.show_login(ui);
             return;
         }
 
@@ -212,17 +222,46 @@ impl eframe::App for App {
             self.close_image_viewer();
         }
 
-        self.show_navigation(ctx);
+        self.show_navigation(ui);
         if self.state.thread.selected_thread.is_some() {
-            self.show_thread_screen(ctx);
+            self.show_thread_screen(ui);
         } else {
-            self.show_composer(ctx);
-            self.show_channel(ctx);
+            self.show_composer(ui);
+            self.show_channel(ui);
         }
         // Drawn last so the popup sits above the panels it was opened from.
-        self.show_thread_context_menu(ctx);
+        self.show_thread_context_menu(&ctx);
         if self.image_viewer.is_some() {
-            self.show_image_viewer(ctx);
+            self.show_image_viewer(ui);
+        }
+        self.file_dialog.update(&ctx);
+        match self.file_dialog.state() {
+            egui_file_dialog::DialogState::PickedMultiple(_) => {
+                let paths = self.file_dialog.take_picked_multiple().unwrap_or_default();
+                if let Some((generation, composer_key)) = self.attachment_picker.take()
+                    && generation == self.state.login_generation
+                {
+                    if self.current_composer_key().as_deref() == Some(composer_key.as_str()) {
+                        self.sender().send(crate::state::UiEvent::FilesSelected {
+                            composer_key,
+                            result: Ok(paths),
+                        });
+                    } else {
+                        self.state
+                            .set_status("Files were not attached because the conversation changed");
+                    }
+                }
+            }
+            egui_file_dialog::DialogState::Cancelled => {
+                if let Some((generation, composer_key)) = self.attachment_picker.take()
+                    && generation == self.state.login_generation
+                    && self.current_composer_key().as_deref() == Some(composer_key.as_str())
+                {
+                    self.sender()
+                        .send(crate::state::UiEvent::AttachmentPickerClosed { composer_key });
+                }
+            }
+            _ => {}
         }
         self.start_queued_image_loads();
     }
@@ -231,4 +270,13 @@ impl eframe::App for App {
         self.persist_settings();
         self.logout_on_exit();
     }
+}
+
+/// A fresh attachment picker. Recreated on logout/team switch so an abandoned
+/// dialog cannot reappear in the next session.
+fn new_file_dialog() -> egui_file_dialog::FileDialog {
+    egui_file_dialog::FileDialog::new()
+        .default_size([760.0, 520.0])
+        .show_pinned_folders(false)
+        .max_selections(chat::MAX_ATTACHMENTS)
 }

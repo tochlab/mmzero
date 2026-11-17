@@ -39,6 +39,8 @@ pub enum ApiError {
     Internal(String),
     #[error("local file error: {0}")]
     LocalIo(String),
+    #[error("Mattermost did not return an id for every uploaded file")]
+    InvalidUploadResponse,
     #[error("websocket error: {0}")]
     WebSocket(String),
 }

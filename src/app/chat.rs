@@ -19,6 +19,10 @@ use super::App;
 use super::images::attachment_size;
 use super::navigation::text_input_has_focus;
 
+/// Upper bound on attachments in a single composer. The file dialog enforces
+/// the same limit so users learn about it before sending.
+pub(super) const MAX_ATTACHMENTS: usize = 10;
+
 /// What the user asked to do with a message card.
 #[derive(Debug, Clone, PartialEq, Default)]
 enum MessageAction {
@@ -130,21 +134,30 @@ mod cull_stats {
 }
 
 impl App {
-    pub(super) fn show_composer(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_composer(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let hint = if self.state.selected_channel.is_none() {
             "Select a channel first…"
         } else {
             "Write a message…"
         };
+        let composer_key = self.current_composer_key();
+        let selected_files = composer_key
+            .as_ref()
+            .and_then(|key| self.attachments.get(key))
+            .cloned()
+            .unwrap_or_default();
         let enabled = self.state.selected_channel.is_some()
             && self.state.thread.selected_thread.is_none()
             && !self.state.busy
-            && !self.state.draft.trim().is_empty();
+            && (!self.state.draft.trim().is_empty() || !selected_files.is_empty());
         let ctrl_enter = ctx.input(ctrl_enter_pressed);
         let mut send = false;
-        egui::TopBottomPanel::bottom(ui::COMPOSER_PANEL_ID)
-            .default_height(ui::composer_panel_height(ctx))
-            .show(ctx, |ui| {
+        let mut attach = false;
+        let mut remove_files = Vec::new();
+        egui::Panel::bottom(ui::COMPOSER_PANEL_ID)
+            .default_size(ui::composer_panel_height(&ctx))
+            .show(ui, |ui| {
                 egui::Frame::new()
                     .fill(ui.visuals().faint_bg_color)
                     .corner_radius(egui::CornerRadius::same(12))
@@ -155,27 +168,66 @@ impl App {
                             self.state.ws_connected,
                             self.state.unread.unread_initialized,
                         );
-                        send = ui::composer_row(
+                        remove_files = attachment_chips(ui, &selected_files);
+                        (send, attach) = ui::composer_row_with_attach(
                             ui,
                             &mut self.state.draft,
                             hint,
                             "Send",
                             enabled,
+                            !self.state.busy && self.state.selected_channel.is_some(),
                             ctrl_enter,
                         );
                     });
             });
+        self.attach_pasted_image(&ctx, composer_key.as_deref());
         if send && let Some(channel_id) = self.state.selected_channel.clone() {
             let message = self.state.draft.clone();
+            let files = composer_key
+                .as_ref()
+                .and_then(|key| self.attachments.get(key))
+                .cloned()
+                .unwrap_or_default();
             self.handle_action(Action::SendPost {
                 channel_id,
                 root_id: None,
                 message,
+                composer_key: composer_key.clone().unwrap_or_default(),
+                files,
             });
+        }
+        if let Some(key) = composer_key.as_deref() {
+            let emptied = remove_selected_files(&mut self.attachments, key, &remove_files);
+            if emptied && !remove_files.is_empty() {
+                ui::reset_composer_panel_height(&ctx);
+            }
+            if attach {
+                self.pick_attachments(key.to_owned());
+            }
         }
     }
 
-    pub(super) fn show_thread_screen(&mut self, ctx: &egui::Context) {
+    /// Composer the user is currently looking at: the open thread or the
+    /// selected channel. It is the key both the UI and the file picker use, so
+    /// a selection cannot silently land in a composer that is no longer shown.
+    pub(super) fn current_composer_key(&self) -> Option<String> {
+        if let Some(root) = self.state.thread.selected_thread.as_deref() {
+            let channel = self
+                .state
+                .thread
+                .thread_channel_id
+                .as_deref()
+                .or(self.state.selected_channel.as_deref())?;
+            return Some(thread_composer_key(channel, root));
+        }
+        self.state
+            .selected_channel
+            .as_deref()
+            .map(channel_composer_key)
+    }
+
+    pub(super) fn show_thread_screen(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let Some(root_id) = self.state.thread.selected_thread.clone() else {
             return;
         };
@@ -211,11 +263,20 @@ impl App {
         let stick =
             self.state.thread.thread_viewing_latest || self.state.thread.thread_jump_to_latest;
         let force_bottom = self.state.thread.thread_jump_to_latest;
-        let send_enabled = !self.state.busy && !self.state.thread.thread_draft.trim().is_empty();
+        let composer_key = self.current_composer_key();
+        let selected_files = composer_key
+            .as_ref()
+            .and_then(|key| self.attachments.get(key))
+            .cloned()
+            .unwrap_or_default();
+        let send_enabled = !self.state.busy
+            && (!self.state.thread.thread_draft.trim().is_empty() || !selected_files.is_empty());
         let ctrl_enter = ctx.input(ctrl_enter_pressed);
         let mut close = false;
         let mut load_older = false;
         let mut send_reply = false;
+        let mut attach = false;
+        let mut remove_files = Vec::new();
         let mut reached_latest = false;
         let mut jump_to_latest = false;
         let mut open_image = None;
@@ -223,11 +284,11 @@ impl App {
         let scroll_anchor = self.state.thread.thread_scroll_anchor_post_id.clone();
         // Consume the key so nothing else reacts to the same press, and ignore it
         // while a text field is focused: there `Esc` is left to the editor.
-        let esc_pressed = !text_input_has_focus(ctx)
+        let esc_pressed = !text_input_has_focus(&ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        egui::TopBottomPanel::bottom(ui::COMPOSER_PANEL_ID)
-            .default_height(ui::composer_panel_height(ctx))
-            .show(ctx, |ui| {
+        egui::Panel::bottom(ui::COMPOSER_PANEL_ID)
+            .default_size(ui::composer_panel_height(&ctx))
+            .show(ui, |ui| {
                 egui::Frame::new()
                     .fill(ui.visuals().faint_bg_color)
                     .corner_radius(egui::CornerRadius::same(12))
@@ -238,16 +299,19 @@ impl App {
                             self.state.ws_connected,
                             self.state.unread.unread_initialized,
                         );
-                        send_reply = ui::composer_row(
+                        remove_files = attachment_chips(ui, &selected_files);
+                        (send_reply, attach) = ui::composer_row_with_attach(
                             ui,
                             &mut self.state.thread.thread_draft,
                             "Reply in thread…",
                             "Reply",
                             send_enabled,
+                            !self.state.busy && reply_channel.is_some(),
                             ctrl_enter,
                         );
                     });
             });
+        self.attach_pasted_image(&ctx, composer_key.as_deref());
         let current_user_id = self.state.current_user_id().map(str::to_owned);
         let busy = self.state.busy;
         let thread_posts = &self.state.thread.thread_posts;
@@ -255,7 +319,7 @@ impl App {
         let images = &mut self.images;
         let markdown = &mut self.markdown;
         let heights = &mut self.heights;
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("← Back to channel").clicked() {
                     close = true;
@@ -354,8 +418,8 @@ impl App {
                         );
                     }
                 });
-            reached_latest =
-                output.state.offset.y + output.inner_rect.height() >= output.content_size.y - 12.0;
+            reached_latest = output.state.clamped_offset().y + output.inner_rect.height()
+                >= output.content_size.y - 12.0;
         });
         self.state.thread.thread_scroll_anchor_post_id = None;
 
@@ -383,15 +447,84 @@ impl App {
         }
         if send_reply && let Some(channel_id) = reply_channel {
             let message = self.state.thread.thread_draft.clone();
+            let files = composer_key
+                .as_ref()
+                .and_then(|key| self.attachments.get(key))
+                .cloned()
+                .unwrap_or_default();
             self.handle_action(Action::SendPost {
                 channel_id,
                 root_id: Some(root_id),
                 message,
+                composer_key: composer_key.clone().unwrap_or_default(),
+                files,
             });
+        }
+        if let Some(key) = composer_key.as_deref() {
+            let emptied = remove_selected_files(&mut self.attachments, key, &remove_files);
+            if emptied && !remove_files.is_empty() {
+                ui::reset_composer_panel_height(&ctx);
+            }
+            if attach {
+                self.pick_attachments(key.to_owned());
+            }
         }
     }
 
-    pub(super) fn show_channel(&mut self, ctx: &egui::Context) {
+    fn pick_attachments(&mut self, composer_key: String) {
+        self.attachment_picker = Some((self.state.login_generation, composer_key));
+        self.file_dialog.pick_multiple();
+    }
+
+    /// Attach an image pasted from the clipboard (Ctrl+V) to the given
+    /// composer, mirroring the file picker path. The image is written to a
+    /// temporary PNG so the existing upload flow can send it like any other
+    /// attachment.
+    fn attach_pasted_image(&mut self, ctx: &egui::Context, composer_key: Option<&str>) {
+        let Some(key) = composer_key else {
+            return;
+        };
+        if !ui::composer_input_has_focus(ctx) {
+            return;
+        }
+        let Some(image) = ui::take_pasted_image(ctx) else {
+            return;
+        };
+        match save_pasted_image(&image) {
+            Ok(path) => {
+                let selected = self.attachments.entry(key.to_owned()).or_default();
+                if selected.len() >= MAX_ATTACHMENTS {
+                    delete_pasted_image(&path);
+                    self.state.set_status(format!(
+                        "At most {MAX_ATTACHMENTS} files can be attached to one message"
+                    ));
+                } else {
+                    selected.push(path);
+                }
+            }
+            Err(error) => self.state.set_error_status(error),
+        }
+    }
+
+    /// Drop every pending attachment, deleting pasted-image temporary files
+    /// while leaving the user's own files untouched. Also closes the file
+    /// dialog so a stale picker cannot survive a logout or a team switch.
+    pub(super) fn clear_attachments(&mut self) {
+        for paths in self.attachments.values() {
+            for path in paths {
+                delete_pasted_image(path);
+            }
+        }
+        self.attachments.clear();
+        self.attachment_picker = None;
+        self.file_dialog = super::new_file_dialog();
+        // Removing an empty directory is best-effort: it may contain files from
+        // an upload that is still finishing on another thread.
+        let _ = std::fs::remove_dir(pasted_image_dir());
+        ui::reset_composer_panel_height(&self.events.ctx);
+    }
+
+    pub(super) fn show_channel(&mut self, ui: &mut egui::Ui) {
         let channel_id = self.state.selected_channel.clone();
         let mut open_thread = None;
         let mut open_image = None;
@@ -438,7 +571,7 @@ impl App {
         let markdown = &mut self.markdown;
         let heights = &mut self.heights;
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             let Some(channel_id) = channel_id.as_deref() else {
                 ui.centered_and_justified(|ui| {
                     ui.label(if busy {
@@ -561,8 +694,8 @@ impl App {
                         );
                     }
                 });
-            reached_latest =
-                output.state.offset.y + output.inner_rect.height() >= output.content_size.y - 12.0;
+            reached_latest = output.state.clamped_offset().y + output.inner_rect.height()
+                >= output.content_size.y - 12.0;
         });
         self.state.posts.scroll_anchor_post_id = None;
 
@@ -618,6 +751,356 @@ impl App {
         if let Some(post_id) = thread_context_menu(ctx, &mut self.thread_menu) {
             self.handle_action(Action::LoadThread(post_id));
         }
+    }
+}
+
+fn channel_composer_key(channel_id: &str) -> String {
+    format!("channel:{channel_id}")
+}
+
+fn thread_composer_key(channel_id: &str, root_id: &str) -> String {
+    format!("thread:{channel_id}:{root_id}")
+}
+
+/// Directory that holds pasted-image attachments for this process.
+///
+/// The name includes a random token so another local user cannot pre-create
+/// the directory and plant symlinks in it. The directory is created with
+/// owner-only permissions; pasted screenshots are private content and must not
+/// be readable by other users of the machine.
+fn pasted_image_dir() -> std::path::PathBuf {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        std::env::temp_dir().join(format!(
+            "mmzero-{}-{:016x}",
+            std::process::id(),
+            random_token()
+        ))
+    })
+    .clone()
+}
+
+/// Random token for the pasted-image directory name.
+///
+/// [`std::collections::hash_map::RandomState`] is seeded from the OS, and the
+/// clock and process id make accidental collisions between processes even less
+/// likely.
+fn random_token() -> u64 {
+    use std::hash::{BuildHasher as _, Hasher as _};
+
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default(),
+    );
+    hasher.finish()
+}
+
+/// Creates [`pasted_image_dir`] with owner-only permissions.
+fn ensure_pasted_image_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    if let Ok(metadata) = std::fs::symlink_metadata(dir) {
+        if metadata.file_type().is_dir() {
+            return Ok(());
+        }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "pasted-image path exists and is not a directory",
+        ));
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// Best-effort delete of a pasted-image temporary file. User-selected files are
+/// never touched: only paths under [`pasted_image_dir`] are removed.
+pub(super) fn delete_pasted_image(path: &std::path::Path) {
+    if path.starts_with(pasted_image_dir()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Encode an egui image as PNG bytes. Pasted images are already in memory, so
+/// this is pure CPU work before the file is written.
+fn encode_pasted_image(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder as _;
+
+    let width = image.size[0] as u32;
+    let height = image.size[1] as u32;
+    if width == 0 || height == 0 {
+        return Err("the pasted image is empty".to_owned());
+    }
+    let rgba: Vec<u8> = image
+        .pixels
+        .iter()
+        .flat_map(|pixel| pixel.to_srgba_unmultiplied())
+        .collect();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|error| format!("failed to encode the pasted image: {error}"))?;
+    Ok(png)
+}
+
+/// Write a pasted image to a temporary PNG and return its path for upload.
+fn save_pasted_image(image: &egui::ColorImage) -> Result<std::path::PathBuf, String> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    let png = encode_pasted_image(image)?;
+    let dir = pasted_image_dir();
+    ensure_pasted_image_dir(&dir)
+        .map_err(|error| format!("failed to create the attachment directory: {error}"))?;
+    let path = dir.join(format!(
+        "pasted-{}.png",
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&path)
+        .map_err(|error| format!("failed to create the pasted image: {error}"))?;
+    file.write_all(&png)
+        .map_err(|error| format!("failed to write the pasted image: {error}"))?;
+    Ok(path)
+}
+
+fn attachment_chips(ui: &mut egui::Ui, files: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut remove = Vec::new();
+    if !files.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for path in files {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("Attachment");
+                let response = ui.small_button(format!("{name}  ×"));
+                if response.clicked() {
+                    remove.push(path.clone());
+                }
+                response.on_hover_text(path.display().to_string());
+            }
+        });
+    }
+    remove
+}
+
+/// Merges file-picker results into a composer's attachment list.
+///
+/// Only regular files are accepted (the dialog can also return directories).
+/// Duplicates are ignored and [`MAX_ATTACHMENTS`] is enforced. Returns
+/// `(added, skipped)`, where `skipped` counts entries rejected because they
+/// are not files or would exceed the limit.
+pub(super) fn merge_attachments(
+    selected: &mut Vec<std::path::PathBuf>,
+    paths: &[std::path::PathBuf],
+) -> (usize, usize) {
+    let mut added = 0;
+    let mut skipped = 0;
+    for path in paths {
+        if !path.is_file() {
+            skipped += 1;
+            continue;
+        }
+        if selected.contains(path) {
+            continue;
+        }
+        if selected.len() >= MAX_ATTACHMENTS {
+            skipped += 1;
+            continue;
+        }
+        selected.push(path.clone());
+        added += 1;
+    }
+    (added, skipped)
+}
+
+/// Removes the given paths from one composer and deletes its pasted-image
+/// temporary files. Returns `true` when the composer has no attachments left,
+/// so the caller can shrink the composer panel again.
+fn remove_selected_files(
+    attachments: &mut HashMap<String, Vec<std::path::PathBuf>>,
+    key: &str,
+    remove: &[std::path::PathBuf],
+) -> bool {
+    if !remove.is_empty()
+        && let Some(files) = attachments.get_mut(key)
+    {
+        let mut removed = Vec::new();
+        for path in remove {
+            if let Some(index) = files.iter().position(|file| file == path) {
+                files.remove(index);
+                removed.push(path.clone());
+            }
+        }
+        if files.is_empty() {
+            attachments.remove(key);
+        }
+        for path in removed {
+            delete_pasted_image(&path);
+        }
+    }
+    attachments.get(key).is_none_or(Vec::is_empty)
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    /// Tests that create files in [`pasted_image_dir`] share one process-wide
+    /// directory, so they must not run concurrently.
+    static PASTE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn paste_guard() -> std::sync::MutexGuard<'static, ()> {
+        PASTE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn tiny_image() -> egui::ColorImage {
+        egui::ColorImage::new([1, 1], vec![egui::Color32::from_rgb(255, 0, 0)])
+    }
+
+    #[test]
+    fn attachment_composer_keys_distinguish_channels_and_threads() {
+        assert_eq!(channel_composer_key("channel"), "channel:channel");
+        assert_eq!(
+            thread_composer_key("channel", "root"),
+            "thread:channel:root"
+        );
+        assert_ne!(
+            channel_composer_key("channel"),
+            thread_composer_key("channel", "root")
+        );
+    }
+
+    #[test]
+    fn removing_one_attachment_preserves_the_others() {
+        let first = std::path::PathBuf::from("first.txt");
+        let second = std::path::PathBuf::from("second.txt");
+        let mut attachments = HashMap::from([(
+            "channel:one".to_owned(),
+            vec![first.clone(), second.clone()],
+        )]);
+
+        assert!(!remove_selected_files(
+            &mut attachments,
+            "channel:one",
+            &[first]
+        ));
+        assert_eq!(attachments["channel:one"], vec![second.clone()]);
+
+        assert!(remove_selected_files(
+            &mut attachments,
+            "channel:one",
+            &[second]
+        ));
+        assert!(!attachments.contains_key("channel:one"));
+    }
+
+    #[test]
+    fn merging_attachments_filters_non_files_dedupes_and_caps_the_list() {
+        let dir = std::env::temp_dir().join(format!(
+            "mmzero-attachment-test-{}-{:016x}",
+            std::process::id(),
+            random_token()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = (0..MAX_ATTACHMENTS + 2)
+            .map(|index| {
+                let path = dir.join(format!("file-{index}.txt"));
+                std::fs::write(&path, b"x").unwrap();
+                path
+            })
+            .collect::<Vec<_>>();
+
+        let mut selected = Vec::new();
+        let (added, skipped) = merge_attachments(&mut selected, &paths);
+        assert_eq!(added, MAX_ATTACHMENTS);
+        assert_eq!(skipped, 2);
+
+        // A duplicate is ignored; a directory is reported as skipped.
+        let (added, skipped) = merge_attachments(&mut selected, &[paths[0].clone(), dir.clone()]);
+        assert_eq!(added, 0);
+        assert_eq!(skipped, 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pasted_image_round_trips_through_png_encoding() {
+        let image = egui::ColorImage::new(
+            [2, 2],
+            vec![
+                egui::Color32::from_rgba_unmultiplied(255, 0, 0, 255),
+                egui::Color32::from_rgba_unmultiplied(0, 255, 0, 255),
+                egui::Color32::from_rgba_unmultiplied(0, 0, 255, 255),
+                egui::Color32::TRANSPARENT,
+            ],
+        );
+        let png = encode_pasted_image(&image).unwrap();
+        let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!((decoded.width(), decoded.height()), (2, 2));
+        assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(decoded.get_pixel(1, 1).0, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn saving_a_pasted_image_uses_a_private_unique_file() {
+        let _guard = paste_guard();
+        let first = save_pasted_image(&tiny_image()).unwrap();
+        let second = save_pasted_image(&tiny_image()).unwrap();
+
+        assert!(first.starts_with(pasted_image_dir()));
+        assert_ne!(first, second);
+        assert!(first.is_file() && second.is_file());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let dir_mode = std::fs::metadata(pasted_image_dir()).unwrap().mode() & 0o777;
+            let file_mode = std::fs::metadata(&first).unwrap().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700, "pasted-image directory must be private");
+            assert_eq!(file_mode, 0o600, "pasted image must be private");
+        }
+
+        delete_pasted_image(&first);
+        delete_pasted_image(&second);
+        assert!(!first.exists() && !second.exists());
+        let _ = std::fs::remove_dir_all(pasted_image_dir());
+    }
+
+    #[test]
+    fn deleting_a_pasted_image_only_removes_temp_files() {
+        let _guard = paste_guard();
+        let pasted = save_pasted_image(&tiny_image()).unwrap();
+
+        let user_file =
+            std::env::temp_dir().join(format!("mmzero-test-user-{}.txt", std::process::id()));
+        std::fs::write(&user_file, b"keep").unwrap();
+
+        delete_pasted_image(&pasted);
+        delete_pasted_image(&user_file);
+
+        assert!(!pasted.exists(), "pasted temp file should be deleted");
+        assert!(user_file.exists(), "user file must not be deleted");
+
+        std::fs::remove_file(&user_file).unwrap();
+        let _ = std::fs::remove_dir_all(pasted_image_dir());
     }
 }
 
@@ -956,11 +1439,11 @@ fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Op
     let fresh = std::mem::replace(&mut current.fresh, false);
     let open_thread = std::cell::Cell::new(false);
     let copy_text = std::cell::Cell::new(false);
-    let area = egui::Area::new(egui::Id::new("message-context-menu"))
+    let area = egui::Area::new(egui::Id::unique("message-context-menu"))
         .kind(egui::UiKind::Menu)
         .order(egui::Order::Foreground)
         .fixed_pos(current.pos)
-        .default_width(ctx.style().spacing.menu_width)
+        .default_size([ctx.global_style().spacing.menu_width, 180.0])
         .constrain(true)
         .show(ctx, |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
@@ -1003,6 +1486,7 @@ fn ctrl_enter_pressed(input: &egui::InputState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::TestContextExt;
 
     fn sample_post(reply_count: i64) -> Post {
         Post {
@@ -1120,7 +1604,7 @@ mod tests {
     ) -> (Vec<RenderedText>, MessageAction, Option<String>) {
         let mut markdown = MarkdownCache::default();
         let action = std::cell::RefCell::new(MessageAction::None);
-        let output = ctx.run(raw_input(events), |ctx| {
+        let output = ctx.run_test_ui(raw_input(events), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 action.replace(message_card(
                     ui,
@@ -1332,7 +1816,7 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = ctx.run_test_ui(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let output = egui::ScrollArea::vertical()
                         .id_salt("forced-bottom-test")
@@ -1348,7 +1832,7 @@ mod tests {
                                 egui::style::ScrollAnimation::none(),
                             );
                         });
-                    reached_latest = output.state.offset.y + output.inner_rect.height()
+                    reached_latest = output.state.clamped_offset().y + output.inner_rect.height()
                         >= output.content_size.y - 12.0;
                 });
             });
@@ -1370,9 +1854,9 @@ mod tests {
             screen_rect: Some(screen),
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
-            egui::TopBottomPanel::bottom("thread-screen-test-composer")
-                .default_height(ui::composer_panel_height(ctx))
+        let _ = ctx.run_test_ui(input, |ctx| {
+            egui::Panel::bottom("thread-screen-test-composer")
+                .default_size(ui::composer_panel_height(ctx))
                 .show(ctx, |ui| {
                     let _ =
                         ui::composer_row(ui, &mut draft, "Reply in thread…", "Reply", true, false);
@@ -1472,7 +1956,7 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> (Vec<RenderedText>, Option<String>, Option<String>) {
         let mut opened = None;
-        let output = ctx.run(raw_input(events), |ctx| {
+        let output = ctx.run_test_ui(raw_input(events), |ctx| {
             opened = thread_context_menu(ctx, menu);
         });
         (rendered_texts(&output), opened, copied_text(&output))
@@ -1578,7 +2062,7 @@ mod tests {
     ) -> (Vec<RenderedText>, f32) {
         let ctx = egui::Context::default();
         let content_height = std::cell::Cell::new(0.0);
-        let output = ctx.run(raw_input(Vec::new()), |ctx| {
+        let output = ctx.run_test_ui(raw_input(Vec::new()), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let output = egui::ScrollArea::vertical()
                     .auto_shrink([false, false])

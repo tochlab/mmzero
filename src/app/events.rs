@@ -17,7 +17,7 @@ use crate::mattermost::Post;
 use crate::state::{Action, OperationKind, UiEvent};
 use crate::ui;
 
-use super::App;
+use super::{App, chat};
 
 /// Sends a [`UiEvent`] to the UI thread.
 ///
@@ -178,22 +178,22 @@ impl App {
                 event => event,
             };
             let reset_composer = match &event {
-                UiEvent::PostSent(Ok(post), sent)
+                UiEvent::PostSent(Ok(post), sent, _, _)
                     if self.state.selected_channel.as_deref() == Some(&post.channel_id)
                         && post.root_id.is_empty()
                         && self.state.draft.trim() == sent.as_str() =>
                 {
-                    Some(egui::Id::new(ui::COMPOSER_PANEL_ID))
+                    true
                 }
-                UiEvent::PostSent(Ok(post), sent)
+                UiEvent::PostSent(Ok(post), sent, _, _)
                     if self.state.selected_channel.as_deref() == Some(&post.channel_id)
                         && self.state.thread.selected_thread.as_deref() == Some(&post.root_id)
                         && !post.root_id.is_empty()
                         && self.state.thread.thread_draft.trim() == sent.as_str() =>
                 {
-                    Some(egui::Id::new(ui::COMPOSER_PANEL_ID))
+                    true
                 }
-                _ => None,
+                _ => false,
             };
             let starting_login = match &event {
                 UiEvent::LoggedIn {
@@ -232,7 +232,7 @@ impl App {
                         }
                     }
                 }
-                UiEvent::WebSocketPost { post, .. } | UiEvent::PostSent(Ok(post), _) => {
+                UiEvent::WebSocketPost { post, .. } | UiEvent::PostSent(Ok(post), _, _, _) => {
                     self.cache_preview(&post.channel_id, post);
                 }
                 UiEvent::PostDeleted {
@@ -244,9 +244,58 @@ impl App {
                 _ => {}
             }
 
+            if let UiEvent::FilesSelected {
+                composer_key,
+                result,
+            } = &event
+            {
+                match result {
+                    Ok(paths) => {
+                        if !paths.is_empty() {
+                            let selected =
+                                self.attachments.entry(composer_key.clone()).or_default();
+                            let (added, skipped) = chat::merge_attachments(selected, paths);
+                            if skipped > 0 {
+                                self.state.set_status(format!(
+                                    "Attached {added} file(s); {skipped} skipped \
+                                     (only files are accepted, at most {} per message)",
+                                    chat::MAX_ATTACHMENTS
+                                ));
+                            }
+                        }
+                    }
+                    Err(error) => self.state.set_error_status(error.clone()),
+                }
+            }
+            if let UiEvent::AttachmentPickerClosed { composer_key } = &event
+                && self.attachments.get(composer_key).is_none_or(Vec::is_empty)
+            {
+                self.state
+                    .set_status("File picker closed without selecting files");
+            }
+            if let UiEvent::PostSent(Ok(_), _, composer_key, sent_files) = &event {
+                // Remove the sent files from the composer's attachment list.
+                if let Some(selected) = self.attachments.get_mut(composer_key) {
+                    for sent in sent_files {
+                        if let Some(index) = selected.iter().position(|path| path == sent) {
+                            selected.remove(index);
+                        }
+                    }
+                    if selected.is_empty() {
+                        self.attachments.remove(composer_key);
+                    }
+                }
+                // Pasted images are our own temporary files; delete them now
+                // that they have been uploaded. User-selected files are kept.
+                for sent in sent_files {
+                    chat::delete_pasted_image(sent);
+                }
+            }
+            // `PostSent(Err(..))` is reported by `AppState::apply_event` via
+            // `handle_api_error`, so no extra error status is needed here.
             let actions = self.state.apply_event(event);
-            if let Some(panel_id) = reset_composer {
-                ui::reset_composer_panel_height(&self.events.ctx, panel_id);
+            if reset_composer {
+                ui::reset_composer_panel_height(&self.events.ctx);
             }
 
             let known_channels = self
@@ -271,7 +320,10 @@ impl App {
             {
                 // Drop the password editor's undo history, which may hold
                 // copies of the secret.
-                ui::clear_text_edit_state(&self.events.ctx, egui::Id::new(ui::LOGIN_PASSWORD_ID));
+                ui::clear_text_edit_state(
+                    &self.events.ctx,
+                    egui::Id::unique(ui::LOGIN_PASSWORD_ID),
+                );
                 self.start_realtime();
             }
             self.refresh_read_markers();
@@ -323,7 +375,9 @@ impl App {
                 channel_id,
                 root_id,
                 message,
-            } => self.send_post(channel_id, root_id, message),
+                composer_key,
+                files,
+            } => self.send_post(channel_id, root_id, message, composer_key, files),
             Action::RefreshThreads => self.schedule_threads_refresh(),
             Action::LoadMoreThreads => self.refresh_threads(false),
             Action::MarkThreadRead {

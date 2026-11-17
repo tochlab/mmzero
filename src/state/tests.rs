@@ -591,7 +591,12 @@ fn own_post_in_another_channel_does_not_clear_the_visible_draft() {
     let mut state = state_with_channels();
     state.selected_channel = Some("a".to_owned());
     state.draft = "hello".to_owned();
-    state.apply_event(UiEvent::PostSent(Ok(post("p", "b", 1)), "hello".to_owned()));
+    state.apply_event(UiEvent::PostSent(
+        Ok(post("p", "b", 1)),
+        "hello".to_owned(),
+        String::new(),
+        Vec::new(),
+    ));
     assert!(state.posts.posts.is_empty());
     assert_eq!(state.draft, "hello");
 }
@@ -600,7 +605,12 @@ fn own_post_in_the_selected_channel_clears_the_draft() {
     let mut state = state_with_channels();
     state.selected_channel = Some("a".to_owned());
     state.draft = "hello".to_owned();
-    state.apply_event(UiEvent::PostSent(Ok(post("p", "a", 1)), "hello".to_owned()));
+    state.apply_event(UiEvent::PostSent(
+        Ok(post("p", "a", 1)),
+        "hello".to_owned(),
+        String::new(),
+        Vec::new(),
+    ));
     assert_eq!(state.posts.posts.len(), 1);
     assert!(state.draft.is_empty());
 }
@@ -612,6 +622,8 @@ fn text_typed_while_sending_is_not_cleared_by_the_response() {
     state.apply_event(UiEvent::PostSent(
         Ok(post("p", "a", 1)),
         "sent message".to_owned(),
+        String::new(),
+        Vec::new(),
     ));
     assert_eq!(state.draft, "next message");
 }
@@ -625,6 +637,8 @@ fn saved_draft_typed_after_sending_is_not_removed_by_the_response() {
     state.apply_event(UiEvent::PostSent(
         Ok(post("p", "a", 1)),
         "sent message".to_owned(),
+        String::new(),
+        Vec::new(),
     ));
     assert_eq!(
         state.drafts.get("a").map(String::as_str),
@@ -641,6 +655,8 @@ fn own_reply_clears_thread_draft_and_updates_reply_count() {
     state.apply_event(UiEvent::PostSent(
         Ok(reply("r", "root", 2)),
         "reply".to_owned(),
+        String::new(),
+        Vec::new(),
     ));
     assert!(state.thread.thread_draft.is_empty());
     assert_eq!(state.thread.thread_posts.len(), 1);

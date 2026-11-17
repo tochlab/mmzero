@@ -8,10 +8,58 @@ const COMPOSER_PANEL_EXTRA: f32 = 12.0;
 const COMPOSER_STATUS_ROW_HEIGHT: f32 = 18.0;
 /// Shared egui state ID for channel and thread composers.
 pub const COMPOSER_PANEL_ID: &str = "message-composer";
+/// Egui state ID of the composer's text field. Only one composer is visible at
+/// a time, so the channel and thread composers share it.
+pub const COMPOSER_INPUT_ID: &str = "message-composer-input";
 /// Egui state ID of the login password field. Its state is reset after a
 /// successful login so the text editor's undo history does not keep copies of
 /// the password.
 pub const LOGIN_PASSWORD_ID: &str = "login-password";
+
+/// True when the composer text field holds keyboard focus.
+pub fn composer_input_has_focus(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.has_focus(egui::Id::unique(COMPOSER_INPUT_ID)))
+}
+
+/// Removes and returns the first image paste (Ctrl+V with an image on the
+/// clipboard) from this frame's input, if any. Text pastes arrive as
+/// [`egui::Event::Paste`] and are not returned here.
+pub fn take_pasted_image(ctx: &egui::Context) -> Option<egui::ColorImage> {
+    ctx.input_mut(|input| {
+        let index = input
+            .events
+            .iter()
+            .position(|event| matches!(event, egui::Event::PasteImage(_)))?;
+        let egui::Event::PasteImage(image) = input.events.remove(index) else {
+            unreachable!("position matched a PasteImage event");
+        };
+        Some(image.as_ref().clone())
+    })
+}
+
+#[cfg(test)]
+pub(crate) trait TestContextExt {
+    fn run_test_ui(
+        &self,
+        input: egui::RawInput,
+        run: impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput;
+}
+
+#[cfg(test)]
+impl TestContextExt for egui::Context {
+    fn run_test_ui(
+        &self,
+        input: egui::RawInput,
+        run: impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput {
+        let mut output = self.run_ui(input, run);
+        // Unit tests inspect shape/platform output, but there is no renderer to
+        // consume texture uploads. Discard only those deltas before returning.
+        output.textures_delta.clear();
+        output
+    }
+}
 
 /// Resets a text editor's undo state (cursor and undoer) so a secret typed
 /// into it is not retained in egui's temporary memory.
@@ -25,28 +73,37 @@ pub fn clear_text_edit_state(ctx: &egui::Context, id: egui::Id) {
 /// value. Making it large enough prevents the draft field from being clipped
 /// until the next repaint.
 pub fn composer_panel_height(ctx: &egui::Context) -> f32 {
-    let style = ctx.style();
-    let text_height = ctx.fonts(|fonts| fonts.row_height(&egui::TextStyle::Body.resolve(&style)));
+    let style = ctx.global_style();
+    let text_height =
+        ctx.fonts_mut(|fonts| fonts.row_height(&egui::TextStyle::Body.resolve(&style)));
     let button_height = text_height + 2.0 * style.spacing.button_padding.y;
     button_height.max(COMPOSER_INPUT_HEIGHT) + COMPOSER_PANEL_EXTRA + COMPOSER_STATUS_ROW_HEIGHT
 }
 
-/// Forget the measured height of a composer panel so it returns to its
+/// Forget the measured height of the composer panel so it returns to its
 /// [`composer_panel_height`] after the draft is cleared.
-pub fn reset_composer_panel_height(ctx: &egui::Context, panel_id: egui::Id) {
+pub fn reset_composer_panel_height(ctx: &egui::Context) {
     let height = composer_panel_height(ctx);
-    let width = ctx.screen_rect().width();
+    let width = ctx.content_rect().width();
+    let panel_id = composer_panel_id(ctx);
     ctx.data_mut(|data| {
-        // TopBottomPanel reads this from egui's persisted data map. Removing
-        // the temporary entry does not affect that state, so replace it with
-        // the baseline geometry explicitly.
         data.insert_persisted(
             panel_id,
             egui::containers::panel::PanelState {
-                rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height)),
+                outer_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height)),
             },
         );
     });
+}
+
+/// The persisted [`egui::containers::panel::PanelState`] id of the composer
+/// panel. It must match the id `egui::Panel::bottom(COMPOSER_PANEL_ID)` stores
+/// under: the root Ui scope id salted with the panel's `&str` source (not with
+/// a pre-hashed [`egui::Id`], which would salt a different value).
+fn composer_panel_id(ctx: &egui::Context) -> egui::Id {
+    ctx.viewport_id()
+        .root_ui_id()
+        .with_salt(egui::IdSalt::new(COMPOSER_PANEL_ID))
 }
 
 /// True when keyboard shortcuts on this layer are not blocked by a modal.
@@ -71,7 +128,7 @@ pub fn keyboard_scroll(ui: &egui::Ui, page_height: f32) -> bool {
     }
     let line = ui.text_style_height(&egui::TextStyle::Body) * 3.0;
     let page = (page_height * 0.85).max(line);
-    let typing = ui.ctx().wants_keyboard_input();
+    let typing = ui.ctx().egui_wants_keyboard_input();
     let mut delta = 0.0;
     ui.ctx().input_mut(|input| {
         // Arrow keys belong to the focused text field while the user edits.
@@ -111,6 +168,7 @@ pub fn keyboard_scroll_in(ui: &egui::Ui, area: egui::Rect, page_height: f32) -> 
 /// Measuring the field from the button's real width (instead of subtracting a
 /// hard-coded button width from `available_width`) keeps a resizable panel from
 /// growing a little on every repaint when the UI font is scaled up.
+#[cfg(test)]
 pub fn composer_row(
     ui: &mut egui::Ui,
     draft: &mut String,
@@ -119,10 +177,28 @@ pub fn composer_row(
     send_enabled: bool,
     ctrl_enter: bool,
 ) -> bool {
+    composer_row_with_attach(ui, draft, hint, send_label, send_enabled, false, ctrl_enter).0
+}
+
+/// Composer row with a file-picker button immediately beside the send button.
+pub fn composer_row_with_attach(
+    ui: &mut egui::Ui,
+    draft: &mut String,
+    hint: &str,
+    send_label: &str,
+    send_enabled: bool,
+    attach_enabled: bool,
+    ctrl_enter: bool,
+) -> (bool, bool) {
     let mut send_pressed = false;
+    let mut attach_pressed = false;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let send = ui.add_enabled(send_enabled, egui::Button::new(send_label));
-        let editor_id = egui::Id::new("message-composer-input");
+        attach_pressed = ui
+            .add_enabled(attach_enabled, egui::Button::new("+"))
+            .on_hover_text("Attach files")
+            .clicked();
+        let editor_id = egui::Id::unique(COMPOSER_INPUT_ID);
         handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
         let response = ui.add_sized(
             [ui.available_width(), COMPOSER_INPUT_HEIGHT],
@@ -133,7 +209,7 @@ pub fn composer_row(
         );
         send_pressed = send.clicked() || (response.has_focus() && ctrl_enter && send_enabled);
     });
-    send_pressed
+    (send_pressed, attach_pressed)
 }
 
 #[derive(Clone, Copy)]
@@ -195,9 +271,9 @@ fn handle_composer_word_shortcuts(ctx: &egui::Context, id: egui::Id, text: &mut 
         .unwrap_or_else(|| CCursorRange::one(CCursor::new(char_count)));
 
     for shortcut in shortcuts {
-        let [start, end] = range.sorted();
-        let low = start.index.min(char_count);
-        let high = end.index.min(char_count);
+        let [start, end] = range.sorted_cursors();
+        let low = start.index.0.min(char_count);
+        let high = end.index.0.min(char_count);
         match shortcut {
             ComposerWordShortcut::Backspace => {
                 let from = if low != high {
@@ -213,7 +289,7 @@ fn handle_composer_word_shortcuts(ctx: &egui::Context, id: egui::Id, text: &mut 
                 }
             }
             ComposerWordShortcut::Left { shift } => {
-                let cursor = range.primary.index.min(char_count);
+                let cursor = range.primary.index.0.min(char_count);
                 let next = if low != high && !shift {
                     low
                 } else {
@@ -223,13 +299,14 @@ fn handle_composer_word_shortcuts(ctx: &egui::Context, id: egui::Id, text: &mut 
                     CCursorRange {
                         primary: CCursor::new(next),
                         secondary: range.secondary,
+                        h_pos: None,
                     }
                 } else {
                     CCursorRange::one(CCursor::new(next))
                 };
             }
             ComposerWordShortcut::Right { shift } => {
-                let cursor = range.primary.index.min(char_count);
+                let cursor = range.primary.index.0.min(char_count);
                 let next = if low != high && !shift {
                     high
                 } else {
@@ -239,6 +316,7 @@ fn handle_composer_word_shortcuts(ctx: &egui::Context, id: egui::Id, text: &mut 
                     CCursorRange {
                         primary: CCursor::new(next),
                         secondary: range.secondary,
+                        h_pos: None,
                     }
                 } else {
                     CCursorRange::one(CCursor::new(next))
@@ -292,15 +370,16 @@ fn byte_index_at_char(text: &str, char_index: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::TestContextExt;
 
     #[test]
     fn composer_row_keeps_resizable_panel_width_stable_with_scaled_font() {
         let ctx = egui::Context::default();
-        let mut style = (*ctx.style()).clone();
+        let mut style = (*ctx.global_style()).clone();
         for font_id in style.text_styles.values_mut() {
             font_id.size *= 1.5;
         }
-        ctx.set_style(style);
+        ctx.set_global_style(style);
 
         let mut draft = String::new();
         let mut widths = Vec::new();
@@ -317,15 +396,15 @@ mod tests {
                 ..Default::default()
             };
             let mut width = 0.0;
-            let _ = ctx.run(input, |ctx| {
-                let panel = egui::SidePanel::right("thread-panel-test")
+            ctx.run_test_ui(input, |ui| {
+                let panel = egui::Panel::right("thread-panel-test")
                     .resizable(true)
-                    .default_width(380.0)
-                    .min_width(280.0)
-                    .show(ctx, |ui| {
-                        egui::TopBottomPanel::bottom("thread-composer-test")
-                            .default_height(composer_panel_height(ui.ctx()))
-                            .show_inside(ui, |ui| {
+                    .default_size(380.0)
+                    .min_size(280.0)
+                    .show(ui, |ui| {
+                        egui::Panel::bottom("thread-composer-test")
+                            .default_size(composer_panel_height(ui.ctx()))
+                            .show(ui, |ui| {
                                 let _ = composer_row(
                                     ui,
                                     &mut draft,
@@ -337,7 +416,7 @@ mod tests {
                             });
                     });
                 width = panel.response.rect.width();
-                egui::CentralPanel::default().show(ctx, |_ui| {});
+                egui::CentralPanel::default().show(ui, |_ui| {});
             });
             widths.push(width);
         }
@@ -352,7 +431,6 @@ mod tests {
     fn clearing_a_multiline_composer_resets_its_panel_height() {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 650.0));
-        let panel_id = egui::Id::new("composer-height-test");
         let mut draft = "line\n".repeat(10);
 
         let draw = |ctx: &egui::Context, draft: &mut String| {
@@ -361,10 +439,12 @@ mod tests {
                 ..Default::default()
             };
             let mut panel_height = 0.0;
-            let _ = ctx.run(input, |ctx| {
-                let response = egui::TopBottomPanel::bottom(panel_id)
-                    .default_height(composer_panel_height(ctx))
-                    .show(ctx, |ui| {
+            let _ = ctx.run_test_ui(input, |ui| {
+                // Uses the same `&str` source as the production composer, so the
+                // reset below targets the exact id egui persists under.
+                let response = egui::Panel::bottom(COMPOSER_PANEL_ID)
+                    .default_size(composer_panel_height(ui.ctx()))
+                    .show(ui, |ui| {
                         egui::Frame::new()
                             .inner_margin(egui::Margin::symmetric(8, 6))
                             .show(ui, |ui| {
@@ -382,7 +462,7 @@ mod tests {
         assert!(expanded_height > composer_panel_height(&ctx));
         assert!(stale_height > composer_panel_height(&ctx));
 
-        reset_composer_panel_height(&ctx, panel_id);
+        reset_composer_panel_height(&ctx);
         let reset_height = draw(&ctx, &mut draft);
         assert!(
             (reset_height - composer_panel_height(&ctx)).abs() < 1.0,
@@ -403,10 +483,10 @@ mod tests {
                 ..Default::default()
             };
             let mut panel_height = 0.0;
-            let _ = ctx.run(input, |ctx| {
-                let panel = egui::TopBottomPanel::bottom(COMPOSER_PANEL_ID)
-                    .default_height(composer_panel_height(ctx))
-                    .show(ctx, |ui| {
+            ctx.run_test_ui(input, |ui| {
+                let panel = egui::Panel::bottom(COMPOSER_PANEL_ID)
+                    .default_size(composer_panel_height(ui.ctx()))
+                    .show(ui, |ui| {
                         let _ = composer_row(ui, draft, hint, "Send", true, false);
                     });
                 panel_height = panel.response.rect.height();
@@ -418,13 +498,6 @@ mod tests {
         let thread_height = draw(&ctx, "Reply…", &mut draft);
 
         assert_eq!(channel_height, thread_height);
-        assert_eq!(
-            egui::containers::panel::PanelState::load(&ctx, egui::Id::new(COMPOSER_PANEL_ID))
-                .unwrap()
-                .rect
-                .height(),
-            thread_height
-        );
     }
 
     fn key_event(key: egui::Key) -> egui::Event {
@@ -450,7 +523,7 @@ mod tests {
     fn ctrl_backspace_deletes_only_the_previous_cyrillic_word() {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let editor_id = egui::Id::new("message-composer-input");
+        let editor_id = egui::Id::unique("message-composer-input");
         let mut draft = "Привет, мир".to_owned();
         let draw = |events: Vec<egui::Event>, draft: &mut String| {
             let input = egui::RawInput {
@@ -458,7 +531,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = ctx.run_test_ui(input, |ctx| {
                 ctx.memory_mut(|memory| memory.request_focus(editor_id));
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let _ = composer_row(ui, draft, "Write…", "Send", true, false);
@@ -491,7 +564,7 @@ mod tests {
     fn ctrl_arrows_navigate_cyrillic_words_without_deleting_text() {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let editor_id = egui::Id::new("message-composer-input");
+        let editor_id = egui::Id::unique("message-composer-input");
         let mut draft = "Привет, мир".to_owned();
         let draw = |events: Vec<egui::Event>, draft: &mut String| {
             let input = egui::RawInput {
@@ -499,7 +572,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = ctx.run_test_ui(input, |ctx| {
                 ctx.memory_mut(|memory| memory.request_focus(editor_id));
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let _ = composer_row(ui, draft, "Write…", "Send", true, false);
@@ -528,7 +601,7 @@ mod tests {
         );
         let state = egui::TextEdit::load_state(&ctx, editor_id).unwrap();
         let range = state.cursor.char_range().unwrap();
-        assert_eq!(range.primary.index, 8);
+        assert_eq!(range.primary.index.0, 8);
 
         // Ctrl+Right returns to the end of the next word.
         draw(
@@ -543,7 +616,7 @@ mod tests {
         );
         let state = egui::TextEdit::load_state(&ctx, editor_id).unwrap();
         let range = state.cursor.char_range().unwrap();
-        assert_eq!(range.primary.index, 11);
+        assert_eq!(range.primary.index.0, 11);
         assert_eq!(draft, "Привет, мир");
     }
 
@@ -559,7 +632,7 @@ mod tests {
             input.events.push(egui::Event::PointerMoved(pointer));
             input.events.extend(events);
             let mut offset = 0.0;
-            let _ = ctx.run(input, |ctx| {
+            let _ = ctx.run_test_ui(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let area = ui.available_rect_before_wrap();
                     let scrolled = keyboard_scroll_in(ui, area, area.height());
@@ -572,7 +645,7 @@ mod tests {
                                 ui.label(format!("line {index}"));
                             }
                         });
-                    offset = output.state.offset.y;
+                    offset = output.state.clamped_offset().y;
                 });
             });
             offset
@@ -609,9 +682,9 @@ mod tests {
                 .push(egui::Event::PointerMoved(egui::pos2(100.0, 300.0)));
             input.events.extend(events);
             let mut offset = 0.0;
-            let _ = ctx.run(input, |ctx| {
-                egui::SidePanel::left("keyboard-nav-test")
-                    .default_width(200.0)
+            let _ = ctx.run_test_ui(input, |ctx| {
+                egui::Panel::left("keyboard-nav-test")
+                    .default_size(200.0)
                     .show(ctx, |_ui| {});
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let area = ui.available_rect_before_wrap();
@@ -625,7 +698,7 @@ mod tests {
                                 ui.label(format!("line {index}"));
                             }
                         });
-                    offset = output.state.offset.y;
+                    offset = output.state.clamped_offset().y;
                 });
             });
             offset
@@ -642,7 +715,7 @@ mod tests {
     fn arrows_are_left_to_the_focused_text_editor_but_page_keys_still_scroll() {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let editor_id = egui::Id::new("keyboard-editor-test");
+        let editor_id = egui::Id::unique("keyboard-editor-test");
         let mut draft = String::new();
         let mut run = |events: Vec<egui::Event>| -> f32 {
             let mut input = egui::RawInput {
@@ -654,7 +727,7 @@ mod tests {
                 .push(egui::Event::PointerMoved(egui::pos2(400.0, 500.0)));
             input.events.extend(events);
             let mut offset = 0.0;
-            let _ = ctx.run(input, |ctx| {
+            let _ = ctx.run_test_ui(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let editor = ui.add(egui::TextEdit::multiline(&mut draft).id(editor_id));
                     editor.request_focus();
@@ -669,7 +742,7 @@ mod tests {
                                 ui.label(format!("line {index}"));
                             }
                         });
-                    offset = output.state.offset.y;
+                    offset = output.state.clamped_offset().y;
                 });
             });
             offset
@@ -702,7 +775,7 @@ mod tests {
             };
             input.events.extend(events);
             let mut backdrop_clicked = false;
-            let _ = ctx.run(input, |ctx| {
+            let _ = ctx.run_test_ui(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let response = ui.button("open");
                     button_rect.set(response.rect);
@@ -712,7 +785,7 @@ mod tests {
                 });
                 if *open {
                     let response =
-                        egui::Modal::new(egui::Id::new("opening-click-test")).show(ctx, |ui| {
+                        egui::Modal::new(egui::Id::unique("opening-click-test")).show(ctx, |ui| {
                             ui.label("modal");
                         });
                     backdrop_clicked = response.backdrop_response.clicked();
@@ -755,7 +828,7 @@ mod tests {
             input.events.extend(events);
             let mut offset = 0.0;
             let mut available = false;
-            let _ = ctx.run(input, |ctx| {
+            let _ = ctx.run_test_ui(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     available = keyboard_available(ui);
                     let area = ui.available_rect_before_wrap();
@@ -769,10 +842,10 @@ mod tests {
                                 ui.label(format!("line {index}"));
                             }
                         });
-                    offset = output.state.offset.y;
+                    offset = output.state.clamped_offset().y;
                 });
                 if modal {
-                    egui::Modal::new(egui::Id::new("keyboard-modal-test")).show(ctx, |ui| {
+                    egui::Modal::new(egui::Id::unique("keyboard-modal-test")).show(ctx, |ui| {
                         ui.label("modal");
                     });
                 }

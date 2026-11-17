@@ -145,7 +145,19 @@ struct ListKeys {
 /// Stable id of the conversation list area. It doubles as the keyboard focus
 /// target, so it must not change between frames.
 fn conversation_list_id() -> egui::Id {
-    egui::Id::new("conversation-list-area")
+    egui::Id::unique("conversation-list-area")
+}
+
+/// Persisted [`egui::containers::panel::PanelState`] id of the navigation panel.
+///
+/// egui 0.37 salts the root [`egui::Ui`] id with the panel's `&str` source;
+/// a pre-hashed [`egui::Id`] would produce a different key and silently miss
+/// the panel's state and resize handle. The composer uses the same calculation
+/// in `ui::composer_panel_id`.
+fn navigation_panel_id(ctx: &egui::Context) -> egui::Id {
+    ctx.viewport_id()
+        .root_ui_id()
+        .with_salt(egui::IdSalt::new("navigation"))
 }
 
 /// True when a text input (search, draft, thread reply) holds keyboard focus.
@@ -162,26 +174,27 @@ pub(super) fn text_input_has_focus(ctx: &egui::Context) -> bool {
 }
 
 impl App {
-    pub(super) fn show_navigation(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_navigation(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let mut rows = self.conversation_rows();
         let mut team_to_load = None;
         let mut channel_to_load = None;
         let mut thread_to_open = None;
         let mut load_more_threads = false;
-        let window_width = ctx.screen_rect().width();
-        self.rescale_panels_on_window_resize(ctx, window_width);
+        let window_width = ctx.content_rect().width();
+        self.rescale_panels_on_window_resize(&ctx, window_width);
         let panel_width = navigation_panel_width(window_width, self.settings.nav_width_percent);
         let default_width = panel_width.default;
         let selected_team = self.state.selected_team.clone();
         let teams = self.state.teams.clone();
         let filter = self.navigation_filter;
 
-        let panel = egui::SidePanel::left("navigation")
+        let panel = egui::Panel::left("navigation")
             .resizable(true)
-            .default_width(default_width)
-            .min_width(panel_width.minimum)
-            .max_width(panel_width.maximum)
-            .show(ctx, |ui| {
+            .default_size(default_width)
+            .min_size(panel_width.minimum)
+            .max_size(panel_width.maximum)
+            .show(ui, |ui| {
                 // Long channel and team names must be cut off instead of
                 // widening the panel frame beyond its allocated rectangle.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -219,7 +232,7 @@ impl App {
                 }
                 let search_response = ui.add(
                     egui::TextEdit::singleline(&mut self.navigation_search)
-                        .id(egui::Id::new("conversation-search"))
+                        .id(egui::Id::unique("conversation-search"))
                         .hint_text("Search conversations")
                         .desired_width(f32::INFINITY),
                 );
@@ -339,7 +352,7 @@ impl App {
                     });
             });
         let resizing = ctx
-            .read_response(egui::Id::new("navigation").with("__resize"))
+            .read_response(navigation_panel_id(&ctx).with("__resize"))
             .is_some_and(|response| response.dragged());
         self.record_navigation_width(panel.response.rect.width(), window_width, resizing);
 
@@ -502,7 +515,7 @@ impl App {
             return;
         }
         if self.last_window_width > 0.0 && (window_width - self.last_window_width).abs() > 0.5 {
-            let id = egui::Id::new("navigation");
+            let id = navigation_panel_id(ctx);
             ctx.data_mut(|data| {
                 data.remove::<egui::containers::panel::PanelState>(id);
             });
@@ -684,10 +697,14 @@ fn next_selection_index(current: Option<usize>, count: usize, up: bool) -> Optio
 }
 
 /// True when the user asks to focus the conversation search: `Ctrl+F` or `/`
-/// pressed while no text field is focused and no menu is open. The keys are
-/// consumed so they are not passed on to the rest of the UI.
+/// pressed while no text field is focused and no popup or menu is open. The
+/// keys are consumed so they are not passed on to the rest of the UI.
+///
+/// The focusable conversation list must not block these shortcuts (see
+/// [`text_input_has_focus`]), which is why this checks popups instead of
+/// [`egui::Context::egui_wants_keyboard_input`].
 fn search_shortcut_pressed(ctx: &egui::Context) -> bool {
-    if text_input_has_focus(ctx) || ctx.memory(|memory| memory.any_popup_open()) {
+    if text_input_has_focus(ctx) || ctx.any_popup_open() {
         return false;
     }
     ctx.input_mut(|input| {
@@ -851,6 +868,7 @@ fn navigation_panel_width(window_width: f32, preferred_percent: f32) -> Navigati
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::TestContextExt;
 
     #[test]
     fn conversation_filters_keep_channels_directs_and_threads_separate() {
@@ -995,14 +1013,13 @@ mod tests {
                     screen_rect: Some(screen),
                     ..Default::default()
                 };
-                let _ = ctx.run(input, |ctx| {
-                    let _ = egui::TopBottomPanel::top("nav-test-header")
-                        .show(ctx, |ui| ui.label("mmzero"));
-                    let panel = egui::SidePanel::left("nav-test-panel")
+                let _ = ctx.run_test_ui(input, |ctx| {
+                    let _ = egui::Panel::top("nav-test-header").show(ctx, |ui| ui.label("mmzero"));
+                    let panel = egui::Panel::left("nav-test-panel")
                         .resizable(true)
-                        .default_width(bounds.default)
-                        .min_width(bounds.minimum)
-                        .max_width(bounds.maximum)
+                        .default_size(bounds.default)
+                        .min_size(bounds.minimum)
+                        .max_size(bounds.maximum)
                         .show(ctx, |ui| {
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                             ui.add(
@@ -1108,10 +1125,10 @@ mod tests {
                 ..Default::default()
             };
             input.events.extend(events);
-            let _ = ctx.run(input, |ctx| {
+            let _ = ctx.run_test_ui(input, |ctx| {
                 if focus {
                     let response = egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut edit).id(egui::Id::new("foc")))
+                        ui.add(egui::TextEdit::singleline(&mut edit).id(egui::Id::unique("foc")))
                     });
                     response.inner.request_focus();
                 }
@@ -1146,12 +1163,12 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut list_focused_typing = None;
-        let _ = ctx.run(input(), |ctx| {
+        let _ = ctx.run_test_ui(input(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let area = ui.available_rect_before_wrap();
                 let list = ui.interact(area, conversation_list_id(), egui::Sense::click());
                 list.request_focus();
-                list_focused_typing = Some(text_input_has_focus(ctx));
+                list_focused_typing = Some(text_input_has_focus(ui.ctx()));
             });
         });
         assert_eq!(list_focused_typing, Some(false));
@@ -1159,14 +1176,71 @@ mod tests {
         let ctx = egui::Context::default();
         let mut text = String::new();
         let mut text_focused_typing = None;
-        let _ = ctx.run(input(), |ctx| {
+        let _ = ctx.run_test_ui(input(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut text))
                     .request_focus();
-                text_focused_typing = Some(text_input_has_focus(ctx));
+                text_focused_typing = Some(text_input_has_focus(ui.ctx()));
             });
         });
         assert_eq!(text_focused_typing, Some(true));
+
+        // The list may hold keyboard focus and still let `Ctrl+F` / `/` through.
+        let ctx = egui::Context::default();
+        let mut focused_list_shortcut = None;
+        let mut event_input = input();
+        event_input.events.push(egui::Event::Key {
+            key: egui::Key::Slash,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = ctx.run_test_ui(event_input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let area = ui.available_rect_before_wrap();
+                let list = ui.interact(area, conversation_list_id(), egui::Sense::click());
+                list.request_focus();
+                focused_list_shortcut = Some(search_shortcut_pressed(ui.ctx()));
+            });
+        });
+        assert_eq!(focused_list_shortcut, Some(true));
+    }
+
+    /// Regression test for the egui 0.37 panel id change: the persisted state
+    /// and the resize handle live under the root `Ui` id salted with the panel
+    /// name, not under a pre-hashed `Id::unique` key.
+    #[test]
+    fn navigation_panel_state_and_resize_handle_use_the_salted_id() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            ctx.run_test_ui(input, |ui| {
+                let _ = egui::Panel::left("navigation")
+                    .resizable(true)
+                    .default_size(200.0)
+                    .show(ui, |ui| ui.label("list"));
+            });
+        }
+
+        let panel_id = navigation_panel_id(&ctx);
+        assert!(
+            egui::containers::panel::PanelState::load(&ctx, panel_id).is_some(),
+            "panel state must be stored under the salted id"
+        );
+        assert!(
+            ctx.read_response(panel_id.with("__resize")).is_some(),
+            "the resize handle must be readable under the salted id"
+        );
+        assert!(
+            egui::containers::panel::PanelState::load(&ctx, egui::Id::unique("navigation"))
+                .is_none(),
+            "a pre-hashed id must not be used for panel state"
+        );
     }
 
     /// Keyboard-only users have to reach the list somehow: without `Tab` the
@@ -1181,7 +1255,7 @@ mod tests {
                 ..Default::default()
             };
             input.events.extend(event);
-            let _ = ctx.run(input, |ctx| {
+            let _ = ctx.run_test_ui(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let area = ui.available_rect_before_wrap();
                     let _ = ui.interact(area, conversation_list_id(), egui::Sense::click());
@@ -1234,7 +1308,7 @@ mod tests {
             input
                 .events
                 .push(egui::Event::PointerMoved(egui::pos2(60.0, 25.0)));
-            let output = ctx.run(input, |ctx| {
+            let output = ctx.run_test_ui(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let _ = conversation_button(ui, &row, false);
                 });
@@ -1249,7 +1323,7 @@ mod tests {
                     }),
             );
         }
-        let hover_fill = ctx.style().visuals.widgets.hovered.weak_bg_fill;
+        let hover_fill = ctx.global_style().visuals.widgets.hovered.weak_bg_fill;
         assert!(
             fills.contains(&hover_fill),
             "hover background was not painted: {fills:?}"
@@ -1286,7 +1360,7 @@ mod tests {
                 ..Default::default()
             };
             input.events.push(event);
-            let _ = ctx.run(input, |ctx| {
+            let _ = ctx.run_test_ui(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let response = conversation_button(ui, &row, true);
                     if index == 2 {
@@ -1336,7 +1410,7 @@ mod tests {
             screen_rect: Some(screen),
             ..Default::default()
         };
-        let output = ctx.run(input, |ctx| {
+        let output = ctx.run_test_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 panel_left = ui.min_rect().min.x;
                 let _ = conversation_button(ui, &row, false);
@@ -1382,7 +1456,7 @@ mod tests {
             screen_rect: Some(screen),
             ..Default::default()
         };
-        let output = ctx.run(input, |ctx| {
+        let output = ctx.run_test_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let _ = conversation_button(ui, &row, false);
             });
@@ -1408,17 +1482,16 @@ mod tests {
         );
 
         let subtitle = subtitle.expect("subtitle was not rendered");
-        let visuals = &ctx.style().visuals;
+        let visuals = &ctx.global_style().visuals;
         let colors = subtitle
             .job
             .sections
             .iter()
             .map(|section| section.format.color)
             .collect::<Vec<_>>();
-        assert_eq!(colors.len(), 3, "author, separator and text: {colors:?}");
+        assert_eq!(colors.len(), 2, "author and preview text: {colors:?}");
         assert_eq!(colors[0], visuals.hyperlink_color);
         assert_eq!(colors[1], visuals.weak_text_color());
-        assert_eq!(colors[2], visuals.weak_text_color());
     }
 
     #[test]

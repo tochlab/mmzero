@@ -10,7 +10,14 @@ pub enum UiEvent {
     NavigationLoaded(Result<(u64, Vec<Channel>, Vec<Channel>), ApiError>),
     PostsLoaded(Result<(u64, PostsPage), ApiError>),
     PostsRefreshed(Result<(u64, u64, PostsPage), ApiError>),
-    PostSent(Result<Post, ApiError>, String),
+    PostSent(Result<Post, ApiError>, String, String, Vec<PathBuf>),
+    FilesSelected {
+        composer_key: String,
+        result: Result<Vec<PathBuf>, String>,
+    },
+    AttachmentPickerClosed {
+        composer_key: String,
+    },
     ThreadLoaded(Result<(u64, String, ThreadPage), ApiError>),
     OlderThreadLoaded(Result<(u64, String, ThreadPage), ApiError>),
     OlderPostsLoaded(Result<(u64, Vec<Post>), ApiError>),
@@ -97,6 +104,8 @@ pub enum Action {
         channel_id: String,
         root_id: Option<String>,
         message: String,
+        composer_key: String,
+        files: Vec<PathBuf>,
     },
     RefreshThreads,
     LoadMoreThreads,
@@ -231,7 +240,7 @@ impl AppState {
                 Ok(_) => {}
                 Err(error) => actions.extend(self.handle_api_error(&error)),
             },
-            UiEvent::PostSent(result, sent_message) => match result {
+            UiEvent::PostSent(result, sent_message, ..) => match result {
                 Ok(post) => {
                     // Clear only the text that was actually submitted. The user
                     // may have typed more while the request was in flight, and
@@ -265,6 +274,8 @@ impl AppState {
                 }
                 Err(error) => actions.extend(self.handle_api_error(&error)),
             },
+            UiEvent::FilesSelected { .. } => {}
+            UiEvent::AttachmentPickerClosed { .. } => {}
             UiEvent::ThreadLoaded(result) => match result {
                 Ok((generation, root_id, page))
                     if generation == self.thread.thread_generation

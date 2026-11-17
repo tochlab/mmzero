@@ -11,18 +11,19 @@ use super::App;
 use super::chat::connection_dot;
 
 impl App {
-    pub(super) fn show_header(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_header(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let mut toggle_theme = false;
         let mut increase_font = false;
         let mut decrease_font = false;
         let mut logout = false;
-        egui::TopBottomPanel::top("header")
+        egui::Panel::top("header")
             .frame(
                 egui::Frame::new()
-                    .fill(ctx.style().visuals.panel_fill)
+                    .fill(ui.visuals().panel_fill)
                     .inner_margin(egui::Margin::symmetric(10, 4)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if self.state.api.is_some() {
                         ui.strong("mmzero");
@@ -101,23 +102,23 @@ impl App {
             });
 
         if toggle_theme {
-            self.toggle_theme(ctx);
+            self.toggle_theme(&ctx);
         }
         if decrease_font {
-            self.set_font_size(ctx, self.settings.font_size - 1.0);
+            self.set_font_size(&ctx, self.settings.font_size - 1.0);
         }
         if increase_font {
-            self.set_font_size(ctx, self.settings.font_size + 1.0);
+            self.set_font_size(&ctx, self.settings.font_size + 1.0);
         }
         if logout {
             self.logout();
         }
     }
 
-    pub(super) fn show_login(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_login(&mut self, ui: &mut egui::Ui) {
         let mut login = false;
         let editing = !self.state.busy;
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(60.0);
                 ui.heading("Connect to Mattermost");
@@ -145,7 +146,7 @@ impl App {
                 let password = ui.add_enabled(
                     editing,
                     egui::TextEdit::singleline(&mut self.state.password)
-                        .id(egui::Id::new(crate::ui::LOGIN_PASSWORD_ID))
+                        .id(egui::Id::unique(crate::ui::LOGIN_PASSWORD_ID))
                         .password(true)
                         .hint_text("The password is not saved"),
                 );
@@ -257,11 +258,11 @@ pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
 }
 
 pub(super) fn install_navigation_fonts(ctx: &egui::Context) {
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = egui::vec2(6.0, 5.0);
     style.spacing.button_padding = egui::vec2(8.0, 5.0);
     style.spacing.interact_size.y = style.spacing.interact_size.y.max(30.0);
-    ctx.set_style(style);
+    ctx.set_global_style(style);
 }
 
 pub(super) fn apply_font_size(ctx: &egui::Context, size: f32) {
@@ -269,7 +270,7 @@ pub(super) fn apply_font_size(ctx: &egui::Context, size: f32) {
         return;
     }
     let size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.global_style()).clone();
     let base_size = style
         .text_styles
         .get(&egui::TextStyle::Body)
@@ -281,12 +282,21 @@ pub(super) fn apply_font_size(ctx: &egui::Context, size: f32) {
     for font_id in style.text_styles.values_mut() {
         font_id.size = font_id.size * size / base_size;
     }
-    ctx.set_style(style);
+    ctx.set_global_style(style);
 }
 
 pub(super) fn install_custom_font(ctx: &egui::Context, path: &str) -> Result<(), String> {
     let bytes =
         std::fs::read(path).map_err(|error| format!("Failed to read font {path}: {error}"))?;
+    use read_fonts::TableProvider as _;
+    let is_valid_font = read_fonts::FontRef::new(&bytes)
+        .map(|font| font.head().is_ok() && font.maxp().is_ok())
+        .unwrap_or(false);
+    if !is_valid_font {
+        return Err(format!(
+            "Font file {path} is not a valid TTF/OTF; using the built-in font"
+        ));
+    }
     let mut fonts = egui::FontDefinitions::default();
     let name = "mmzero-custom".to_owned();
     fonts
@@ -304,7 +314,13 @@ pub(super) fn install_custom_font(ctx: &egui::Context, path: &str) -> Result<(),
     // fonts instead of crashing the application.
     let probe = fonts.clone();
     let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = egui::epaint::text::Fonts::new(1.0, 2048, probe);
+        let mut fonts =
+            egui::epaint::text::Fonts::new(egui::epaint::text::TextOptions::default(), probe);
+        let _ = fonts.with_pixels_per_point(1.0).layout_no_wrap(
+            "font validity probe".to_owned(),
+            egui::FontId::default(),
+            egui::Color32::WHITE,
+        );
     }));
     if parsed.is_err() {
         return Err(format!(
@@ -337,6 +353,7 @@ fn has_unsupported_scheme(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::TestContextExt;
 
     #[test]
     fn invalid_custom_font_is_rejected_without_crashing() {
@@ -347,6 +364,7 @@ mod tests {
         ));
         std::fs::write(&path, b"this is not a font").unwrap();
         let ctx = egui::Context::default();
+        ctx.run_test_ui(egui::RawInput::default(), |_| {});
         let result = install_custom_font(&ctx, path.to_str().unwrap());
         let _ = std::fs::remove_file(&path);
         assert!(result.is_err());

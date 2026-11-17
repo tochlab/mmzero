@@ -21,6 +21,7 @@ A lightweight alternative Mattermost GUI client in Rust. The project is in an ea
 - Basic Markdown in messages: bold, italic, strikethrough, code, links, lists, quotes, headings, and code blocks. External links open in the browser. Message text can be selected with the mouse and copied (`Ctrl+C`, `Cmd+C` on macOS). `_`/`*` emphasis follows word-boundary rules (so `my_file_name` and `2 * 3 * 4` are not emphasized); inline spans longer than 2048 bytes and lines longer than 20 000 bytes are rendered as plain text.
 - Images attached to messages are shown directly in channel history and in threads: JPEG, PNG, GIF (first frame), WebP, and BMP. The thumbnail uses the server preview; clicking opens an overlay and loads the original in the background. Non-images are shown as a line with name and size. Images live only in process memory; the cache is bounded and cleared on logout.
 - Attachments can be downloaded: non-images have a "Download" button, and the image viewer allows saving the original. The file is streamed to the OS downloads folder; existing files are not overwritten, a ` (1)` suffix is added on name collision. The saved path or an error is shown in the status bar.
+- Files can be attached to a message: pick up to 10 files with the "+" button next to Send, or paste an image from the clipboard (`Ctrl+V`) while the composer is focused. Uploads are streamed to the server, so large attachments do not have to fit in memory; the server's own file-size limit still applies. Pasted images are written to a private temporary directory and deleted when sent, removed, signed out, or when the app exits.
 - Dark and light themes, font size, and window geometry are saved between launches.
 - The window close button hides the app to the system tray; clicking the icon restores the window. When there are unread messages, the icon turns purple. The "Quit" item in the tray context menu exits the app.
 - Cancellation of stale requests when switching teams, channels, and threads; local history is bounded.
@@ -28,11 +29,11 @@ A lightweight alternative Mattermost GUI client in Rust. The project is in an ea
 - The password and session token are stored only in process memory and are not written to files or logs. They are wiped on sign-out and on a successful sign-in (best-effort: the UI text editor's undo buffer may retain copies until overwritten).
 - On explicit sign-out from Mattermost and on app exit, the client attempts to terminate the server-side Mattermost session (`POST /users/logout`); the request is given a short timeout so it does not delay shutdown. Hiding the window to the tray does not end the session.
 
-Uploading files to the server from the client, inline images from Markdown, OpenGraph link previews, SSO, global message search, and joining channels, as well as a long-term history cache, are not yet implemented. The search field in the side panel only filters already-loaded conversations.
+Inline images from Markdown, OpenGraph link previews, SSO, global message search, and joining channels, as well as a long-term history cache, are not yet implemented. The search field in the side panel only filters already-loaded conversations.
 
 ## Running from source
 
-Rust 1.88 or newer is required.
+Rust 1.95 or newer is required.
 
 ```sh
 cargo run
@@ -105,11 +106,11 @@ HTTP and WebSocket use the system root certificates. This allows connecting to a
 ## Limitations
 
 - Only one Mattermost server and one active session are supported at a time.
-- While the window is hidden to the tray, the unread indicator relies on the windowing backend continuing to deliver repaint events. This is verified on the supported platforms, but if a backend stops repainting a hidden window, the tray icon would not update until the window is restored.
+- While the window is hidden to the tray, the unread indicator keeps updating: eframe 0.37 runs the app logic for invisible windows and repaints them directly instead of waiting for `RedrawRequested` (which Windows never delivers to a hidden window).
 - Images are cached only in memory: previews are limited to roughly 48 MiB of textures and 32 images, the overlay original to a single image. After logging out the cache is cleared; images are not saved between launches.
 - Local history is limited to 2000 channel messages and 1000 thread replies; older messages are not cached between launches.
 - Group DMs are shown as an MVP extension and are not a separate priority.
-- Reactions, editing your own messages, uploading files from the client, GIF animation, and OS notifications are not part of the current slice.
+- Reactions, editing your own messages, GIF animation, and OS notifications are not part of the current slice.
 
 ## Checks
 
@@ -119,6 +120,6 @@ cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --all-targets --locked
 ```
 
-CI also checks that the project builds on the minimum supported Rust (1.88) with `cargo check --locked --all-targets`.
+CI also checks that the project builds on the minimum supported Rust (1.95) with `cargo check --locked --all-targets`.
 
 The client does not log tokens, passwords, or message contents. Warnings about settings file issues are printed to stderr.

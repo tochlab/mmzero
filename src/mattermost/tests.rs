@@ -93,6 +93,86 @@ fn appends_api_path_to_base_url() {
     assert_eq!(client.api_base.as_str(), "https://chat.example.org/api/v4/");
 }
 #[test]
+fn post_payload_contains_uploaded_file_ids_and_thread_root_when_present() {
+    let file_ids = vec!["file-a".to_owned(), "file-b".to_owned()];
+    let channel_post = serde_json::to_value(CreatePost {
+        channel_id: "channel-id",
+        message: "caption",
+        root_id: None,
+        file_ids: &file_ids,
+    })
+    .unwrap();
+    assert_eq!(channel_post["channel_id"], "channel-id");
+    assert_eq!(channel_post["message"], "caption");
+    assert_eq!(
+        channel_post["file_ids"],
+        serde_json::json!(["file-a", "file-b"])
+    );
+    assert!(channel_post.get("root_id").is_none());
+
+    let thread_post = serde_json::to_value(CreatePost {
+        channel_id: "channel-id",
+        message: "reply",
+        root_id: Some("root-id"),
+        file_ids: &file_ids,
+    })
+    .unwrap();
+    assert_eq!(thread_post["root_id"], "root-id");
+    assert_eq!(thread_post["file_ids"], channel_post["file_ids"]);
+
+    // A plain text post must not gain an `file_ids: []` field.
+    let text_only = serde_json::to_value(CreatePost {
+        channel_id: "channel-id",
+        message: "just text",
+        root_id: None,
+        file_ids: &[],
+    })
+    .unwrap();
+    assert!(text_only.get("file_ids").is_none());
+}
+#[test]
+fn upload_response_requires_one_non_empty_id_per_file() {
+    let response = UploadResponse {
+        file_infos: vec![
+            UploadedFileId {
+                id: "file-a".to_owned(),
+            },
+            UploadedFileId {
+                id: "file-b".to_owned(),
+            },
+        ],
+    };
+    assert_eq!(
+        upload_file_ids(response, 2).unwrap(),
+        vec!["file-a".to_owned(), "file-b".to_owned()]
+    );
+
+    let short = UploadResponse {
+        file_infos: vec![UploadedFileId {
+            id: "file-a".to_owned(),
+        }],
+    };
+    assert!(matches!(
+        upload_file_ids(short, 2),
+        Err(ApiError::InvalidUploadResponse)
+    ));
+
+    let empty_id = UploadResponse {
+        file_infos: vec![
+            UploadedFileId {
+                id: "file-a".to_owned(),
+            },
+            UploadedFileId {
+                id: "  ".to_owned(),
+            },
+        ],
+    };
+    assert!(matches!(
+        upload_file_ids(empty_id, 2),
+        Err(ApiError::InvalidUploadResponse)
+    ));
+}
+#[test]
 fn adds_https_when_scheme_is_missing() {
     let client = ApiClient::new(" chat.example.org ").unwrap();
     assert_eq!(client.api_base.as_str(), "https://chat.example.org/api/v4/");
@@ -860,6 +940,22 @@ mod test_server {
     /// Serves `n` requests (one response per connection) and returns the
     /// `http://127.0.0.1:<port>` base the client should connect to.
     pub async fn serve(responses: impl IntoIterator<Item = Response>, n: usize) -> String {
+        spawn_server(responses, n, None).await
+    }
+    /// Like [`serve`], but also captures every raw request (headers and body).
+    pub async fn serve_capturing(
+        responses: impl IntoIterator<Item = Response>,
+        n: usize,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let base = spawn_server(responses, n, Some(captured.clone())).await;
+        (base, captured)
+    }
+    async fn spawn_server(
+        responses: impl IntoIterator<Item = Response>,
+        n: usize,
+        captured: Option<std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>>,
+    ) -> String {
         let responses = responses.into_iter().collect::<Vec<_>>();
         assert!(responses.len() == n);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -881,6 +977,36 @@ mod test_server {
                             }
                         }
                     }
+                }
+                // Drain the request body so the client can finish writing it
+                // before the scripted response arrives. Uploads need this;
+                // JSON requests are small and harmless to read too.
+                if let Some(header_end) = request
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .map(|index| index + 4)
+                {
+                    let head = String::from_utf8_lossy(&request[..header_end]);
+                    let expected = head.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    });
+                    if let Some(expected) = expected {
+                        while request.len() - header_end < expected {
+                            match socket.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(read) => request.extend_from_slice(&buf[..read]),
+                            }
+                        }
+                    }
+                }
+                if let Some(captured) = &captured {
+                    captured
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(request.clone());
                 }
                 let mut head = format!("HTTP/1.1 {}\r\n", response.status).into_bytes();
                 let has_content_length = response
@@ -939,6 +1065,7 @@ mod test_server {
             request: Duration::from_secs(5),
             preview_total: Duration::from_secs(5),
             original_total: Duration::from_secs(5),
+            upload_total: Duration::from_secs(5),
         }
     }
     #[tokio::test]
@@ -1156,5 +1283,79 @@ mod test_server {
             names.get("u1").map(|(name, _)| name.as_str()),
             Some("New Name")
         );
+    }
+    fn upload_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("mmzero-upload-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    #[tokio::test]
+    async fn upload_files_sends_multipart_and_returns_ids_in_order() {
+        let dir = upload_dir("multipart");
+        let first = dir.join("a.txt");
+        let second = dir.join("b.txt");
+        std::fs::write(&first, b"alpha").unwrap();
+        std::fs::write(&second, b"beta").unwrap();
+
+        let response = serde_json::json!({
+            "client_ids": ["", ""],
+            "file_infos": [{"id": "id-a"}, {"id": "id-b"}],
+        })
+        .to_string();
+        let (base, captured) = serve_capturing(
+            [Response::ok(response.into_bytes()).with_status("201 Created")],
+            1,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let ids = client
+            .upload_files("channel-id", &[first.clone(), second.clone()])
+            .await
+            .unwrap();
+        assert_eq!(ids, vec!["id-a".to_owned(), "id-b".to_owned()]);
+
+        let requests = captured
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(request.contains("name=\"channel_id\""));
+        assert!(request.contains("channel-id"));
+        assert!(request.contains("name=\"files\""));
+        assert!(request.contains("filename=\"a.txt\""));
+        assert!(request.contains("alpha"));
+        assert!(request.contains("filename=\"b.txt\""));
+        assert!(request.contains("beta"));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[tokio::test]
+    async fn upload_files_rejects_incomplete_responses_and_directories() {
+        let dir = upload_dir("reject");
+        let first = dir.join("a.txt");
+        let second = dir.join("b.txt");
+        std::fs::write(&first, b"alpha").unwrap();
+        std::fs::write(&second, b"beta").unwrap();
+
+        let response = serde_json::json!({"file_infos": [{"id": "id-a"}]}).to_string();
+        let base = serve(
+            [Response::ok(response.into_bytes()).with_status("201 Created")],
+            1,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let result = client
+            .upload_files("channel-id", &[first.clone(), second.clone()])
+            .await;
+        assert!(matches!(result, Err(ApiError::InvalidUploadResponse)));
+
+        // A directory is rejected locally, before any request is sent.
+        let result = client
+            .upload_files("channel-id", std::slice::from_ref(&dir))
+            .await;
+        assert!(matches!(result, Err(ApiError::LocalIo(_))));
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

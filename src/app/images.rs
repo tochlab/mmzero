@@ -151,8 +151,9 @@ impl App {
         }
     }
 
-    pub(super) fn show_image_viewer(&mut self, ctx: &egui::Context) {
-        let screen = ctx.screen_rect();
+    pub(super) fn show_image_viewer(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let screen = ctx.content_rect();
         let mut close = false;
         let mut download = None;
         {
@@ -199,9 +200,9 @@ impl App {
                 (texture.id(), natural * scale)
             });
 
-            let response = egui::Modal::new(egui::Id::new("image-viewer"))
+            let response = egui::Modal::new(egui::Id::unique("image-viewer"))
                 .backdrop_color(egui::Color32::from_black_alpha(200))
-                .show(ctx, |ui| {
+                .show(&ctx, |ui| {
                     // A modal Area is not width-constrained by default. Without
                     // this bound a long filename would widen the dialog past the
                     // screen and push the close button out of reach.
@@ -362,6 +363,7 @@ pub(super) fn attachment_size(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::TestContextExt;
 
     fn assert_size(actual: egui::Vec2, expected: egui::Vec2) {
         assert!(
@@ -397,7 +399,7 @@ mod tests {
         let ctx = egui::Context::default();
         let texture = ctx.load_texture(
             "centering-test",
-            egui::ColorImage::new([1, 1], egui::Color32::WHITE),
+            egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
             egui::TextureOptions::LINEAR,
         );
         let input = egui::RawInput {
@@ -409,8 +411,8 @@ mod tests {
         };
         let mut image_center = None;
         let mut content_center = None;
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        ctx.run_test_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 ui.set_width(400.0);
                 ui.label("a header wider than the image");
                 let response = center_image(ui, texture.id(), egui::vec2(100.0, 60.0));
@@ -433,9 +435,14 @@ mod tests {
         let ctx = egui::Context::default();
         let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
         let permit = permits.clone().try_acquire_owned().unwrap();
-        assert!(!ctx.has_requested_repaint());
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = requests.clone();
+        ctx.set_repaint_observer(move |_| {
+            observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        let before = requests.load(std::sync::atomic::Ordering::Relaxed);
         drop(ImagePermit::new(permit, ctx.clone()));
-        assert!(ctx.has_requested_repaint());
+        assert!(requests.load(std::sync::atomic::Ordering::Relaxed) > before);
         assert!(permits.try_acquire_owned().is_ok());
     }
 }
