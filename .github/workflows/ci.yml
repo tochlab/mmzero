@@ -63,3 +63,25 @@ jobs:
 
       - name: Check on the minimum supported Rust
         run: cargo check --locked --all-targets
+
+  # Fail if any dependency is under a license not accepted in about.toml
+  # (e.g. a copyleft GPL/AGPL license), or if a bundled font/license file
+  # drifted since the checksums in about.toml were pinned.
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cargo-about
+        run: |
+          version=0.9.3
+          url="https://github.com/EmbarkStudios/cargo-about/releases/download/${version}/cargo-about-${version}-x86_64-unknown-linux-musl.tar.gz"
+          sha256=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+          curl -fsSL "$url" -o cargo-about.tar.gz
+          echo "${sha256}  cargo-about.tar.gz" | sha256sum -c -
+          tar -xzf cargo-about.tar.gz
+          install -m755 "cargo-about-${version}-x86_64-unknown-linux-musl/cargo-about" "$HOME/.cargo/bin/cargo-about"
+          cargo-about --version
+
+      - name: Check third-party licenses
+        run: cargo about generate --locked --fail about.hbs -o /tmp/THIRD-PARTY-NOTICES.txt

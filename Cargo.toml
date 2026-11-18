@@ -3,6 +3,7 @@ name = "mmzero"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
