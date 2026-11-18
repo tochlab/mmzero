@@ -281,7 +281,7 @@ fn realtime_membership_system_posts_do_not_mark_unread() {
     }
 }
 #[test]
-fn tray_counts_team_root_messages_and_direct_messages_only() {
+fn tray_unread_state_separates_direct_from_channel_and_group_messages() {
     let mut state = AppState::new(String::new(), String::new());
     state.set_channels(vec![channel("team", 10)]);
     state.set_direct_channels(vec![direct_channel("dm", 5), group_channel("gm", 5)]);
@@ -292,7 +292,7 @@ fn tray_counts_team_root_messages_and_direct_messages_only() {
             ..ChannelUnread::default()
         },
     );
-    assert!(state.tray_has_unread());
+    assert_eq!(state.tray_unread_state(), (false, true));
     state.unread.unread.clear();
     state.unread.unread.insert(
         "gm".to_owned(),
@@ -302,7 +302,7 @@ fn tray_counts_team_root_messages_and_direct_messages_only() {
             ..ChannelUnread::default()
         },
     );
-    assert!(!state.tray_has_unread());
+    assert_eq!(state.tray_unread_state(), (false, true));
     state.unread.unread.clear();
     state.unread.unread.insert(
         "dm".to_owned(),
@@ -311,7 +311,15 @@ fn tray_counts_team_root_messages_and_direct_messages_only() {
             ..ChannelUnread::default()
         },
     );
-    assert!(state.tray_has_unread());
+    assert_eq!(state.tray_unread_state(), (true, false));
+    state.unread.unread.insert(
+        "team".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            ..ChannelUnread::default()
+        },
+    );
+    assert_eq!(state.tray_unread_state(), (true, true));
 }
 #[test]
 fn tray_counts_unread_followed_threads() {

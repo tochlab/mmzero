@@ -1,8 +1,11 @@
 use super::*;
 
 impl AppState {
-    pub fn tray_has_unread(&self) -> bool {
-        let team_unread = self.channels.iter().any(|channel| {
+    /// Returns `(direct_message_unread, other_unread)` for the tray icon.
+    /// Direct-message unread takes visual priority over channels, group chats,
+    /// and followed threads.
+    pub fn tray_unread_state(&self) -> (bool, bool) {
+        let channel_unread = self.channels.iter().any(|channel| {
             self.unread
                 .unread
                 .get(&channel.id)
@@ -16,12 +19,29 @@ impl AppState {
                     .get(&channel.id)
                     .is_some_and(|unread| unread.has_unread_all())
         });
+        let group_unread = self.direct_channels.iter().any(|channel| {
+            channel.channel_type == "G"
+                && self
+                    .unread
+                    .unread
+                    .get(&channel.id)
+                    .is_some_and(|unread| unread.has_unread_all())
+        });
         let thread_unread = match self.threads.tray_signal {
             TraySignal::Unread => true,
             TraySignal::Read => false,
             TraySignal::Unknown => self.threads.threads.iter().any(UserThread::is_unread),
         };
-        team_unread || direct_unread || thread_unread
+        (
+            direct_unread,
+            channel_unread || group_unread || thread_unread,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn tray_has_unread(&self) -> bool {
+        let (direct_unread, other_unread) = self.tray_unread_state();
+        direct_unread || other_unread
     }
 
     /// Counts of unread conversations split by navigation tab: `(channels,

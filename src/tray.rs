@@ -13,12 +13,32 @@ use tray_icon::{
 #[cfg(windows)]
 const QUIT_MENU_ID: &str = "mmzero-quit";
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum TrayIconState {
+    #[default]
+    Normal,
+    OtherUnread,
+    DirectUnread,
+}
+
+impl TrayIconState {
+    fn from_unread(direct_unread: bool, other_unread: bool) -> Self {
+        if direct_unread {
+            Self::DirectUnread
+        } else if other_unread {
+            Self::OtherUnread
+        } else {
+            Self::Normal
+        }
+    }
+}
+
 #[cfg(windows)]
 pub struct SystemTray {
     _icon: TrayIcon,
     show_requested: Arc<AtomicBool>,
     quit_requested: Arc<AtomicBool>,
-    unread: bool,
+    icon_state: TrayIconState,
 }
 
 #[cfg(windows)]
@@ -34,7 +54,7 @@ impl SystemTray {
 
         let icon = TrayIconBuilder::new()
             .with_tooltip("mmzero")
-            .with_icon(app_icon(false))
+            .with_icon(app_icon(TrayIconState::Normal))
             .with_menu(Box::new(menu))
             // On Windows, left clicks should restore the window rather than
             // opening the menu; the context menu remains available on right click.
@@ -77,7 +97,7 @@ impl SystemTray {
             _icon: icon,
             show_requested,
             quit_requested,
-            unread: false,
+            icon_state: TrayIconState::Normal,
         }
     }
 
@@ -95,17 +115,18 @@ impl SystemTray {
 }
 
 #[cfg(windows)]
-fn app_icon(unread: bool) -> Icon {
-    Icon::from_rgba(icon_rgba(unread), 32, 32).expect("valid tray icon bitmap")
+fn app_icon(state: TrayIconState) -> Icon {
+    Icon::from_rgba(icon_rgba(state), 32, 32).expect("valid tray icon bitmap")
 }
 
 #[cfg(windows)]
 impl SystemTray {
-    pub fn set_unread(&mut self, unread: bool) {
-        if self.unread != unread {
-            self.unread = unread;
+    pub fn set_unread(&mut self, direct_unread: bool, other_unread: bool) {
+        let state = TrayIconState::from_unread(direct_unread, other_unread);
+        if self.icon_state != state {
+            self.icon_state = state;
             self._icon
-                .set_icon(Some(app_icon(unread)))
+                .set_icon(Some(app_icon(state)))
                 .expect("failed to update system tray icon");
         }
     }
@@ -116,9 +137,9 @@ pub struct SystemTray {
     _service: tokio::task::JoinHandle<()>,
     show_requested: Arc<AtomicBool>,
     quit_requested: Arc<AtomicBool>,
-    unread_tx: tokio::sync::watch::Sender<bool>,
+    icon_state_tx: tokio::sync::watch::Sender<TrayIconState>,
     available: Arc<AtomicBool>,
-    unread: bool,
+    icon_state: TrayIconState,
 }
 
 #[cfg(target_os = "linux")]
@@ -127,7 +148,7 @@ struct LinuxTray {
     show_requested: Arc<AtomicBool>,
     quit_requested: Arc<AtomicBool>,
     ctx: egui::Context,
-    unread: bool,
+    icon_state: TrayIconState,
 }
 
 #[cfg(target_os = "linux")]
@@ -141,7 +162,7 @@ impl ksni::Tray for LinuxTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let rgba = icon_rgba(self.unread);
+        let rgba = icon_rgba(self.icon_state);
         let data = rgba
             .as_chunks::<4>()
             .0
@@ -188,12 +209,12 @@ impl SystemTray {
         // which closing the window in the first frames (before the async
         // spawn finishes) would exit instead of hiding to the tray.
         let available = Arc::new(AtomicBool::new(true));
-        let (unread_tx, mut unread_rx) = tokio::sync::watch::channel(false);
+        let (icon_state_tx, mut icon_state_rx) = tokio::sync::watch::channel(TrayIconState::Normal);
         let tray = LinuxTray {
             show_requested: show_requested.clone(),
             quit_requested: quit_requested.clone(),
             ctx,
-            unread: false,
+            icon_state: TrayIconState::Normal,
         };
         use ksni::TrayMethods;
         let service_available = available.clone();
@@ -206,9 +227,13 @@ impl SystemTray {
                     return;
                 }
             };
-            while unread_rx.changed().await.is_ok() {
-                let unread = *unread_rx.borrow_and_update();
-                if handle.update(|tray| tray.unread = unread).await.is_none() {
+            while icon_state_rx.changed().await.is_ok() {
+                let icon_state = *icon_state_rx.borrow_and_update();
+                if handle
+                    .update(|tray| tray.icon_state = icon_state)
+                    .await
+                    .is_none()
+                {
                     eprintln!("mmzero tray warning: system tray service stopped");
                     service_available.store(false, Ordering::Release);
                     return;
@@ -220,9 +245,9 @@ impl SystemTray {
             _service: service,
             show_requested,
             quit_requested,
-            unread_tx,
+            icon_state_tx,
             available,
-            unread: false,
+            icon_state: TrayIconState::Normal,
         }
     }
 
@@ -238,10 +263,11 @@ impl SystemTray {
         self.available.load(Ordering::Acquire)
     }
 
-    pub fn set_unread(&mut self, unread: bool) {
-        if self.unread != unread {
-            self.unread = unread;
-            self.unread_tx.send_replace(unread);
+    pub fn set_unread(&mut self, direct_unread: bool, other_unread: bool) {
+        let state = TrayIconState::from_unread(direct_unread, other_unread);
+        if self.icon_state != state {
+            self.icon_state = state;
+            self.icon_state_tx.send_replace(state);
         }
     }
 }
@@ -272,10 +298,10 @@ impl SystemTray {
         false
     }
 
-    pub fn set_unread(&mut self, _unread: bool) {}
+    pub fn set_unread(&mut self, _direct_unread: bool, _other_unread: bool) {}
 }
 
-fn icon_rgba(unread: bool) -> Vec<u8> {
+fn icon_rgba(state: TrayIconState) -> Vec<u8> {
     const SIZE: usize = 32;
     let mut rgba = vec![0; SIZE * SIZE * 4];
     for y in 0..SIZE {
@@ -288,10 +314,10 @@ fn icon_rgba(unread: bool) -> Vec<u8> {
             let tail = (7..15).contains(&x) && (23..29).contains(&y) && y > x + 15;
             if inside || tail {
                 let i = (y * SIZE + x) * 4;
-                let color = if unread {
-                    [160, 80, 220, 255]
-                } else {
-                    [82, 155, 220, 255]
+                let color = match state {
+                    TrayIconState::Normal => [211, 211, 211, 255],
+                    TrayIconState::OtherUnread => [70, 160, 225, 255],
+                    TrayIconState::DirectUnread => [0, 100, 0, 255],
                 };
                 rgba[i..i + 4].copy_from_slice(&color);
             }
@@ -308,30 +334,37 @@ pub(crate) fn should_hide_on_close(shutting_down: bool, tray_available: bool) ->
 mod linux_tests {
     #[test]
     fn app_icon_is_a_32_pixel_argb_icon() {
-        let rgba = super::icon_rgba(false);
+        let rgba = super::icon_rgba(super::TrayIconState::Normal);
         assert_eq!(rgba.len(), 32 * 32 * 4);
         assert!(rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
     }
 
     #[test]
-    fn unread_icon_uses_purple_instead_of_default_blue() {
-        let normal = super::icon_rgba(false);
-        let unread = super::icon_rgba(true);
-        let blue_pixel = normal
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .find(|pixel| pixel[3] != 0)
-            .unwrap();
-        let purple_pixel = unread
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .find(|pixel| pixel[3] != 0)
-            .unwrap();
+    fn icon_colors_follow_unread_priority() {
+        let color = |state| {
+            super::icon_rgba(state)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .find(|pixel| pixel[3] != 0)
+                .copied()
+                .unwrap()
+        };
 
-        assert_eq!(*blue_pixel, [82, 155, 220, 255]);
-        assert_eq!(*purple_pixel, [160, 80, 220, 255]);
+        assert_eq!(color(super::TrayIconState::Normal), [211, 211, 211, 255]);
+        assert_eq!(
+            color(super::TrayIconState::OtherUnread),
+            [70, 160, 225, 255]
+        );
+        assert_eq!(color(super::TrayIconState::DirectUnread), [0, 100, 0, 255]);
+        assert_eq!(
+            super::TrayIconState::from_unread(true, true),
+            super::TrayIconState::DirectUnread
+        );
+        assert_eq!(
+            super::TrayIconState::from_unread(false, true),
+            super::TrayIconState::OtherUnread
+        );
     }
 
     #[test]
@@ -349,6 +382,6 @@ mod tests {
 
     #[test]
     fn app_icon_is_a_valid_rgba_icon() {
-        let _ = app_icon(false);
+        let _ = app_icon(TrayIconState::Normal);
     }
 }

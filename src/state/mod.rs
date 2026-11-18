@@ -308,11 +308,11 @@ impl AppState {
             .any(|channel| channel.id == channel_id && channel.channel_type == "D")
     }
 
-    /// The tray icon represents only conversations the user asked to follow:
-    /// direct messages, top-level messages in team channels, and followed
-    /// threads. Group conversations and membership system posts are excluded.
-    /// Channels use the live per-server unread snapshot; the thread portion is
-    /// the server-authoritative `TraySignal`, with the locally loaded list as a
+    /// The tray icon distinguishes direct messages from other unread activity:
+    /// DMs include every message, while team channels, group conversations,
+    /// and followed threads share the lower-priority indicator. Channels use
+    /// the live per-server unread snapshot; the thread portion is the
+    /// server-authoritative `TraySignal`, with the locally loaded list as a
     /// fallback only until the first server answer arrives (`Unknown`).
     pub fn begin_login(&mut self) -> u64 {
         self.login_generation = self.login_generation.wrapping_add(1);

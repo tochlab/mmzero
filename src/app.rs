@@ -160,6 +160,28 @@ impl App {
     }
 }
 
+/// Whether the process is running as a native Wayland client. Mirrors winit's
+/// backend selection: Wayland is chosen when `WAYLAND_DISPLAY` or
+/// `WAYLAND_SOCKET` is set (empty values count as unset), otherwise X11.
+fn running_on_wayland() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let set = |name: &str| std::env::var(name).is_ok_and(|value| !value.is_empty());
+    set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")
+}
+
+/// The viewport command that takes the window off screen when hiding to the
+/// tray. Wayland has no way to hide a client window (`Visible(false)` is a
+/// no-op there), so it minimizes instead.
+fn hide_to_tray_command(wayland: bool) -> egui::ViewportCommand {
+    if wayland {
+        egui::ViewportCommand::Minimized(true)
+    } else {
+        egui::ViewportCommand::Visible(false)
+    }
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.tray.take_quit_request() {
@@ -181,7 +203,7 @@ impl eframe::App for App {
             && crate::tray::should_hide_on_close(self.shutting_down, self.tray.is_available())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ctx.send_viewport_cmd(hide_to_tray_command(running_on_wayland()));
             self.window_hidden = true;
             // NOTE: while the window is hidden the event pump (`drain_events`,
             // `tray.set_unread`) keeps running because eframe 0.37 repaints
@@ -190,6 +212,13 @@ impl eframe::App for App {
             // window). See `check_redraw_requests` in eframe's `run.rs`.
         }
         self.update_window_geometry(ctx);
+        // A Wayland window hidden by minimizing cannot be restored from the
+        // tray icon (the protocol has no unminimize), so the user brings it
+        // back from the taskbar. Clear the hidden flag as soon as the window
+        // regains focus, so read-marking resumes without a tray click.
+        if self.window_hidden && ctx.input(|input| input.viewport().focused == Some(true)) {
+            self.window_hidden = false;
+        }
         self.state.window_active = !self.window_hidden
             && ctx.input(|input| {
                 let viewport = input.viewport();
@@ -197,7 +226,8 @@ impl eframe::App for App {
             });
         self.drain_events();
         self.settle_tasks();
-        self.tray.set_unread(self.state.tray_has_unread());
+        let (direct_unread, other_unread) = self.state.tray_unread_state();
+        self.tray.set_unread(direct_unread, other_unread);
         if let Some(action) = self.state.take_pending_refresh_posts() {
             self.handle_action(action);
         }
@@ -279,4 +309,21 @@ fn new_file_dialog() -> egui_file_dialog::FileDialog {
         .default_size([760.0, 520.0])
         .show_pinned_folders(false)
         .max_selections(chat::MAX_ATTACHMENTS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hiding_to_tray_hides_except_on_wayland_where_it_minimizes() {
+        assert!(matches!(
+            hide_to_tray_command(false),
+            egui::ViewportCommand::Visible(false)
+        ));
+        assert!(matches!(
+            hide_to_tray_command(true),
+            egui::ViewportCommand::Minimized(true)
+        ));
+    }
 }
