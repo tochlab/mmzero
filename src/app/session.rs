@@ -148,6 +148,9 @@ impl App {
         for kind in [TaskKind::Posts, TaskKind::OlderPosts, TaskKind::Thread] {
             self.cancel_task(kind);
         }
+        if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
+            self.focus_composer = true;
+        }
         // Images from the previous conversation that have not started yet are
         // no longer visible. In-flight loads are allowed to finish so their
         // textures can be reused when the user returns.
@@ -184,6 +187,9 @@ impl App {
             return;
         };
         self.cancel_task(TaskKind::Thread);
+        if self.state.thread.selected_thread.as_deref() != Some(root_id.as_str()) {
+            self.focus_composer = true;
+        }
         self.images.cancel_queued();
         let generation = self.state.prepare_load_thread(root_id.clone());
         let events = self.sender();
@@ -532,6 +538,7 @@ impl App {
         self.navigation_search.clear();
         self.highlighted_conversation = None;
         self.focus_search = false;
+        self.focus_composer = false;
         self.thread_menu = None;
         self.threads_refresh_due = None;
         self.last_threads_refresh = None;

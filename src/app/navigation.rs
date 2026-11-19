@@ -363,9 +363,11 @@ impl App {
             self.handle_action(Action::LoadMoreThreads);
         }
         if let Some(channel_id) = channel_to_load {
+            self.focus_composer = true;
             self.handle_action(Action::LoadPosts(channel_id));
         }
         if let Some(thread) = thread_to_open {
+            self.focus_composer = true;
             self.open_thread(thread);
         }
     }

@@ -11,6 +11,11 @@ pub const COMPOSER_PANEL_ID: &str = "message-composer";
 /// Egui state ID of the composer's text field. Only one composer is visible at
 /// a time, so the channel and thread composers share it.
 pub const COMPOSER_INPUT_ID: &str = "message-composer-input";
+
+fn composer_input_id() -> egui::Id {
+    egui::Id::unique(COMPOSER_INPUT_ID)
+}
+
 /// Egui state ID of the login password field. Its state is reset after a
 /// successful login so the text editor's undo history does not keep copies of
 /// the password.
@@ -18,7 +23,7 @@ pub const LOGIN_PASSWORD_ID: &str = "login-password";
 
 /// True when the composer text field holds keyboard focus.
 pub fn composer_input_has_focus(ctx: &egui::Context) -> bool {
-    ctx.memory(|memory| memory.has_focus(egui::Id::unique(COMPOSER_INPUT_ID)))
+    ctx.memory(|memory| memory.has_focus(composer_input_id()))
 }
 
 /// Removes and returns the first image paste (Ctrl+V with an image on the
@@ -203,6 +208,7 @@ pub fn composer_row_with_attach(
         false,
         None,
         &mut MentionInputState::default(),
+        false,
     )
     .0
 }
@@ -228,6 +234,7 @@ pub fn composer_row_with_mentions(
     loading: bool,
     error: Option<&str>,
     mention_state: &mut MentionInputState,
+    request_focus: bool,
 ) -> ((bool, bool), bool) {
     let mut send_pressed = false;
     let mut attach_pressed = false;
@@ -238,7 +245,7 @@ pub fn composer_row_with_mentions(
             .add_enabled(attach_enabled, egui::Button::new("+"))
             .on_hover_text("Attach files")
             .clicked();
-        let editor_id = egui::Id::unique(COMPOSER_INPUT_ID);
+        let editor_id = composer_input_id();
         handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
         let focused =
             ui.ctx().memory(|memory| memory.has_focus(editor_id)) && keyboard_available(ui);
@@ -290,6 +297,9 @@ pub fn composer_row_with_mentions(
                 .desired_rows(2)
                 .hint_text(hint),
         );
+        if request_focus {
+            response.request_focus();
+        }
         if let Some(active) = mention_query(ui.ctx(), editor_id, draft)
             .filter(|_| response.has_focus() && keyboard_available(ui))
         {
@@ -781,6 +791,38 @@ mod tests {
         let thread_height = draw(&ctx, "Reply…", &mut draft);
 
         assert_eq!(channel_height, thread_height);
+    }
+
+    #[test]
+    fn composer_focus_request_targets_the_rendered_input() {
+        let ctx = egui::Context::default();
+        let mut draft = String::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_test_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = composer_row_with_mentions(
+                    ui,
+                    &mut draft,
+                    "Write…",
+                    "Send",
+                    false,
+                    false,
+                    false,
+                    &[],
+                    false,
+                    None,
+                    &mut MentionInputState::default(),
+                    true,
+                );
+            });
+        });
+        assert!(composer_input_has_focus(&ctx));
     }
 
     fn key_event(key: egui::Key) -> egui::Event {

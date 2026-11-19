@@ -234,6 +234,7 @@ mod cull_stats {
 impl App {
     pub(super) fn show_composer(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let request_focus = self.focus_composer;
         let hint = if self.state.selected_channel.is_none() {
             "Select a channel first…"
         } else {
@@ -282,9 +283,13 @@ impl App {
                             self.mention_loading,
                             self.mention_error.as_deref(),
                             &mut self.mention_input,
+                            request_focus,
                         );
                     });
             });
+        if request_focus && ui::composer_input_has_focus(&ctx) {
+            self.focus_composer = false;
+        }
         self.attach_pasted_image(&ctx, composer_key.as_deref());
         if mention_active && let Some(channel_id) = self.state.selected_channel.clone() {
             self.load_mention_users(channel_id);
@@ -373,6 +378,7 @@ impl App {
             self.state.thread.thread_viewing_latest || self.state.thread.thread_jump_to_latest;
         let force_bottom = self.state.thread.thread_jump_to_latest;
         let composer_key = self.current_composer_key();
+        let request_focus = self.focus_composer;
         let selected_files = composer_key
             .as_ref()
             .and_then(|key| self.attachments.get(key))
@@ -423,9 +429,13 @@ impl App {
                             self.mention_loading,
                             self.mention_error.as_deref(),
                             &mut self.mention_input,
+                            request_focus,
                         );
                     });
             });
+        if request_focus && ui::composer_input_has_focus(&ctx) {
+            self.focus_composer = false;
+        }
         self.attach_pasted_image(&ctx, composer_key.as_deref());
         if mention_active && let Some(channel_id) = reply_channel.clone() {
             self.load_mention_users(channel_id);
@@ -582,6 +592,7 @@ impl App {
 
         if close || esc_pressed {
             self.close_thread_view();
+            self.focus_composer = true;
             return;
         }
         if let Some(file) = open_image {
@@ -888,6 +899,7 @@ impl App {
             self.start_download(file);
         }
         if let Some(post_id) = open_thread {
+            self.focus_composer = true;
             self.handle_action(Action::LoadThread(post_id));
             return;
         }
