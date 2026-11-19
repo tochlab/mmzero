@@ -8,6 +8,10 @@ pub enum UiEvent {
     },
     ChannelsLoaded(Result<(u64, Vec<Channel>), ApiError>),
     NavigationLoaded(Result<(u64, Vec<Channel>, Vec<Channel>), ApiError>),
+    MentionUsersLoaded {
+        generation: u64,
+        result: Result<Vec<MentionUser>, ApiError>,
+    },
     PostsLoaded(Result<(u64, PostsPage), ApiError>),
     PostsRefreshed(Result<(u64, u64, PostsPage), ApiError>),
     PostSent(Result<Post, ApiError>, String, String, Vec<PathBuf>),
@@ -210,6 +214,7 @@ impl AppState {
                 Ok(_) => {}
                 Err(error) => actions.extend(self.handle_api_error(&error)),
             },
+            UiEvent::MentionUsersLoaded { .. } => {}
             UiEvent::PostsLoaded(result) => match result {
                 Ok((generation, page)) if generation == self.data_generation => {
                     let newest_post = newest_post_at(&page.posts);

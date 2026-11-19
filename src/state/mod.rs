@@ -8,8 +8,8 @@ use crate::display;
 use crate::download::DownloadError;
 use crate::images::{DecodedImage, ImageKey};
 use crate::mattermost::{
-    ApiClient, ApiError, Channel, ChannelUnread, PAGE_SIZE, Post, PostsPage, THREADS_PAGE_SIZE,
-    Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserThread,
+    ApiClient, ApiError, Channel, ChannelUnread, MentionUser, PAGE_SIZE, Post, PostsPage,
+    THREADS_PAGE_SIZE, Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserThread,
 };
 
 mod events;

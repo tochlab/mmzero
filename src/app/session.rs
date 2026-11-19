@@ -17,8 +17,65 @@ use super::events::TaskKind;
 const THREADS_REFRESH_DEBOUNCE: Duration = Duration::from_millis(750);
 /// How long the client waits for the server to confirm logout on exit.
 const EXIT_LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Failed mention-member loads are retried at most once per interval while the
+/// autocomplete stays open, so a transient error does not stick forever.
+const MENTION_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
 
 impl App {
+    pub(super) fn prepare_mention_channel(&mut self, channel_id: Option<&str>) {
+        if self.mention_channel.as_deref() == channel_id {
+            return;
+        }
+        self.mention_channel = channel_id.map(str::to_owned);
+        self.mention_users = None;
+        self.mention_error = None;
+        self.mention_error_at = None;
+        self.mention_loading = false;
+        self.mention_generation = self.mention_generation.wrapping_add(1);
+        self.cancel_task(TaskKind::Mentions);
+        self.mention_input = crate::ui::MentionInputState::default();
+    }
+
+    pub(super) fn load_mention_users(&mut self, channel_id: String) {
+        if self.mention_users.is_some() || self.mention_loading {
+            return;
+        }
+        // A failed load is retried only after a short cooldown, so a persistent
+        // error does not hammer the server while the autocomplete stays open.
+        if self.mention_error.is_some()
+            && self
+                .mention_error_at
+                .is_some_and(|at| at.elapsed() < MENTION_RETRY_COOLDOWN)
+        {
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let peer_id = self
+            .state
+            .direct_channels
+            .iter()
+            .find(|channel| channel.id == channel_id && channel.channel_type == "D")
+            .and_then(|channel| {
+                self.state
+                    .current_user_id()
+                    .and_then(|id| channel.peer_id(id))
+            })
+            .map(str::to_owned);
+        self.mention_generation = self.mention_generation.wrapping_add(1);
+        let generation = self.mention_generation;
+        self.mention_loading = true;
+        self.mention_error = None;
+        self.mention_error_at = None;
+        self.events.ctx.request_repaint();
+        let events = self.sender();
+        self.spawn_task(TaskKind::Mentions, async move {
+            let result = api.mention_users(&channel_id, peer_id.as_deref()).await;
+            events.send(UiEvent::MentionUsersLoaded { generation, result });
+        });
+    }
+
     pub(super) fn login(&mut self) {
         let url = self.state.server_url.clone();
         let username = self.state.username.clone();
@@ -451,6 +508,13 @@ impl App {
     pub(super) fn reset_session_ui(&mut self) {
         self.read_markers.clear();
         self.clear_attachments();
+        self.mention_channel = None;
+        self.mention_users = None;
+        self.mention_loading = false;
+        self.mention_error = None;
+        self.mention_error_at = None;
+        self.mention_generation = self.mention_generation.wrapping_add(1);
+        self.mention_input = crate::ui::MentionInputState::default();
         self.previews.clear();
         self.close_image_viewer();
         self.images.clear();

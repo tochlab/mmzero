@@ -532,6 +532,16 @@ pub(crate) struct User {
     last_name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionUser {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub nickname: String,
+}
+
 impl User {
     pub(crate) fn display_name(&self) -> String {
         if !self.nickname.trim().is_empty() {
@@ -545,6 +555,18 @@ impl User {
             } else {
                 "Unknown user".to_owned()
             }
+        }
+    }
+
+    pub(crate) fn into_mention_user(self) -> MentionUser {
+        let display_name = self.display_name();
+        MentionUser {
+            id: self.id,
+            username: self.username,
+            display_name,
+            first_name: self.first_name,
+            last_name: self.last_name,
+            nickname: self.nickname,
         }
     }
 }

@@ -1320,6 +1320,56 @@ mod test_server {
             Some("New Name")
         );
     }
+
+    #[tokio::test]
+    async fn mention_users_loads_channel_members_and_profile_fields() {
+        let members = serde_json::json!([
+            {"user_id":"u2"},
+            {"user_id":"me"}
+        ])
+        .to_string();
+        let profiles = serde_json::json!([
+            {"id":"me","username":"current","nickname":"","first_name":"Current","last_name":"User"},
+            {"id":"u2","username":"alice","nickname":"Ali","first_name":"Alice","last_name":"Example"}
+        ])
+        .to_string();
+        let (base, requests) = serve_capturing(
+            [
+                Response::ok(members.into_bytes()),
+                Response::ok(profiles.into_bytes()),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let users = client.mention_users("channel", None).await.unwrap();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].username, "alice");
+        assert_eq!(users[0].display_name, "Ali");
+        assert_eq!(users[0].first_name, "Alice");
+        assert_eq!(users[1].username, "current");
+        let requests = requests.lock().unwrap();
+        assert!(String::from_utf8_lossy(&requests[0]).contains("page=0&per_page=200"));
+        assert!(String::from_utf8_lossy(&requests[1]).starts_with("POST /api/v4/users/ids"));
+    }
+
+    #[tokio::test]
+    async fn mention_users_uses_dm_peer_without_requesting_channel_members() {
+        let profiles = serde_json::json!([
+            {"id":"peer","username":"alice","nickname":"","first_name":"Alice","last_name":""},
+            {"id":"me","username":"current","nickname":"","first_name":"Current","last_name":"User"}
+        ])
+        .to_string();
+        let base = serve([Response::ok(profiles.into_bytes())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+        let users = client.mention_users("dm", Some("peer")).await.unwrap();
+        let mut ids = users
+            .iter()
+            .map(|user| user.id.as_str())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(ids, ["me", "peer"]);
+    }
     #[test]
     fn trim_user_names_drops_expired_and_oldest_entries() {
         use std::collections::HashMap;

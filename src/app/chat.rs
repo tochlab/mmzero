@@ -152,8 +152,11 @@ impl App {
             && !self.state.busy
             && (!self.state.draft.trim().is_empty() || !selected_files.is_empty());
         let ctrl_enter = ctx.input(ctrl_enter_pressed);
+        let mention_channel = self.state.selected_channel.clone();
+        self.prepare_mention_channel(mention_channel.as_deref());
         let mut send = false;
         let mut attach = false;
+        let mut mention_active = false;
         let mut remove_files = Vec::new();
         egui::Panel::bottom(ui::COMPOSER_PANEL_ID)
             .default_size(ui::composer_panel_height(&ctx))
@@ -169,7 +172,7 @@ impl App {
                             self.state.unread.unread_initialized,
                         );
                         remove_files = attachment_chips(ui, &selected_files);
-                        (send, attach) = ui::composer_row_with_attach(
+                        ((send, attach), mention_active) = ui::composer_row_with_mentions(
                             ui,
                             &mut self.state.draft,
                             hint,
@@ -177,10 +180,17 @@ impl App {
                             enabled,
                             !self.state.busy && self.state.selected_channel.is_some(),
                             ctrl_enter,
+                            self.mention_users.as_deref().unwrap_or_default(),
+                            self.mention_loading,
+                            self.mention_error.as_deref(),
+                            &mut self.mention_input,
                         );
                     });
             });
         self.attach_pasted_image(&ctx, composer_key.as_deref());
+        if mention_active && let Some(channel_id) = self.state.selected_channel.clone() {
+            self.load_mention_users(channel_id);
+        }
         if send && let Some(channel_id) = self.state.selected_channel.clone() {
             let message = self.state.draft.clone();
             let files = composer_key
@@ -245,6 +255,7 @@ impl App {
             .thread_channel_id
             .clone()
             .or_else(|| self.state.selected_channel.clone());
+        self.prepare_mention_channel(reply_channel.as_deref());
         let channel_label = self
             .state
             .thread
@@ -276,6 +287,7 @@ impl App {
         let mut load_older = false;
         let mut send_reply = false;
         let mut attach = false;
+        let mut mention_active = false;
         let mut remove_files = Vec::new();
         let mut reached_latest = false;
         let mut jump_to_latest = false;
@@ -300,7 +312,7 @@ impl App {
                             self.state.unread.unread_initialized,
                         );
                         remove_files = attachment_chips(ui, &selected_files);
-                        (send_reply, attach) = ui::composer_row_with_attach(
+                        ((send_reply, attach), mention_active) = ui::composer_row_with_mentions(
                             ui,
                             &mut self.state.thread.thread_draft,
                             "Reply in thread…",
@@ -308,10 +320,17 @@ impl App {
                             send_enabled,
                             !self.state.busy && reply_channel.is_some(),
                             ctrl_enter,
+                            self.mention_users.as_deref().unwrap_or_default(),
+                            self.mention_loading,
+                            self.mention_error.as_deref(),
+                            &mut self.mention_input,
                         );
                     });
             });
         self.attach_pasted_image(&ctx, composer_key.as_deref());
+        if mention_active && let Some(channel_id) = reply_channel.clone() {
+            self.load_mention_users(channel_id);
+        }
         let current_user_id = self.state.current_user_id().map(str::to_owned);
         let busy = self.state.busy;
         let thread_posts = &self.state.thread.thread_posts;

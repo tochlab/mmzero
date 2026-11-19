@@ -66,6 +66,7 @@ pub(super) enum TaskKind {
     RefreshPosts,
     Unread,
     Navigation,
+    Mentions,
 }
 
 impl TaskKind {
@@ -82,6 +83,7 @@ impl TaskKind {
             | Self::RefreshPosts
             | Self::Unread
             | Self::Navigation => None,
+            Self::Mentions => None,
         }
     }
 }
@@ -160,6 +162,27 @@ impl App {
                 continue;
             }
             if self.state.api.is_none() && !retains_without_session(&event) {
+                continue;
+            }
+            if let UiEvent::MentionUsersLoaded { generation, result } = event {
+                if generation != self.mention_generation || !self.mention_loading {
+                    continue;
+                }
+                self.mention_loading = false;
+                match result {
+                    Ok(users) => {
+                        self.mention_users = Some(users);
+                    }
+                    Err(error) => {
+                        if error.is_unauthorized() {
+                            let actions = self.state.expire_session();
+                            self.handle_actions(actions);
+                        } else {
+                            self.mention_error = Some("Could not load chat members".to_owned());
+                            self.mention_error_at = Some(std::time::Instant::now());
+                        }
+                    }
+                }
                 continue;
             }
             let event = match event {

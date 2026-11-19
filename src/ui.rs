@@ -181,6 +181,7 @@ pub fn composer_row(
 }
 
 /// Composer row with a file-picker button immediately beside the send button.
+#[cfg(test)]
 pub fn composer_row_with_attach(
     ui: &mut egui::Ui,
     draft: &mut String,
@@ -190,8 +191,47 @@ pub fn composer_row_with_attach(
     attach_enabled: bool,
     ctrl_enter: bool,
 ) -> (bool, bool) {
+    composer_row_with_mentions(
+        ui,
+        draft,
+        hint,
+        send_label,
+        send_enabled,
+        attach_enabled,
+        ctrl_enter,
+        &[],
+        false,
+        None,
+        &mut MentionInputState::default(),
+    )
+    .0
+}
+
+#[derive(Default)]
+pub struct MentionInputState {
+    selected: usize,
+    dismissed: Option<String>,
+}
+
+/// Returns whether the composer requested mention data, plus the ordinary
+/// send/attach result. Data loading remains owned by the application layer.
+#[allow(clippy::too_many_arguments)] // The options are the composer controls and mention data/state.
+pub fn composer_row_with_mentions(
+    ui: &mut egui::Ui,
+    draft: &mut String,
+    hint: &str,
+    send_label: &str,
+    send_enabled: bool,
+    attach_enabled: bool,
+    ctrl_enter: bool,
+    users: &[crate::mattermost::MentionUser],
+    loading: bool,
+    error: Option<&str>,
+    mention_state: &mut MentionInputState,
+) -> ((bool, bool), bool) {
     let mut send_pressed = false;
     let mut attach_pressed = false;
+    let mut mention_active = false;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let send = ui.add_enabled(send_enabled, egui::Button::new(send_label));
         attach_pressed = ui
@@ -200,6 +240,49 @@ pub fn composer_row_with_attach(
             .clicked();
         let editor_id = egui::Id::unique(COMPOSER_INPUT_ID);
         handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
+        let focused =
+            ui.ctx().memory(|memory| memory.has_focus(editor_id)) && keyboard_available(ui);
+        // The query is read twice per frame. This first read (before the editor
+        // is laid out) uses the previous frame's cursor so Arrow/Enter can be
+        // intercepted here, before the TextEdit below consumes them. The popup
+        // re-reads the query after the editor to draw against the fresh cursor.
+        let query = focused
+            .then(|| mention_query(ui.ctx(), editor_id, draft))
+            .flatten();
+        let query_available = query
+            .as_ref()
+            .is_some_and(|active| mention_state.dismissed.as_deref() != Some(active.raw.as_str()));
+        if query_available && let Some(active) = query.as_ref() {
+            let matching = filter_mention_users(users, &active.needle);
+            let mut selected = mention_state.selected.min(matching.len().saturating_sub(1));
+            let key = ui.ctx().input_mut(|input| {
+                let up = !matching.is_empty()
+                    && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                let down = !matching.is_empty()
+                    && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                let enter = !matching.is_empty()
+                    && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                let escape = input.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+                (up, down, enter, escape)
+            });
+            if key.0 && !matching.is_empty() {
+                selected = if selected == 0 {
+                    matching.len() - 1
+                } else {
+                    selected - 1
+                };
+            }
+            if key.1 && !matching.is_empty() {
+                selected = (selected + 1) % matching.len();
+            }
+            mention_state.selected = selected;
+            if key.3 {
+                mention_state.dismissed = Some(active.raw.clone());
+            } else if key.2 && !matching.is_empty() {
+                replace_mention(ui.ctx(), editor_id, draft, active, matching[selected]);
+                mention_state.dismissed = None;
+            }
+        }
         let response = ui.add_sized(
             [ui.available_width(), COMPOSER_INPUT_HEIGHT],
             egui::TextEdit::multiline(draft)
@@ -207,9 +290,209 @@ pub fn composer_row_with_attach(
                 .desired_rows(2)
                 .hint_text(hint),
         );
+        if let Some(active) = mention_query(ui.ctx(), editor_id, draft)
+            .filter(|_| response.has_focus() && keyboard_available(ui))
+        {
+            if mention_state.dismissed.as_deref() != Some(&active.raw) {
+                mention_active = true;
+                let matching = filter_mention_users(users, &active.needle);
+                mention_state.selected =
+                    mention_state.selected.min(matching.len().saturating_sub(1));
+                let popup_id = editor_id.with("mention-popup");
+                egui::Area::new(popup_id)
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(egui::pos2(response.rect.left(), response.rect.top() - 4.0))
+                    .pivot(egui::Align2::LEFT_BOTTOM)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_min_width(response.rect.width().min(320.0));
+                            if loading {
+                                ui.label("Loading chat members…");
+                            } else if let Some(error) = error {
+                                ui.label(error);
+                            } else if matching.is_empty() {
+                                ui.label("No matching users");
+                            } else {
+                                egui::ScrollArea::vertical().max_height(8.0 * 28.0).show(
+                                    ui,
+                                    |ui| {
+                                        for (index, user) in matching.iter().enumerate() {
+                                            let title = if user.display_name == user.username {
+                                                user.display_name.clone()
+                                            } else {
+                                                format!("{}  @{}", user.display_name, user.username)
+                                            };
+                                            let response = ui.selectable_label(
+                                                index == mention_state.selected,
+                                                title,
+                                            );
+                                            if index == mention_state.selected {
+                                                ui.scroll_to_rect(response.rect, None);
+                                            }
+                                            if response.clicked() {
+                                                replace_mention(
+                                                    ui.ctx(),
+                                                    editor_id,
+                                                    draft,
+                                                    &active,
+                                                    user,
+                                                );
+                                                mention_state.dismissed = None;
+                                            }
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    });
+            }
+        } else {
+            mention_state.dismissed = None;
+        }
+        if response.changed() {
+            mention_state.selected = 0;
+            mention_state.dismissed = None;
+        }
         send_pressed = send.clicked() || (response.has_focus() && ctrl_enter && send_enabled);
     });
-    (send_pressed, attach_pressed)
+    ((send_pressed, attach_pressed), mention_active)
+}
+
+struct MentionQuery {
+    raw: String,
+    needle: String,
+    start: usize,
+    end: usize,
+}
+
+fn mention_query(ctx: &egui::Context, id: egui::Id, text: &str) -> Option<MentionQuery> {
+    let state = egui::TextEdit::load_state(ctx, id)?;
+    let cursor = state
+        .cursor
+        .char_range()?
+        .primary
+        .index
+        .0
+        .min(text.chars().count());
+    mention_query_at_cursor(text, cursor)
+}
+
+fn mention_query_at_cursor(text: &str, cursor: usize) -> Option<MentionQuery> {
+    let chars = text.chars().collect::<Vec<_>>();
+    let at = (0..cursor).rev().find(|index| chars[*index] == '@')?;
+    if at > 0 && !chars[at - 1].is_whitespace() {
+        return None;
+    }
+    let end = (at + 1..chars.len())
+        .find(|index| !is_mention_token_char(chars[*index]))
+        .unwrap_or(chars.len());
+    if cursor < at + 1 || cursor > end {
+        return None;
+    }
+    let needle = chars[at + 1..cursor].iter().collect::<String>();
+    let raw = chars[at..end].iter().collect::<String>();
+    Some(MentionQuery {
+        raw,
+        needle,
+        start: at,
+        end,
+    })
+}
+
+fn is_mention_token_char(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '-' | '.')
+}
+
+fn filter_mention_users<'a>(
+    users: &'a [crate::mattermost::MentionUser],
+    needle: &str,
+) -> Vec<&'a crate::mattermost::MentionUser> {
+    let needle = needle.to_lowercase();
+    users
+        .iter()
+        .filter(|user| {
+            [
+                user.username.as_str(),
+                user.display_name.as_str(),
+                user.nickname.as_str(),
+                user.first_name.as_str(),
+                user.last_name.as_str(),
+            ]
+            .iter()
+            .any(|field| field.to_lowercase().contains(&needle))
+        })
+        .collect()
+}
+
+fn replace_mention(
+    ctx: &egui::Context,
+    id: egui::Id,
+    draft: &mut String,
+    query: &MentionQuery,
+    user: &crate::mattermost::MentionUser,
+) {
+    let replacement = format!("@{} ", user.username);
+    let start = byte_index_at_char(draft, query.start);
+    let end = byte_index_at_char(draft, query.end);
+    draft.replace_range(start..end, &replacement);
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(query.start + replacement.chars().count()),
+        )));
+    state.store(ctx, id);
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+
+    fn user(
+        username: &str,
+        display_name: &str,
+        first_name: &str,
+    ) -> crate::mattermost::MentionUser {
+        crate::mattermost::MentionUser {
+            id: username.to_owned(),
+            username: username.to_owned(),
+            display_name: display_name.to_owned(),
+            first_name: first_name.to_owned(),
+            last_name: String::new(),
+            nickname: String::new(),
+        }
+    }
+
+    #[test]
+    fn mention_filter_matches_substrings_case_insensitively_across_profile_fields() {
+        let users = vec![
+            user("alice", "Alice Example", "Alice"),
+            user("bob", "Bob Builder", "Bob"),
+        ];
+        assert_eq!(filter_mention_users(&users, "EXAM"), vec![&users[0]]);
+        assert_eq!(filter_mention_users(&users, "bui"), vec![&users[1]]);
+        assert_eq!(filter_mention_users(&users, "ali"), vec![&users[0]]);
+        assert!(filter_mention_users(&users, "missing").is_empty());
+        assert_eq!(filter_mention_users(&users, ""), vec![&users[0], &users[1]]);
+    }
+
+    #[test]
+    fn byte_index_at_char_handles_unicode_and_end_of_text() {
+        assert_eq!(byte_index_at_char("é@фи", 1), 2);
+        assert_eq!(byte_index_at_char("é@фи", 4), "é@фи".len());
+    }
+
+    #[test]
+    fn mention_trigger_is_at_word_boundary_and_tracks_full_token() {
+        let query = mention_query_at_cursor("hello @алица tail", 10).unwrap();
+        assert_eq!(query.needle, "али");
+        assert_eq!(query.raw, "@алица");
+        assert_eq!((query.start, query.end), (6, 12));
+        assert!(mention_query_at_cursor("a@alice", 7).is_none());
+        assert!(mention_query_at_cursor("hello @alice", 4).is_none());
+        assert_eq!(mention_query_at_cursor("@ alice", 1).unwrap().needle, "");
+        assert_eq!(mention_query_at_cursor("@", 1).unwrap().needle, "");
+    }
 }
 
 #[derive(Clone, Copy)]

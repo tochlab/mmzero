@@ -24,6 +24,7 @@ use crate::markdown::MarkdownCache;
 use crate::preview::PreviewCache;
 use crate::settings::{LoadedSettings, SettingsStore};
 use crate::state::{AppState, UiEvent};
+use crate::ui;
 
 mod chat;
 mod chrome;
@@ -71,6 +72,14 @@ pub struct App {
     downloads_in_flight: HashMap<String, tokio::task::AbortHandle>,
     /// Selected attachment paths keyed by channel or channel/thread composer.
     attachments: HashMap<String, Vec<std::path::PathBuf>>,
+    /// Profiles of users who can be mentioned in the current conversation.
+    mention_channel: Option<String>,
+    mention_users: Option<Vec<crate::mattermost::MentionUser>>,
+    mention_loading: bool,
+    mention_error: Option<String>,
+    mention_error_at: Option<std::time::Instant>,
+    mention_generation: u64,
+    mention_input: ui::MentionInputState,
     navigation_filter: NavigationFilter,
     navigation_search: String,
     highlighted_conversation: Option<String>,
@@ -140,6 +149,13 @@ impl App {
             image_permits: Arc::new(tokio::sync::Semaphore::new(IMAGE_PARALLELISM)),
             downloads_in_flight: HashMap::new(),
             attachments: HashMap::new(),
+            mention_channel: None,
+            mention_users: None,
+            mention_loading: false,
+            mention_error: None,
+            mention_error_at: None,
+            mention_generation: 0,
+            mention_input: ui::MentionInputState::default(),
             navigation_filter: NavigationFilter::All,
             navigation_search: String::new(),
             highlighted_conversation: None,

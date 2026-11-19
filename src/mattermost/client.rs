@@ -11,9 +11,10 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::mattermost::PAGE_SIZE;
 use crate::mattermost::error::{ApiError, MAX_RETRIES, checked, decode, read_limited, retry_delay};
 use crate::mattermost::models::{
-    Channel, ChannelMember, ChannelUnread, ChannelUnreadResponse, FileAttachment, Post, PostList,
-    PostsPage, SharedString, Team, ThreadPage, ThreadsPage, ThreadsResponse, UnreadSnapshot, User,
-    UserThread, count_unread_root_posts, intern_posts, thread_page, unread_count,
+    Channel, ChannelMember, ChannelUnread, ChannelUnreadResponse, FileAttachment, MentionUser,
+    Post, PostList, PostsPage, SharedString, Team, ThreadPage, ThreadsPage, ThreadsResponse,
+    UnreadSnapshot, User, UserThread, count_unread_root_posts, intern_posts, thread_page,
+    unread_count,
 };
 use crate::mattermost::realtime::clamp_post_message;
 
@@ -379,6 +380,92 @@ impl ApiClient {
             }
         }
         Ok(channels)
+    }
+
+    /// Load the profiles of users who can be mentioned in a conversation.
+    /// Team channels and group DMs use channel membership; a one-to-one DM
+    /// consists of the current user and the peer encoded in the channel name.
+    pub async fn mention_users(
+        &self,
+        channel_id: &str,
+        direct_peer_id: Option<&str>,
+    ) -> Result<Vec<MentionUser>, ApiError> {
+        let current_user_id = self.current_user_id()?.to_owned();
+        // DM participants are encoded in the channel name. Other conversation
+        // types use the paginated channel-members endpoint.
+        let mut user_ids = if let Some(peer_id) = direct_peer_id {
+            vec![peer_id.to_owned()]
+        } else {
+            const MEMBERS_PAGE_SIZE: usize = 200;
+            const MAX_MENTION_USERS: usize = 10_000;
+            let mut ids = Vec::new();
+            let mut page = 0usize;
+            loop {
+                let page_text = page.to_string();
+                let per_page_text = MEMBERS_PAGE_SIZE.to_string();
+                let members: Vec<ChannelMember> = self
+                    .get_json(
+                        &format!("channels/{channel_id}/members"),
+                        &[
+                            ("page", page_text.as_str()),
+                            ("per_page", per_page_text.as_str()),
+                        ],
+                    )
+                    .await?;
+                let count = members.len();
+                let remaining = MAX_MENTION_USERS.saturating_sub(ids.len());
+                ids.extend(
+                    members
+                        .into_iter()
+                        .map(|member| member.user_id)
+                        .filter(|id| !id.is_empty())
+                        .take(remaining),
+                );
+                if count < MEMBERS_PAGE_SIZE || ids.len() >= MAX_MENTION_USERS {
+                    break;
+                }
+                page += 1;
+            }
+            ids.truncate(MAX_MENTION_USERS);
+            ids
+        };
+        if !user_ids.iter().any(|id| id == &current_user_id) {
+            user_ids.push(current_user_id);
+        }
+        user_ids.sort();
+        user_ids.dedup();
+        let mut users = self.users_by_ids(&user_ids).await?;
+        // Member lists include inactive accounts on some server versions;
+        // these cannot be mentioned and should not clutter autocomplete.
+        users.retain(|user| !user.username.is_empty());
+        Ok(users)
+    }
+
+    async fn users_by_ids(&self, user_ids: &[String]) -> Result<Vec<MentionUser>, ApiError> {
+        use futures_util::stream::{self, StreamExt};
+
+        // Profile lookups run concurrently, bounded by the shared request pool,
+        // so the first autocomplete of a large channel does not wait on dozens
+        // of requests in series. Order is irrelevant: profiles are sorted below.
+        let chunks = user_ids
+            .chunks(USER_LOOKUP_BATCH)
+            .map(<[String]>::to_vec)
+            .collect::<Vec<_>>();
+        let pages = stream::iter(chunks)
+            .map(|chunk| async move {
+                let page: Vec<User> = self.post_json_retrying("users/ids", &chunk).await?;
+                Ok::<_, ApiError>(page)
+            })
+            .buffer_unordered(MAX_CONCURRENT_REQUESTS)
+            .collect::<Vec<_>>()
+            .await;
+        let mut users = Vec::with_capacity(user_ids.len());
+        for page in pages {
+            users.extend(page?.into_iter().map(User::into_mention_user));
+        }
+        users.sort_by_key(|user| user.display_name.to_lowercase());
+        users.dedup_by(|first, second| first.id == second.id);
+        Ok(users)
     }
 
     pub async fn mark_channel_viewed(
