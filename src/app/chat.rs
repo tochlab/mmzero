@@ -47,6 +47,8 @@ pub(super) struct ThreadMenu {
     channel_id: String,
     /// Text of the message the menu belongs to.
     message: String,
+    /// Whether this message can open a thread from the current screen.
+    can_open_thread: bool,
     pos: egui::Pos2,
     fresh: bool,
 }
@@ -293,6 +295,7 @@ impl App {
         let mut jump_to_latest = false;
         let mut open_image = None;
         let mut download_file = None;
+        let mut menu_request = None;
         let scroll_anchor = self.state.thread.thread_scroll_anchor_post_id.clone();
         // Consume the key so nothing else reacts to the same press, and ignore it
         // while a text field is focused: there `Esc` is left to the editor.
@@ -360,10 +363,23 @@ impl App {
                 .show(ui, |ui| {
                     if let Some(root) = root_post.as_ref() {
                         let own = current_user_id.as_deref() == Some(root.user_id.as_str());
-                        // Already inside the thread: no button and no context menu.
+                        // Already inside the thread: no thread button, but the
+                        // context menu remains available for copying the root.
                         match message_card(ui, root, false, own, images, markdown, load_images) {
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
+                            MessageAction::ShowThreadMenu { pos } => {
+                                if let Some(channel_id) = reply_channel.as_deref() {
+                                    menu_request = Some(ThreadMenu {
+                                        post_id: root.id.to_string(),
+                                        channel_id: channel_id.to_owned(),
+                                        message: root.message.to_string(),
+                                        can_open_thread: false,
+                                        pos,
+                                        fresh: true,
+                                    });
+                                }
+                            }
                             _ => {}
                         }
                     } else {
@@ -427,6 +443,18 @@ impl App {
                         match action {
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
+                            MessageAction::ShowThreadMenu { pos } => {
+                                if let Some(channel_id) = reply_channel.as_deref() {
+                                    menu_request = Some(ThreadMenu {
+                                        post_id: post.id.to_string(),
+                                        channel_id: channel_id.to_owned(),
+                                        message: post.message.to_string(),
+                                        can_open_thread: false,
+                                        pos,
+                                        fresh: true,
+                                    });
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -448,6 +476,9 @@ impl App {
         }
         if let Some(file) = open_image {
             self.open_image_viewer(file);
+        }
+        if let Some(menu) = menu_request {
+            self.thread_menu = Some(menu);
         }
         if let Some(file) = download_file {
             self.start_download(file);
@@ -697,6 +728,7 @@ impl App {
                                     post_id: post.id.to_string(),
                                     channel_id: channel_id.to_owned(),
                                     message: post.message.to_string(),
+                                    can_open_thread: true,
                                     pos,
                                     fresh: true,
                                 });
@@ -759,11 +791,15 @@ impl App {
     /// Draws the message context menu and opens the chosen thread. The menu
     /// belongs to one channel and to the channel view.
     pub(super) fn show_thread_context_menu(&mut self, ctx: &egui::Context) {
-        if self.state.thread.selected_thread.is_some()
-            || self.thread_menu.as_ref().is_some_and(|menu| {
-                self.state.selected_channel.as_deref() != Some(menu.channel_id.as_str())
-            })
-        {
+        if self.thread_menu.as_ref().is_some_and(|menu| {
+            let active_channel = self
+                .state
+                .thread
+                .thread_channel_id
+                .as_deref()
+                .or(self.state.selected_channel.as_deref());
+            active_channel != Some(menu.channel_id.as_str())
+        }) {
             self.thread_menu = None;
             return;
         }
@@ -1184,17 +1220,13 @@ fn message_card(
     // Message text is made of selectable labels, which sense clicks themselves
     // and therefore consume a right click. The raw pointer is inspected instead:
     // a secondary click anywhere on the card belongs to the message.
-    let secondary_click = if opens_thread {
-        ui.input(|input| {
-            input
-                .pointer
-                .button_clicked(egui::PointerButton::Secondary)
-                .then(|| input.pointer.interact_pos())
-                .flatten()
-        })
-    } else {
-        None
-    };
+    let secondary_click = ui.input(|input| {
+        input
+            .pointer
+            .button_clicked(egui::PointerButton::Secondary)
+            .then(|| input.pointer.interact_pos())
+            .flatten()
+    });
     let mut action = MessageAction::None;
     ui.push_id(&post.id, |ui| {
         let fill = if is_own {
@@ -1467,7 +1499,7 @@ fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Op
         .show(ctx, |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    if ui.button("Open thread").clicked() {
+                    if current.can_open_thread && ui.button("Open thread").clicked() {
                         open_thread.set(true);
                     }
                     if ui.button("Copy message").clicked() {
@@ -1962,6 +1994,7 @@ mod tests {
             post_id: "post-1".to_owned(),
             channel_id: "channel-1".to_owned(),
             message: "Привет".to_owned(),
+            can_open_thread: true,
             pos: egui::pos2(80.0, 80.0),
             fresh: true,
         })
@@ -2018,6 +2051,24 @@ mod tests {
         assert!(opened.is_none(), "copying must not open the thread");
         assert_eq!(copied.as_deref(), Some("Привет"));
         assert!(menu.is_none(), "the menu must close after the click");
+    }
+
+    #[test]
+    fn thread_message_menu_allows_copy_without_open_thread() {
+        let ctx = egui::Context::default();
+        let mut menu = sample_menu();
+        menu.as_mut().unwrap().can_open_thread = false;
+        let texts = open_menu(&ctx, &mut menu);
+        assert!(!has_text(&texts, "Open thread"), "{texts:?}");
+        assert!(has_text(&texts, "Copy message"), "{texts:?}");
+
+        let center = text_rect(&texts, "Copy message").center();
+        menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+        menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+        let (_, opened, copied) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+        assert!(opened.is_none());
+        assert_eq!(copied.as_deref(), Some("Привет"));
+        assert!(menu.is_none());
     }
 
     #[test]
