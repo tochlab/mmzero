@@ -14,7 +14,6 @@ const TEAM_ID_KEY: &str = "team_id";
 const UI_SECTION: &str = "UI";
 const FONT_SIZE_KEY: &str = "FontSize";
 const THEME_KEY: &str = "Theme";
-const FONT_PATH_KEY: &str = "FontPath";
 const NAV_WIDTH_KEY: &str = "NavWidthPercent";
 const WINDOW_SECTION: &str = "Window";
 const WIDTH_KEY: &str = "Width";
@@ -121,7 +120,6 @@ pub struct SettingsValues {
     pub team_id: String,
     pub font_size: f32,
     pub theme: Theme,
-    pub font_path: Option<String>,
     pub nav_width_percent: f32,
     pub window: Option<WindowGeometry>,
 }
@@ -134,7 +132,6 @@ impl Default for SettingsValues {
             team_id: String::new(),
             font_size: DEFAULT_FONT_SIZE,
             theme: Theme::Dark,
-            font_path: None,
             nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,
             window: None,
         }
@@ -284,10 +281,6 @@ impl SettingsStore {
             },
             None => Theme::Dark,
         };
-        let font_path = ini
-            .get(UI_SECTION, FONT_PATH_KEY)
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
         let nav_width_percent =
             parse_panel_percent(&ini, NAV_WIDTH_KEY, DEFAULT_NAV_WIDTH_PERCENT, &mut warning);
         let window = parse_window(&ini, &mut warning);
@@ -298,7 +291,6 @@ impl SettingsStore {
             team_id,
             font_size: configured_font_size.unwrap_or(DEFAULT_FONT_SIZE),
             theme,
-            font_path,
             nav_width_percent,
             window,
         };
@@ -327,12 +319,6 @@ impl SettingsStore {
             team_id: values.team_id.trim().to_owned(),
             font_size: normalize_font_size(values.font_size),
             theme: values.theme,
-            font_path: values
-                .font_path
-                .as_deref()
-                .map(str::trim)
-                .filter(|path| !path.is_empty())
-                .map(str::to_owned),
             nav_width_percent: normalize_panel_percent(
                 values.nav_width_percent,
                 DEFAULT_NAV_WIDTH_PERCENT,
@@ -356,7 +342,6 @@ impl SettingsStore {
             Some(&format_font_size(normalized.font_size)),
         );
         updated_ini.setstr(UI_SECTION, THEME_KEY, Some(normalized.theme.as_str()));
-        updated_ini.setstr(UI_SECTION, FONT_PATH_KEY, normalized.font_path.as_deref());
         updated_ini.setstr(
             UI_SECTION,
             NAV_WIDTH_KEY,
@@ -773,7 +758,6 @@ mod tests {
             team_id: "team-42".to_owned(),
             font_size: 16.0,
             theme: Theme::Light,
-            font_path: Some("/tmp/font.ttf".to_owned()),
             nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,
             window: Some(WindowGeometry {
                 width: 1280.0,
@@ -788,7 +772,6 @@ mod tests {
         let loaded = SettingsStore::load_from_path(path.clone());
         assert_eq!(loaded.values.team_id, "team-42");
         assert_eq!(loaded.values.theme, Theme::Light);
-        assert_eq!(loaded.values.font_path.as_deref(), Some("/tmp/font.ttf"));
         let window = loaded.values.window.unwrap();
         assert_eq!(window.width, 1280.0);
         assert_eq!(window.height, 800.0);

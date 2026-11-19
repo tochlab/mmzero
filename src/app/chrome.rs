@@ -77,13 +77,7 @@ impl App {
                         }
                     });
                 });
-                for warning in [
-                    self.settings_warning.as_deref(),
-                    self.font_warning.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                {
+                for warning in [self.settings_warning.as_deref()].into_iter().flatten() {
                     ui.add(
                         egui::Label::new(egui::RichText::new(warning).color(egui::Color32::YELLOW))
                             .truncate(),
@@ -285,62 +279,6 @@ pub(super) fn apply_font_size(ctx: &egui::Context, size: f32) {
     ctx.set_global_style(style);
 }
 
-pub(super) fn install_custom_font(ctx: &egui::Context, path: &str) -> Result<(), String> {
-    let bytes =
-        std::fs::read(path).map_err(|error| format!("Failed to read font {path}: {error}"))?;
-    use read_fonts::TableProvider as _;
-    let is_valid_font = read_fonts::FontRef::new(&bytes)
-        .map(|font| font.head().is_ok() && font.maxp().is_ok())
-        .unwrap_or(false);
-    if !is_valid_font {
-        return Err(format!(
-            "Font file {path} is not a valid TTF/OTF; using the built-in font"
-        ));
-    }
-    let mut fonts = egui::FontDefinitions::default();
-    let name = "mmzero-custom".to_owned();
-    fonts
-        .font_data
-        .insert(name.clone(), egui::FontData::from_owned(bytes).into());
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts
-            .families
-            .entry(family)
-            .or_default()
-            .insert(0, name.clone());
-    }
-    // epaint panics while building the font atlas if a font cannot be parsed.
-    // Probe the definition first so a bad FontPath falls back to the bundled
-    // fonts instead of crashing the application.
-    let probe = fonts.clone();
-    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut fonts =
-            egui::epaint::text::Fonts::new(egui::epaint::text::TextOptions::default(), probe);
-        let _ = fonts.with_pixels_per_point(1.0).layout_no_wrap(
-            "font validity probe".to_owned(),
-            egui::FontId::default(),
-            egui::Color32::WHITE,
-        );
-    }));
-    if parsed.is_err() {
-        return Err(format!(
-            "Font file {path} is not a valid TTF/OTF; using the built-in font"
-        ));
-    }
-    ctx.set_fonts(fonts);
-    Ok(())
-}
-
-pub(super) fn append_warning(slot: &mut Option<String>, message: String) {
-    match slot {
-        Some(existing) => {
-            existing.push_str("; ");
-            existing.push_str(&message);
-        }
-        None => *slot = Some(message),
-    }
-}
-
 fn has_unsupported_scheme(url: &str) -> bool {
     let normalized = crate::mattermost::normalize_server_url(url).to_ascii_lowercase();
     // An empty input has no scheme yet: do not nag before the user has typed.
@@ -353,22 +291,6 @@ fn has_unsupported_scheme(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::TestContextExt;
-
-    #[test]
-    fn invalid_custom_font_is_rejected_without_crashing() {
-        let path = std::env::temp_dir().join(format!(
-            "mmzero-invalid-font-{}-{:?}.ttf",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::write(&path, b"this is not a font").unwrap();
-        let ctx = egui::Context::default();
-        ctx.run_test_ui(egui::RawInput::default(), |_| {});
-        let result = install_custom_font(&ctx, path.to_str().unwrap());
-        let _ = std::fs::remove_file(&path);
-        assert!(result.is_err());
-    }
 
     #[test]
     fn unsupported_schemes_are_flagged() {

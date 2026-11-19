@@ -36,9 +36,7 @@ mod realtime;
 mod session;
 
 use chat::ThreadMenu;
-use chrome::{
-    append_warning, apply_font_size, apply_theme, install_custom_font, install_navigation_fonts,
-};
+use chrome::{apply_font_size, apply_theme, install_navigation_fonts};
 use events::{EventSender, Tasks};
 use images::ImageViewer;
 use navigation::NavigationFilter;
@@ -58,7 +56,6 @@ pub struct App {
     settings_store: SettingsStore,
     settings: crate::settings::SettingsValues,
     settings_warning: Option<String>,
-    font_warning: Option<String>,
     settings_save_error: Option<String>,
     read_markers: HashMap<String, i64>,
     previews: PreviewCache,
@@ -115,12 +112,6 @@ impl App {
         let tray = crate::tray::SystemTray::new(cc.egui_ctx.clone(), runtime.handle());
 
         let settings_warning = warning;
-        let mut font_warning = None;
-        if let Some(path) = values.font_path.as_deref()
-            && let Err(error) = install_custom_font(&cc.egui_ctx, path)
-        {
-            append_warning(&mut font_warning, error);
-        }
         install_navigation_fonts(&cc.egui_ctx);
         apply_font_size(&cc.egui_ctx, values.font_size);
         apply_theme(&cc.egui_ctx, values.theme);
@@ -138,7 +129,6 @@ impl App {
             settings_store: store,
             settings: values,
             settings_warning,
-            font_warning,
             settings_save_error: None,
             read_markers: HashMap::new(),
             previews: PreviewCache::default(),
