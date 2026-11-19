@@ -36,6 +36,7 @@ enum MessageAction {
         copy_text: Option<String>,
         copy_link: Option<String>,
         message: String,
+        can_open_thread: bool,
     },
     /// Open the attached image in the full-screen viewer.
     OpenImage(FileAttachment),
@@ -50,6 +51,8 @@ enum MessageAction {
 pub(super) struct ThreadMenu {
     post_id: String,
     channel_id: String,
+    /// Thread screen where this menu was opened; `None` means channel view.
+    view_thread_id: Option<String>,
     /// Selected text to copy, if the message has an active text selection.
     copy_text: Option<String>,
     /// URL under the pointer when the menu was opened on a hyperlink.
@@ -100,6 +103,10 @@ impl egui::Plugin for SelectionCapture {
     }
 
     fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        // egui's selectable labels interpret any pointer press as a text
+        // selection gesture. Secondary-button events are removed here to keep
+        // right-clicks from changing selections; app context menus must use
+        // `secondary_click` below for both opening and outside-dismissal.
         self.secondary_click = None;
         for event in &input.events {
             if let egui::Event::PointerButton {
@@ -128,14 +135,11 @@ impl egui::Plugin for SelectionCapture {
 }
 
 fn context_selection(ctx: &egui::Context) -> Option<String> {
-    if !ctx
-        .plugin::<egui::text_selection::LabelSelectionState>()
-        .lock()
-        .has_selection()
-    {
+    let selection_state = ctx.plugin_opt::<egui::text_selection::LabelSelectionState>()?;
+    if !selection_state.lock().has_selection() {
         return None;
     }
-    ctx.plugin::<SelectionCapture>()
+    ctx.plugin_opt::<SelectionCapture>()?
         .lock()
         .selected_text
         .lock()
@@ -147,6 +151,15 @@ fn context_secondary_click(ctx: &egui::Context) -> Option<egui::Pos2> {
     ctx.plugin_opt::<SelectionCapture>()?
         .lock()
         .secondary_click()
+}
+
+fn menu_matches_view(
+    menu: &ThreadMenu,
+    active_channel: Option<&str>,
+    active_thread: Option<&str>,
+) -> bool {
+    active_channel == Some(menu.channel_id.as_str())
+        && active_thread == menu.view_thread_id.as_deref()
 }
 
 /// Caches measured card heights per post so off-screen cards can be skipped
@@ -479,15 +492,17 @@ impl App {
                                 copy_text,
                                 copy_link,
                                 message,
+                                can_open_thread,
                             } => {
                                 if let Some(channel_id) = reply_channel.as_deref() {
                                     menu_request = Some(ThreadMenu {
                                         post_id: root.id.to_string(),
                                         channel_id: channel_id.to_owned(),
+                                        view_thread_id: Some(root_id.clone()),
                                         copy_text,
                                         copy_link,
                                         message,
-                                        can_open_thread: false,
+                                        can_open_thread,
                                         pos,
                                         fresh: true,
                                     });
@@ -561,15 +576,17 @@ impl App {
                                 copy_text,
                                 copy_link,
                                 message,
+                                can_open_thread,
                             } => {
                                 if let Some(channel_id) = reply_channel.as_deref() {
                                     menu_request = Some(ThreadMenu {
                                         post_id: post.id.to_string(),
                                         channel_id: channel_id.to_owned(),
+                                        view_thread_id: Some(root_id.clone()),
                                         copy_text,
                                         copy_link,
                                         message,
-                                        can_open_thread: false,
+                                        can_open_thread,
                                         pos,
                                         fresh: true,
                                     });
@@ -849,14 +866,16 @@ impl App {
                                 copy_text,
                                 copy_link,
                                 message,
+                                can_open_thread,
                             } => {
                                 menu_request = Some(ThreadMenu {
                                     post_id: post.id.to_string(),
                                     channel_id: channel_id.to_owned(),
+                                    view_thread_id: None,
                                     copy_text,
                                     copy_link,
                                     message,
-                                    can_open_thread: true,
+                                    can_open_thread,
                                     pos,
                                     fresh: true,
                                 });
@@ -917,8 +936,9 @@ impl App {
         }
     }
 
-    /// Draws the message context menu and opens the chosen thread. The menu
-    /// belongs to one channel and to the channel view.
+    /// Draws the message context menu and opens the chosen thread. The menu is
+    /// bound to both its channel and the exact screen (channel or thread) that
+    /// opened it, so stale menus disappear when that screen closes.
     pub(super) fn show_thread_context_menu(&mut self, ctx: &egui::Context) {
         if self.thread_menu.as_ref().is_some_and(|menu| {
             let active_channel = self
@@ -927,7 +947,11 @@ impl App {
                 .thread_channel_id
                 .as_deref()
                 .or(self.state.selected_channel.as_deref());
-            active_channel != Some(menu.channel_id.as_str())
+            !menu_matches_view(
+                menu,
+                active_channel,
+                self.state.thread.selected_thread.as_deref(),
+            )
         }) {
             self.thread_menu = None;
             return;
@@ -1404,6 +1428,7 @@ fn message_card(
                 copy_text,
                 copy_link: context_link,
                 message: post.message.to_string(),
+                can_open_thread: opens_thread,
             };
         }
     });
@@ -1647,10 +1672,16 @@ fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Op
             });
         });
 
-    let pointer = ctx.input(|input| input.pointer.interact_pos());
-    let clicked_outside = !fresh
-        && ctx.input(|input| input.pointer.any_click())
-        && !pointer.is_some_and(|pos| area.response.rect.contains(pos));
+    let click_pos = ctx
+        .input(|input| {
+            input
+                .pointer
+                .any_click()
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        })
+        .or_else(|| context_secondary_click(ctx));
+    let clicked_outside = !fresh && click_pos.is_some_and(|pos| !area.response.rect.contains(pos));
     let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
     if open_thread.get() {
         return menu.take().map(|menu| menu.post_id);
@@ -2103,8 +2134,28 @@ mod tests {
                 copy_text: None,
                 copy_link: None,
                 message: "Hello".to_owned(),
+                can_open_thread: true,
             }
         );
+    }
+
+    #[test]
+    fn a_reply_card_does_not_offer_open_thread_from_the_channel_context_menu() {
+        let ctx = egui::Context::default();
+        let mut post = sample_post(0);
+        post.root_id = "root-post".to_owned().into();
+        let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+        let pos = text_rect(&texts, "Hello").center();
+        message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+        message_frame(&ctx, &post, true, vec![secondary(pos, true)]);
+        let (_, action, _) = message_frame(&ctx, &post, true, vec![secondary(pos, false)]);
+        let MessageAction::ShowThreadMenu {
+            can_open_thread, ..
+        } = action
+        else {
+            panic!("expected a message context menu");
+        };
+        assert!(!can_open_thread);
     }
 
     #[test]
@@ -2123,6 +2174,7 @@ mod tests {
                 copy_text: None,
                 copy_link: None,
                 message: "Hello".to_owned(),
+                can_open_thread: false,
             }
         );
     }
@@ -2144,6 +2196,7 @@ mod tests {
                 copy_text: None,
                 copy_link: Some("https://example.com/docs".to_owned()),
                 message: "[Docs](https://example.com/docs)".to_owned(),
+                can_open_thread: false,
             }
         );
     }
@@ -2170,6 +2223,7 @@ mod tests {
                 copy_text: Some("Hello".to_owned()),
                 copy_link: None,
                 message: "Hello".to_owned(),
+                can_open_thread: false,
             }
         );
         let (_, _, copied) = message_frame(&ctx, &post, false, vec![egui::Event::Copy]);
@@ -2211,6 +2265,7 @@ mod tests {
         Some(ThreadMenu {
             post_id: "post-1".to_owned(),
             channel_id: "channel-1".to_owned(),
+            view_thread_id: None,
             copy_text: Some("Hello".to_owned()),
             copy_link: None,
             message: "Hello".to_owned(),
@@ -2333,6 +2388,43 @@ mod tests {
         menu_frame(&ctx, &mut menu, vec![primary(outside, true)]);
         menu_frame(&ctx, &mut menu, vec![primary(outside, false)]);
         assert!(menu.is_none(), "a click outside must close the menu");
+    }
+
+    #[test]
+    fn the_message_menu_closes_on_secondary_click_outside() {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(SelectionCapture::new());
+        let mut menu = sample_menu();
+        let texts = open_menu(&ctx, &mut menu);
+        let outside = text_rect(&texts, "Open thread").left_top() - egui::vec2(40.0, 40.0);
+
+        menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(outside)]);
+        menu_frame(&ctx, &mut menu, vec![secondary(outside, true)]);
+        menu_frame(&ctx, &mut menu, vec![secondary(outside, false)]);
+
+        assert!(menu.is_none(), "a right click outside must close the menu");
+    }
+
+    #[test]
+    fn a_thread_menu_is_dismissed_when_its_thread_is_closed() {
+        let mut menu = sample_menu();
+        menu.as_mut().unwrap().view_thread_id = Some("thread-1".to_owned());
+        let current = menu.as_ref().unwrap();
+        assert!(menu_matches_view(
+            current,
+            Some("channel-1"),
+            Some("thread-1")
+        ));
+
+        // The thread closes, leaving the channel view active. This is the same
+        // screen-ownership check used before drawing the production menu.
+        if menu
+            .as_ref()
+            .is_some_and(|menu| !menu_matches_view(menu, Some("channel-1"), None))
+        {
+            menu = None;
+        }
+        assert!(menu.is_none());
     }
 
     #[test]

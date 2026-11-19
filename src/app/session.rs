@@ -429,6 +429,7 @@ impl App {
     /// thread from a filtered list must not discard the user's context.
     pub(super) fn close_thread_view(&mut self) {
         self.state.close_thread();
+        self.thread_menu = None;
         // Replies of the closed thread are no longer on screen. Queued
         // previews for them would otherwise keep loading while the channel is
         // shown instead.
