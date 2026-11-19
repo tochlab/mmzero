@@ -31,7 +31,12 @@ enum MessageAction {
     /// Open the thread of the message.
     OpenThread,
     /// Show the message context menu at the given pointer position.
-    ShowThreadMenu { pos: egui::Pos2 },
+    ShowThreadMenu {
+        pos: egui::Pos2,
+        copy_text: Option<String>,
+        copy_link: Option<String>,
+        message: String,
+    },
     /// Open the attached image in the full-screen viewer.
     OpenImage(FileAttachment),
     /// Save the attached file to the downloads directory.
@@ -45,12 +50,103 @@ enum MessageAction {
 pub(super) struct ThreadMenu {
     post_id: String,
     channel_id: String,
-    /// Text of the message the menu belongs to.
+    /// Selected text to copy, if the message has an active text selection.
+    copy_text: Option<String>,
+    /// URL under the pointer when the menu was opened on a hyperlink.
+    copy_link: Option<String>,
+    /// Full message, used when there is no selected text or link.
     message: String,
     /// Whether this message can open a thread from the current screen.
     can_open_thread: bool,
     pos: egui::Pos2,
     fresh: bool,
+}
+
+/// Captures egui's settled selectable-label text so it can be offered by the
+/// message context menu. egui exposes the selection text as an output command,
+/// rather than through `LabelSelectionState` itself.
+pub(super) struct SelectionCapture {
+    selected_text: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    secondary_click: Option<egui::Pos2>,
+}
+
+impl SelectionCapture {
+    pub(super) fn new() -> Self {
+        let selected_text = std::sync::Arc::new(std::sync::Mutex::new(None));
+        Self {
+            selected_text,
+            secondary_click: None,
+        }
+    }
+
+    fn secondary_click(&self) -> Option<egui::Pos2> {
+        self.secondary_click
+    }
+}
+
+impl egui::Plugin for SelectionCapture {
+    fn debug_name(&self) -> &'static str {
+        "MessageSelectionCapture"
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::TextSelectionSettled(text) = command
+                && let Ok(mut selected_text) = self.selected_text.lock()
+            {
+                *selected_text = Some(text.clone());
+            }
+        }
+    }
+
+    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.secondary_click = None;
+        for event in &input.events {
+            if let egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed: false,
+                ..
+            } = event
+            {
+                self.secondary_click = Some(*pos);
+            }
+        }
+        // egui's label selection treats any pointer press as a possible text
+        // selection gesture. Keep right-click for the app's message menu, but
+        // don't let it move or clear the active text selection.
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Secondary,
+                    ..
+                }
+            )
+        });
+    }
+}
+
+fn context_selection(ctx: &egui::Context) -> Option<String> {
+    if !ctx
+        .plugin::<egui::text_selection::LabelSelectionState>()
+        .lock()
+        .has_selection()
+    {
+        return None;
+    }
+    ctx.plugin::<SelectionCapture>()
+        .lock()
+        .selected_text
+        .lock()
+        .ok()
+        .and_then(|text| text.clone())
+}
+
+fn context_secondary_click(ctx: &egui::Context) -> Option<egui::Pos2> {
+    ctx.plugin_opt::<SelectionCapture>()?
+        .lock()
+        .secondary_click()
 }
 
 /// Caches measured card heights per post so off-screen cards can be skipped
@@ -368,12 +464,19 @@ impl App {
                         match message_card(ui, root, false, own, images, markdown, load_images) {
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
-                            MessageAction::ShowThreadMenu { pos } => {
+                            MessageAction::ShowThreadMenu {
+                                pos,
+                                copy_text,
+                                copy_link,
+                                message,
+                            } => {
                                 if let Some(channel_id) = reply_channel.as_deref() {
                                     menu_request = Some(ThreadMenu {
                                         post_id: root.id.to_string(),
                                         channel_id: channel_id.to_owned(),
-                                        message: root.message.to_string(),
+                                        copy_text,
+                                        copy_link,
+                                        message,
                                         can_open_thread: false,
                                         pos,
                                         fresh: true,
@@ -443,12 +546,19 @@ impl App {
                         match action {
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
-                            MessageAction::ShowThreadMenu { pos } => {
+                            MessageAction::ShowThreadMenu {
+                                pos,
+                                copy_text,
+                                copy_link,
+                                message,
+                            } => {
                                 if let Some(channel_id) = reply_channel.as_deref() {
                                     menu_request = Some(ThreadMenu {
                                         post_id: post.id.to_string(),
                                         channel_id: channel_id.to_owned(),
-                                        message: post.message.to_string(),
+                                        copy_text,
+                                        copy_link,
+                                        message,
                                         can_open_thread: false,
                                         pos,
                                         fresh: true,
@@ -723,11 +833,18 @@ impl App {
                         );
                         match action {
                             MessageAction::OpenThread => open_thread = Some(post.id.to_string()),
-                            MessageAction::ShowThreadMenu { pos } => {
+                            MessageAction::ShowThreadMenu {
+                                pos,
+                                copy_text,
+                                copy_link,
+                                message,
+                            } => {
                                 menu_request = Some(ThreadMenu {
                                     post_id: post.id.to_string(),
                                     channel_id: channel_id.to_owned(),
-                                    message: post.message.to_string(),
+                                    copy_text,
+                                    copy_link,
+                                    message,
                                     can_open_thread: true,
                                     pos,
                                     fresh: true,
@@ -1220,14 +1337,9 @@ fn message_card(
     // Message text is made of selectable labels, which sense clicks themselves
     // and therefore consume a right click. The raw pointer is inspected instead:
     // a secondary click anywhere on the card belongs to the message.
-    let secondary_click = ui.input(|input| {
-        input
-            .pointer
-            .button_clicked(egui::PointerButton::Secondary)
-            .then(|| input.pointer.interact_pos())
-            .flatten()
-    });
+    let secondary_click = context_secondary_click(ui.ctx());
     let mut action = MessageAction::None;
+    let mut context_link = None;
     ui.push_id(&post.id, |ui| {
         let fill = if is_own {
             ui.visuals().selection.bg_fill.gamma_multiply(0.48)
@@ -1249,7 +1361,7 @@ fn message_card(
                         .on_hover_text(display::format_full_local(post.create_at));
                 });
                 let blocks = markdown.get_or_parse(&post.message);
-                markdown::render_blocks(ui, &blocks);
+                context_link = markdown::render_blocks(ui, &blocks, secondary_click);
                 for file in &post.metadata.files {
                     ui.add_space(4.0);
                     if file.is_displayable_image() {
@@ -1273,7 +1385,14 @@ fn message_card(
                 }
             });
         if let Some(pos) = secondary_click.filter(|pos| card.response.rect.contains(*pos)) {
-            action = MessageAction::ShowThreadMenu { pos };
+            let copy_text =
+                context_selection(ui.ctx()).filter(|text| post.message.contains(text.as_str()));
+            action = MessageAction::ShowThreadMenu {
+                pos,
+                copy_text,
+                copy_link: context_link,
+                message: post.message.to_string(),
+            };
         }
     });
     action
@@ -1502,7 +1621,14 @@ fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Op
                     if current.can_open_thread && ui.button("Open thread").clicked() {
                         open_thread.set(true);
                     }
-                    if ui.button("Copy message").clicked() {
+                    let copy_label = if current.copy_link.is_some() {
+                        "Copy link"
+                    } else if current.copy_text.is_some() {
+                        "Copy"
+                    } else {
+                        "Copy message"
+                    };
+                    if ui.button(copy_label).clicked() {
                         copy_text.set(true);
                     }
                 });
@@ -1518,8 +1644,10 @@ fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Op
         return menu.take().map(|menu| menu.post_id);
     }
     if copy_text.get() {
-        if let Some(menu) = menu.take() {
-            ctx.copy_text(menu.message);
+        if let Some(menu) = menu.take()
+            && let Some(text) = menu.copy_link.or(menu.copy_text).or(Some(menu.message))
+        {
+            ctx.copy_text(text);
         }
         return None;
     }
@@ -1544,14 +1672,14 @@ mod tests {
             id: "post-1".to_owned().into(),
             user_id: "user-1".to_owned().into(),
             channel_id: "channel-1".to_owned().into(),
-            message: "Привет".to_owned().into(),
+            message: "Hello".to_owned().into(),
             create_at: 1_700_000_000_000,
             root_id: String::new().into(),
             reply_count,
             file_ids: Vec::new(),
             metadata: crate::mattermost::PostMetadata::default(),
             post_type: String::new(),
-            username: "Алиса".to_owned().into(),
+            username: "Alice".to_owned().into(),
         }
     }
 
@@ -1653,6 +1781,7 @@ mod tests {
         images: &mut ImageCache,
         load_images: bool,
     ) -> (Vec<RenderedText>, MessageAction, Option<String>) {
+        ctx.add_plugin(SelectionCapture::new());
         let mut markdown = MarkdownCache::default();
         let action = std::cell::RefCell::new(MessageAction::None);
         let output = ctx.run_test_ui(raw_input(events), |ctx| {
@@ -1951,11 +2080,88 @@ mod tests {
         let ctx = egui::Context::default();
         let post = sample_post(0);
         let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
-        let pos = text_rect(&texts, "Привет").left_center();
+        let pos = text_rect(&texts, "Hello").left_center();
         message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
         message_frame(&ctx, &post, true, vec![secondary(pos, true)]);
         let (_, action, _) = message_frame(&ctx, &post, true, vec![secondary(pos, false)]);
-        assert_eq!(action, MessageAction::ShowThreadMenu { pos });
+        assert_eq!(
+            action,
+            MessageAction::ShowThreadMenu {
+                pos,
+                copy_text: None,
+                copy_link: None,
+                message: "Hello".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn right_click_without_selection_or_link_offers_copy_message_for_replies() {
+        let ctx = egui::Context::default();
+        let post = sample_post(0);
+        let (texts, _, _) = message_frame(&ctx, &post, false, Vec::new());
+        let pos = text_rect(&texts, "Hello").center();
+        message_frame(&ctx, &post, false, vec![egui::Event::PointerMoved(pos)]);
+        message_frame(&ctx, &post, false, vec![secondary(pos, true)]);
+        let (_, action, _) = message_frame(&ctx, &post, false, vec![secondary(pos, false)]);
+        assert_eq!(
+            action,
+            MessageAction::ShowThreadMenu {
+                pos,
+                copy_text: None,
+                copy_link: None,
+                message: "Hello".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn right_clicking_a_hyperlink_requests_a_link_copy_menu() {
+        let ctx = egui::Context::default();
+        let mut post = sample_post(0);
+        post.message = "[Docs](https://example.com/docs)".to_owned().into();
+        let (texts, _, _) = message_frame(&ctx, &post, false, Vec::new());
+        let pos = text_rect(&texts, "Docs").center();
+        message_frame(&ctx, &post, false, vec![egui::Event::PointerMoved(pos)]);
+        message_frame(&ctx, &post, false, vec![secondary(pos, true)]);
+        let (_, action, _) = message_frame(&ctx, &post, false, vec![secondary(pos, false)]);
+        assert_eq!(
+            action,
+            MessageAction::ShowThreadMenu {
+                pos,
+                copy_text: None,
+                copy_link: Some("https://example.com/docs".to_owned()),
+                message: "[Docs](https://example.com/docs)".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn right_click_after_selecting_text_carries_only_that_selection() {
+        let ctx = egui::Context::default();
+        let post = sample_post(0);
+        let (texts, _, _) = message_frame(&ctx, &post, false, Vec::new());
+        let rect = text_rect(&texts, "Hello");
+        let from = rect.left_center() + egui::vec2(1.0, 0.0);
+        let to = rect.right_center() - egui::vec2(1.0, 0.0);
+        message_frame(&ctx, &post, false, vec![egui::Event::PointerMoved(from)]);
+        message_frame(&ctx, &post, false, vec![primary(from, true)]);
+        message_frame(&ctx, &post, false, vec![egui::Event::PointerMoved(to)]);
+        message_frame(&ctx, &post, false, vec![primary(to, false)]);
+        message_frame(&ctx, &post, false, vec![egui::Event::PointerMoved(to)]);
+        message_frame(&ctx, &post, false, vec![secondary(to, true)]);
+        let (_, action, _) = message_frame(&ctx, &post, false, vec![secondary(to, false)]);
+        assert_eq!(
+            action,
+            MessageAction::ShowThreadMenu {
+                pos: to,
+                copy_text: Some("Hello".to_owned()),
+                copy_link: None,
+                message: "Hello".to_owned(),
+            }
+        );
+        let (_, _, copied) = message_frame(&ctx, &post, false, vec![egui::Event::Copy]);
+        assert_eq!(copied.as_deref(), Some("Hello"));
     }
 
     /// Message text stays selectable: dragging over it and pressing Ctrl+C copies
@@ -1965,7 +2171,7 @@ mod tests {
         let ctx = egui::Context::default();
         let post = sample_post(0);
         let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
-        let rect = text_rect(&texts, "Привет");
+        let rect = text_rect(&texts, "Hello");
         let from = rect.left_center() + egui::vec2(1.0, 0.0);
         let to = rect.right_center() - egui::vec2(1.0, 0.0);
         message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(from)]);
@@ -1973,7 +2179,7 @@ mod tests {
         message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(to)]);
         message_frame(&ctx, &post, true, vec![primary(to, false)]);
         let (_, _, copied) = message_frame(&ctx, &post, true, vec![egui::Event::Copy]);
-        assert_eq!(copied.as_deref(), Some("Привет"));
+        assert_eq!(copied.as_deref(), Some("Hello"));
     }
 
     /// The reply count button must keep receiving its own left clicks.
@@ -1993,7 +2199,9 @@ mod tests {
         Some(ThreadMenu {
             post_id: "post-1".to_owned(),
             channel_id: "channel-1".to_owned(),
-            message: "Привет".to_owned(),
+            copy_text: Some("Hello".to_owned()),
+            copy_link: None,
+            message: "Hello".to_owned(),
             can_open_thread: true,
             pos: egui::pos2(80.0, 80.0),
             fresh: true,
@@ -2038,18 +2246,19 @@ mod tests {
     }
 
     #[test]
-    fn the_message_menu_copies_the_whole_message() {
+    fn the_message_menu_copies_only_the_selected_text() {
         let ctx = egui::Context::default();
         let mut menu = sample_menu();
+        menu.as_mut().unwrap().copy_text = Some("Hello".to_owned());
         let texts = open_menu(&ctx, &mut menu);
-        assert!(has_text(&texts, "Copy message"), "{texts:?}");
+        assert!(has_text(&texts, "Copy"), "{texts:?}");
 
-        let center = text_rect(&texts, "Copy message").center();
+        let center = text_rect(&texts, "Copy").center();
         menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
         menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
         let (_, opened, copied) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
         assert!(opened.is_none(), "copying must not open the thread");
-        assert_eq!(copied.as_deref(), Some("Привет"));
+        assert_eq!(copied.as_deref(), Some("Hello"));
         assert!(menu.is_none(), "the menu must close after the click");
     }
 
@@ -2057,6 +2266,7 @@ mod tests {
     fn thread_message_menu_allows_copy_without_open_thread() {
         let ctx = egui::Context::default();
         let mut menu = sample_menu();
+        menu.as_mut().unwrap().copy_text = None;
         menu.as_mut().unwrap().can_open_thread = false;
         let texts = open_menu(&ctx, &mut menu);
         assert!(!has_text(&texts, "Open thread"), "{texts:?}");
@@ -2067,8 +2277,33 @@ mod tests {
         menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
         let (_, opened, copied) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
         assert!(opened.is_none());
-        assert_eq!(copied.as_deref(), Some("Привет"));
+        assert_eq!(copied.as_deref(), Some("Hello"));
         assert!(menu.is_none());
+    }
+
+    #[test]
+    fn message_menu_labels_the_fallback_as_copy_message() {
+        let ctx = egui::Context::default();
+        let mut menu = sample_menu();
+        menu.as_mut().unwrap().copy_text = None;
+        let texts = open_menu(&ctx, &mut menu);
+        assert!(has_text(&texts, "Copy message"), "{texts:?}");
+        assert!(menu.is_some());
+    }
+
+    #[test]
+    fn message_menu_copies_the_link_instead_of_selected_text() {
+        let ctx = egui::Context::default();
+        let mut menu = sample_menu();
+        menu.as_mut().unwrap().copy_link = Some("https://example.com/path".to_owned());
+        let texts = open_menu(&ctx, &mut menu);
+        assert!(has_text(&texts, "Copy link"), "{texts:?}");
+
+        let center = text_rect(&texts, "Copy link").center();
+        menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+        menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+        let (_, _, copied) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+        assert_eq!(copied.as_deref(), Some("https://example.com/path"));
     }
 
     #[test]

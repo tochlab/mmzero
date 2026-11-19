@@ -123,6 +123,7 @@ impl App {
         install_navigation_fonts(&cc.egui_ctx);
         apply_font_size(&cc.egui_ctx, values.font_size);
         apply_theme(&cc.egui_ctx, values.theme);
+        cc.egui_ctx.add_plugin(chat::SelectionCapture::new());
 
         let mut state = AppState::new(values.url.clone(), values.username.clone());
         state.preferred_team_id = values.team_id.clone();

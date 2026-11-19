@@ -84,7 +84,12 @@ fn parse_line_block(line: &str) -> Block {
 }
 
 /// Draws an already-parsed message.
-pub fn render_blocks(ui: &mut egui::Ui, blocks: &[Block]) {
+pub fn render_blocks(
+    ui: &mut egui::Ui,
+    blocks: &[Block],
+    context_click: Option<egui::Pos2>,
+) -> Option<String> {
+    let mut context_link = None;
     for block in blocks {
         match block {
             Block::Blank => ui.add_space(4.0),
@@ -113,20 +118,27 @@ pub fn render_blocks(ui: &mut egui::Ui, blocks: &[Block]) {
                             .color(ui.visuals().weak_text_color())
                             .strong(),
                     );
-                    render_spans(ui, spans, Some(ui.visuals().weak_text_color()), false);
+                    render_spans(
+                        ui,
+                        spans,
+                        Some(ui.visuals().weak_text_color()),
+                        false,
+                        context_click,
+                        &mut context_link,
+                    );
                 });
             }
             Block::ListItem(spans) => {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.label("• ");
-                    render_spans(ui, spans, None, false);
+                    render_spans(ui, spans, None, false, context_click, &mut context_link);
                 });
             }
             Block::Paragraph(spans) => {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    render_spans(ui, spans, None, false);
+                    render_spans(ui, spans, None, false, context_click, &mut context_link);
                 });
             }
             Block::Plain(text) => {
@@ -137,6 +149,7 @@ pub fn render_blocks(ui: &mut egui::Ui, blocks: &[Block]) {
             Block::Code(code) => render_code_block(ui, code),
         }
     }
+    context_link
 }
 
 struct MarkdownEntry {
@@ -446,7 +459,14 @@ fn list_item(line: &str) -> Option<&str> {
     None
 }
 
-fn render_spans(ui: &mut egui::Ui, spans: &[Inline], color: Option<egui::Color32>, strong: bool) {
+fn render_spans(
+    ui: &mut egui::Ui,
+    spans: &[Inline],
+    color: Option<egui::Color32>,
+    strong: bool,
+    context_click: Option<egui::Pos2>,
+    context_link: &mut Option<String>,
+) {
     for span in spans {
         match span {
             Inline::Text(text) => {
@@ -484,7 +504,10 @@ fn render_spans(ui: &mut egui::Ui, spans: &[Inline], color: Option<egui::Color32
                 ui.label(egui::RichText::new(text).code());
             }
             Inline::Link { text, url } => {
-                ui.hyperlink_to(text, url);
+                let response = ui.add(egui::Hyperlink::from_label_and_url(text, url));
+                if context_click.is_some_and(|pos| response.rect.contains(pos)) {
+                    *context_link = Some(url.clone());
+                }
             }
         }
     }
