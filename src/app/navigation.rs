@@ -225,10 +225,14 @@ impl App {
                 }
 
                 ui.add_space(6.0);
-                if ui::keyboard_available(ui) && search_shortcut_pressed(ui.ctx()) {
+                if self.profile_card.is_none()
+                    && ui::keyboard_available(ui)
+                    && search_shortcut_pressed(ui.ctx())
+                {
                     self.focus_search = true;
                     // The message menu is not an egui popup, so close it here.
                     self.thread_menu = None;
+                    self.profile_card = None;
                 }
                 let search_response = ui.add(
                     egui::TextEdit::singleline(&mut self.navigation_search)
@@ -293,11 +297,14 @@ impl App {
                 let list_focused = ui
                     .ctx()
                     .memory(|memory| memory.has_focus(conversation_list_id()));
-                let list_keys_active = ui::keyboard_available(ui)
+                let profile_card_open = self.profile_card.is_some();
+                let list_keys_active = !profile_card_open
+                    && ui::keyboard_available(ui)
                     && (list_focused
                         || (ui.rect_contains_pointer(area) && !text_input_has_focus(ui.ctx())));
                 let keys = self.navigate_conversations(ui, &rows, list_keys_active);
-                let key_scrolled = ui::keyboard_scroll_in(ui, area, area.height());
+                let key_scrolled =
+                    !profile_card_open && ui::keyboard_scroll_in(ui, area, area.height());
                 let mut clicked_row = None;
                 egui::ScrollArea::vertical()
                     .id_salt(("conversation-list", filter))
@@ -363,10 +370,12 @@ impl App {
             self.handle_action(Action::LoadMoreThreads);
         }
         if let Some(channel_id) = channel_to_load {
+            self.profile_card = None;
             self.focus_composer = true;
             self.handle_action(Action::LoadPosts(channel_id));
         }
         if let Some(thread) = thread_to_open {
+            self.profile_card = None;
             self.focus_composer = true;
             self.open_thread(thread);
         }

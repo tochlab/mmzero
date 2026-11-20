@@ -76,6 +76,24 @@ impl App {
         });
     }
 
+    /// Starts a profile lookup for a clicked author. Requests are not registered
+    /// as a replaceable task: several authors can be clicked in quick
+    /// succession, and the bounded cache rejects duplicate lookups. A result
+    /// that arrives after logout is discarded by the session generation check.
+    pub(super) fn load_user_profile(&mut self, user_id: String) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        if !self.profiles.begin_load(&user_id) {
+            return;
+        }
+        let events = self.sender();
+        self.runtime.spawn(async move {
+            let result = api.user_profile(&user_id).await;
+            events.send(UiEvent::UserProfileLoaded { user_id, result });
+        });
+    }
+
     pub(super) fn login(&mut self) {
         let url = self.state.server_url.clone();
         let username = self.state.username.clone();
@@ -415,6 +433,7 @@ impl App {
     /// Opens a thread from the threads list: switches the central channel to
     /// the one the thread belongs to, then shows the thread panel.
     pub(super) fn open_thread(&mut self, thread: UserThread) {
+        self.profile_card = None;
         let root_id = thread.id.clone();
         let channel_id = thread.post.channel_id.clone();
         if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
@@ -522,6 +541,10 @@ impl App {
         self.mention_error_at = None;
         self.mention_generation = self.mention_generation.wrapping_add(1);
         self.mention_input = crate::ui::MentionInputState::default();
+        self.direct_chat_request_id = self.direct_chat_request_id.wrapping_add(1);
+        self.cancel_task(TaskKind::DirectChat);
+        self.profiles.clear();
+        self.profile_card = None;
         self.previews.clear();
         self.close_image_viewer();
         self.images.clear();

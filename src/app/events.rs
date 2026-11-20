@@ -67,6 +67,7 @@ pub(super) enum TaskKind {
     Unread,
     Navigation,
     Mentions,
+    DirectChat,
 }
 
 impl TaskKind {
@@ -82,7 +83,8 @@ impl TaskKind {
             | Self::TrayThreads
             | Self::RefreshPosts
             | Self::Unread
-            | Self::Navigation => None,
+            | Self::Navigation
+            | Self::DirectChat => None,
             Self::Mentions => None,
         }
     }
@@ -162,6 +164,70 @@ impl App {
                 continue;
             }
             if self.state.api.is_none() && !retains_without_session(&event) {
+                continue;
+            }
+            if let UiEvent::UserProfileLoaded { user_id, result } = event {
+                match result {
+                    Ok(profile) => self.profiles.complete(&user_id, profile),
+                    Err(error) if error.is_unauthorized() => {
+                        let actions = self.state.expire_session();
+                        self.handle_actions(actions);
+                    }
+                    Err(_) => self.profiles.fail(&user_id),
+                }
+                continue;
+            }
+            if let UiEvent::DirectChatOpened { request_id, .. } = &event
+                && *request_id != self.direct_chat_request_id
+            {
+                continue;
+            }
+            if let UiEvent::DirectChatOpened {
+                author_name,
+                result,
+                ..
+            } = event
+            {
+                self.profile_card = None;
+                match result {
+                    Ok(mut channel) => {
+                        let channel_id = channel.id.clone();
+                        // The freshly returned channel has no peer label; set it
+                        // so the direct-chat header shows the full name at once,
+                        // not a fallback until the next navigation refresh.
+                        channel.peer_name = Some(author_name.clone());
+                        if !self
+                            .state
+                            .direct_channels
+                            .iter()
+                            .any(|existing| existing.id == channel_id)
+                        {
+                            self.state.direct_channels.push(channel);
+                            self.state.rebuild_labels_and_sort();
+                        } else if let Some(existing) = self
+                            .state
+                            .direct_channels
+                            .iter_mut()
+                            .find(|existing| existing.id == channel_id)
+                        {
+                            existing.peer_name = Some(author_name.clone());
+                            self.state.rebuild_labels_and_sort();
+                        }
+                        self.state.close_thread();
+                        self.state
+                            .set_status(format!("Opened direct chat with {author_name}"));
+                        self.focus_composer = true;
+                        self.load_posts(channel_id);
+                    }
+                    Err(error) if error.is_unauthorized() => {
+                        let actions = self.state.expire_session();
+                        self.handle_actions(actions);
+                    }
+                    Err(error) => {
+                        self.state
+                            .set_error_status(format!("Could not open direct chat: {error}"));
+                    }
+                }
                 continue;
             }
             if let UiEvent::MentionUsersLoaded { generation, result } = event {

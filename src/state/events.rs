@@ -12,6 +12,15 @@ pub enum UiEvent {
         generation: u64,
         result: Result<Vec<MentionUser>, ApiError>,
     },
+    UserProfileLoaded {
+        user_id: String,
+        result: Result<UserProfile, ApiError>,
+    },
+    DirectChatOpened {
+        request_id: u64,
+        author_name: String,
+        result: Result<Channel, ApiError>,
+    },
     PostsLoaded(Result<(u64, PostsPage), ApiError>),
     PostsRefreshed(Result<(u64, u64, PostsPage), ApiError>),
     PostSent(Result<Post, ApiError>, String, String, Vec<PathBuf>),
@@ -215,6 +224,10 @@ impl AppState {
                 Err(error) => actions.extend(self.handle_api_error(&error)),
             },
             UiEvent::MentionUsersLoaded { .. } => {}
+            // Profiles are cached by the app shell before the event reaches the
+            // state machine; they do not affect the session state.
+            UiEvent::UserProfileLoaded { .. } => {}
+            UiEvent::DirectChatOpened { .. } => {}
             UiEvent::PostsLoaded(result) => match result {
                 Ok((generation, page)) if generation == self.data_generation => {
                     let newest_post = newest_post_at(&page.posts);

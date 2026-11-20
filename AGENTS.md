@@ -70,7 +70,8 @@ The agreed first-version target is one server, team switching, channels the user
 - `src/app/session.rs` — sign-in/sign-out and all outgoing requests: teams, history, threads, read state, and message sending (upload files first, then create the post).
 - `src/app/realtime.rs` — WebSocket loop, reconnection with backoff, and loading missing message authors.
 - `src/app/navigation.rs` — conversation list, filters, keyboard cursor, and panel geometry.
-- `src/app/chat.rs` — channel history, thread screen, composer, message card, context menu, attachment chips, and temporary PNGs for clipboard images.
+- `src/app/chat.rs` — channel history, thread screen, composer, message card, author profile card, context menu, attachment chips, and temporary PNGs for clipboard images.
+- `src/app/profiles.rs` — bounded cache for author profile cards: hover-triggered lookups, concurrent-request limit, retry cooldown, and eviction.
 - `src/app/chrome.rs` — header, sign-in form, theme, fonts, settings persistence, and window geometry.
 - `src/ui.rs` — keyboard scrolling, text input, composer panel ID, and clipboard image insertion.
 - `src/settings.rs` — INI reading, validation, and atomic writing.

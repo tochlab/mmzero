@@ -4,6 +4,8 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use reqwest::{StatusCode, Url};
+
+use super::models::{User, UserStatus};
 fn test_post(user_id: &str, create_at: i64, post_type: &str, root_id: &str) -> Post {
     Post {
         id: format!("{user_id}-{create_at}").into(),
@@ -1130,6 +1132,155 @@ mod test_server {
         assert_eq!(out, body);
     }
     #[tokio::test]
+    async fn user_profile_fetches_profile_and_presence_in_parallel() {
+        let (base, captured) = serve_capturing(
+            [
+                Response::ok(
+                    serde_json::json!({
+                        "id": "u1",
+                        "username": "alice",
+                        "first_name": "Alice",
+                        "last_name": "Example"
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                Response::ok(
+                    serde_json::json!({"status": "online", "manual": false})
+                        .to_string()
+                        .into_bytes(),
+                ),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let profile = client.user_profile("u1").await.unwrap();
+
+        assert_eq!(profile.id, "u1");
+        assert_eq!(profile.author_name, "Alice Example");
+        assert_eq!(profile.status.unwrap().status, "online");
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let targets = requests
+            .iter()
+            .filter_map(|request| {
+                let request = String::from_utf8_lossy(request);
+                request
+                    .lines()
+                    .next()?
+                    .split_whitespace()
+                    .nth(1)
+                    .map(str::to_owned)
+            })
+            .collect::<Vec<_>>();
+        assert!(targets.iter().any(|target| target == "/api/v4/users/u1"));
+        assert!(
+            targets
+                .iter()
+                .any(|target| target == "/api/v4/users/u1/status")
+        );
+    }
+
+    #[tokio::test]
+    async fn user_profile_keeps_identity_when_presence_is_unavailable() {
+        let base = serve(
+            [
+                Response::ok(
+                    serde_json::json!({"id": "u1", "username": "alice"})
+                        .to_string()
+                        .into_bytes(),
+                ),
+                Response::ok(Vec::new()).with_status("404 Not Found"),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+
+        let profile = client.user_profile("u1").await.unwrap();
+        assert_eq!(profile.username, "alice");
+        assert!(profile.status.is_none());
+    }
+
+    #[tokio::test]
+    async fn user_profile_does_not_hide_expired_session_on_presence_request() {
+        let base = serve(
+            [
+                Response::ok(
+                    serde_json::json!({"id": "u1", "username": "alice"})
+                        .to_string()
+                        .into_bytes(),
+                ),
+                Response::ok(Vec::new()).with_status("401 Unauthorized"),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+
+        assert!(matches!(
+            client.user_profile("u1").await,
+            Err(ApiError::Unauthorized)
+        ));
+    }
+
+    #[tokio::test]
+    async fn direct_channel_posts_both_user_ids_to_mattermost() {
+        let channel = serde_json::json!({
+            "id": "dm-channel",
+            "name": "aaa__me",
+            "display_name": "Alice Example",
+            "type": "D"
+        })
+        .to_string();
+        let (base, captured) = serve_capturing([Response::ok(channel.into_bytes())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        let channel = client.direct_channel("aaa").await.unwrap();
+        assert_eq!(channel.id, "dm-channel");
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(request.starts_with("POST /api/v4/channels/direct "));
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let user_ids: Vec<String> = serde_json::from_str(body).unwrap();
+        // The current user id ("me") must sort after the peer, so this
+        // assertion fails unless the client normalizes the order.
+        assert_eq!(user_ids, ["aaa", "me"]);
+    }
+
+    #[tokio::test]
+    async fn direct_channel_title_uses_full_name_not_nickname() {
+        let channels = serde_json::json!([{
+            "id": "dm",
+            "name": "me__peer",
+            "type": "D"
+        }])
+        .to_string();
+        let users = serde_json::json!([{
+            "id": "peer",
+            "username": "peerlogin",
+            "nickname": "Pee",
+            "first_name": "Peer",
+            "last_name": "Example"
+        }])
+        .to_string();
+        let base = serve(
+            [
+                Response::ok(channels.into_bytes()),
+                Response::ok(users.into_bytes()),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+
+        let channels = client.direct_channels().await.unwrap();
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].peer_name.as_deref(), Some("Peer Example"));
+    }
+
+    #[tokio::test]
     async fn json_calls_still_have_a_whole_request_bound() {
         let body = vec![b'x'; 8];
         let base = serve(
@@ -1322,6 +1473,42 @@ mod test_server {
     }
 
     #[tokio::test]
+    async fn hydrated_message_uses_full_name_over_server_post_username() {
+        let user_json = serde_json::json!([{
+            "id": "u1",
+            "username": "alice-login",
+            "nickname": "Ali",
+            "first_name": "Alice",
+            "last_name": "Example"
+        }])
+        .to_string();
+        let base = serve([Response::ok(user_json.into_bytes())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+        let mut post = test_post("u1", 1, "", "");
+        post.username = "@server-provided-name".into();
+
+        let hydrated = client.hydrate_post(post).await.unwrap();
+        assert_eq!(hydrated.username, "Alice Example");
+    }
+
+    #[tokio::test]
+    async fn message_author_cache_uses_username_when_full_name_is_missing() {
+        let user_json = serde_json::json!([{
+            "id": "u1",
+            "username": "alice-login",
+            "nickname": "Ali"
+        }])
+        .to_string();
+        let base = serve([Response::ok(user_json.into_bytes())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+        let mut post = test_post("u1", 1, "", "");
+        post.username = "server-name".into();
+
+        let hydrated = client.hydrate_post(post).await.unwrap();
+        assert_eq!(hydrated.username, "alice-login");
+    }
+
+    #[tokio::test]
     async fn mention_users_loads_channel_members_and_profile_fields() {
         let members = serde_json::json!([
             {"user_id":"u2"},
@@ -1351,6 +1538,116 @@ mod test_server {
         let requests = requests.lock().unwrap();
         assert!(String::from_utf8_lossy(&requests[0]).contains("page=0&per_page=200"));
         assert!(String::from_utf8_lossy(&requests[1]).starts_with("POST /api/v4/users/ids"));
+    }
+
+    #[test]
+    fn user_profile_combines_identity_presence_and_custom_status() {
+        let user: User = serde_json::from_value(serde_json::json!({
+            "id": "u1",
+            "username": "alice",
+            "first_name": "Alice",
+            "last_name": "Example",
+            "nickname": "Ali",
+            "position": "Engineer",
+            "email": "alice@example.org",
+            "locale": "en",
+            "roles": "system_user system_admin",
+            "auth_service": "ldap",
+            "create_at": 1_700_000_000_000i64,
+            "update_at": 1_700_000_100_000i64,
+            "delete_at": 0,
+            "timezone": {
+                "useAutomaticTimezone": "true",
+                "manualTimezone": "Europe/Berlin",
+                "automaticTimezone": "Europe/Paris"
+            },
+            "props": {
+                "customStatus": "{\"emoji\":\"calendar\",\"text\":\"In a meeting\",\"expires_at\":\"2999-01-01T00:00:00Z\"}"
+            }
+        }))
+        .unwrap();
+        let status: UserStatus = serde_json::from_value(serde_json::json!({
+            "user_id": "u1",
+            "status": "dnd",
+            "manual": true,
+            "last_activity_at": 1_700_000_200_000i64,
+            "dnd_end_time": 1_700_000_300i64
+        }))
+        .unwrap();
+
+        let profile = user.into_user_profile(Some(status));
+        assert_eq!(profile.author_name, "Alice Example");
+        assert_eq!(profile.position, "Engineer");
+        assert_eq!(profile.email, "alice@example.org");
+        assert_eq!(profile.timezone, "Europe/Paris");
+        let custom = profile.custom_status.unwrap();
+        assert_eq!(custom.emoji, "calendar");
+        assert_eq!(custom.text, "In a meeting");
+        let presence = profile.status.unwrap();
+        assert_eq!(presence.status, "dnd");
+        assert!(presence.manual);
+        assert_eq!(presence.last_activity_at, 1_700_000_200_000);
+        assert_eq!(presence.dnd_end_time, 1_700_000_300);
+    }
+
+    #[test]
+    fn user_profile_uses_manual_timezone_and_skips_empty_custom_status() {
+        let user: User = serde_json::from_value(serde_json::json!({
+            "id": "u1",
+            "username": "alice",
+            "timezone": {
+                "useAutomaticTimezone": "false",
+                "manualTimezone": "Europe/Berlin",
+                "automaticTimezone": "Europe/Paris"
+            },
+            "props": {"customStatus": "{\"emoji\":\"\",\"text\":\"\"}"}
+        }))
+        .unwrap();
+
+        let profile = user.into_user_profile(None);
+        assert_eq!(profile.timezone, "Europe/Berlin");
+        assert!(profile.status.is_none());
+        assert!(profile.custom_status.is_none());
+    }
+
+    #[test]
+    fn message_author_name_prefers_full_name_then_username_then_nickname() {
+        let user: User = serde_json::from_value(serde_json::json!({
+            "id": "u1",
+            "username": "alice-login",
+            "nickname": "Ali",
+            "first_name": " Alice ",
+            "last_name": "Example "
+        }))
+        .unwrap();
+        assert_eq!(user.message_author_name(), "Alice Example");
+
+        let user: User = serde_json::from_value(serde_json::json!({
+            "id": "u1",
+            "username": " alice-login ",
+            "nickname": "Ali"
+        }))
+        .unwrap();
+        assert_eq!(user.message_author_name(), "alice-login");
+
+        let user: User = serde_json::from_value(serde_json::json!({
+            "id": "u1",
+            "nickname": " Ali "
+        }))
+        .unwrap();
+        assert_eq!(user.message_author_name(), "Ali");
+
+        let user: User = serde_json::from_value(serde_json::json!({
+            "id": "u1",
+            "first_name": "Alice",
+            "username": "alice-login",
+            "nickname": "Ali"
+        }))
+        .unwrap();
+        assert_eq!(user.message_author_name(), "Alice");
+
+        let user: User = serde_json::from_value(serde_json::json!({"id": "u1"})).unwrap();
+        assert_eq!(user.message_author_name(), "Unknown user");
     }
 
     #[tokio::test]

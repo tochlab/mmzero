@@ -13,8 +13,8 @@ use crate::mattermost::error::{ApiError, MAX_RETRIES, checked, decode, read_limi
 use crate::mattermost::models::{
     Channel, ChannelMember, ChannelUnread, ChannelUnreadResponse, FileAttachment, MentionUser,
     Post, PostList, PostsPage, SharedString, Team, ThreadPage, ThreadsPage, ThreadsResponse,
-    UnreadSnapshot, User, UserThread, count_unread_root_posts, intern_posts, thread_page,
-    unread_count,
+    UnreadSnapshot, User, UserProfile, UserStatus, UserThread, count_unread_root_posts,
+    intern_posts, thread_page, unread_count,
 };
 use crate::mattermost::realtime::clamp_post_message;
 
@@ -135,6 +135,9 @@ pub struct ApiClient {
     user_id: Option<String>,
     username: Option<String>,
     pub(crate) user_names: Arc<Mutex<HashMap<String, (SharedString, Instant)>>>,
+    /// Preferred labels for message authors (full name, then username, then
+    /// nickname). Kept separate from navigation labels, which use nicknames.
+    user_message_names: Arc<Mutex<HashMap<String, (SharedString, Instant)>>>,
     /// Serializes profile lookups so concurrent callers wait for each other's
     /// results instead of issuing duplicate requests for the same user.
     user_lookup_lock: Arc<tokio::sync::Mutex<()>>,
@@ -191,6 +194,7 @@ impl ApiClient {
             user_id: None,
             username: None,
             user_names: Arc::new(Mutex::new(HashMap::new())),
+            user_message_names: Arc::new(Mutex::new(HashMap::new())),
             user_lookup_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
@@ -249,7 +253,10 @@ impl ApiClient {
             previous.zeroize();
         }
         self.token = Some(Zeroizing::new(token));
-        self.user_id = Some(user.id);
+        let message_name = user.message_author_name();
+        let user_id = user.id;
+        self.user_id = Some(user_id.clone());
+        self.remember_message_name(&user_id, &message_name);
         self.username = Some(user.username);
         Ok(())
     }
@@ -268,18 +275,6 @@ impl ApiClient {
 
     pub fn user_id(&self) -> Option<&str> {
         self.user_id.as_deref()
-    }
-
-    fn user_name_shared(&self, user_id: &str) -> Option<SharedString> {
-        let mut names = lock_unpoisoned(&self.user_names);
-        let expired = names
-            .get(user_id)
-            .is_some_and(|(_, resolved)| resolved.elapsed() >= USER_NAME_TTL);
-        if expired {
-            names.remove(user_id);
-            return None;
-        }
-        names.get(user_id).map(|(name, _)| name.clone())
     }
 
     pub async fn teams(&self) -> Result<Vec<Team>, ApiError> {
@@ -356,11 +351,16 @@ impl ApiClient {
             return Err(error);
         }
         let names = lock_unpoisoned(&self.user_names).clone();
+        // Direct-chat titles use the message-author label (full name first),
+        // matching how message rows render the peer; group member names keep
+        // the nickname-priority display name.
+        let message_names = lock_unpoisoned(&self.user_message_names).clone();
         for channel in &mut channels {
             match channel.channel_type.as_str() {
                 "D" => {
                     if let Some(peer_id) = channel.peer_id(user_id) {
-                        channel.peer_name = names.get(peer_id).map(|(name, _)| name.to_string());
+                        channel.peer_name =
+                            message_names.get(peer_id).map(|(name, _)| name.to_string());
                     }
                 }
                 "G" => {
@@ -380,6 +380,20 @@ impl ApiClient {
             }
         }
         Ok(channels)
+    }
+
+    /// Returns the existing one-to-one direct channel for the current user and
+    /// `other_user_id`, creating it on the server when necessary.
+    pub async fn direct_channel(&self, other_user_id: &str) -> Result<Channel, ApiError> {
+        let current_user_id = self.current_user_id()?;
+        if other_user_id.is_empty() || other_user_id == current_user_id {
+            return Err(ApiError::Internal(
+                "a direct chat requires a different user".to_owned(),
+            ));
+        }
+        let mut user_ids = [current_user_id, other_user_id];
+        user_ids.sort_unstable();
+        self.post_json("channels/direct", &user_ids).await
     }
 
     /// Load the profiles of users who can be mentioned in a conversation.
@@ -468,6 +482,27 @@ impl ApiClient {
         Ok(users)
     }
 
+    /// Loads one user's full profile and, when the server provides it, their
+    /// current presence. Presence is decoration: a failed status request must
+    /// not hide the profile itself.
+    pub async fn user_profile(&self, user_id: &str) -> Result<UserProfile, ApiError> {
+        let profile_path = format!("users/{user_id}");
+        let status_path = format!("users/{user_id}/status");
+        let (profile, status) = tokio::join!(
+            self.get_json::<User>(&profile_path, &[]),
+            self.get_json::<UserStatus>(&status_path, &[])
+        );
+        let profile = profile?;
+        // A missing/unsupported presence endpoint should not suppress profile
+        // data, but an expired session must still be handled consistently.
+        let status = match status {
+            Ok(status) => Some(status),
+            Err(error) if error.is_unauthorized() => return Err(error),
+            Err(_) => None,
+        };
+        Ok(profile.into_user_profile(status))
+    }
+
     pub async fn mark_channel_viewed(
         &self,
         channel_id: &str,
@@ -516,31 +551,27 @@ impl ApiClient {
         }
         let user_ids = threads
             .iter()
-            .filter(|thread| thread.post.username.trim().is_empty())
+            .filter(|thread| !thread.post.user_id.is_empty())
             .map(|thread| thread.post.user_id.to_string())
             .collect::<HashSet<_>>();
         // Author names are only decoration: a failed lookup must not hide the
         // whole list, but an expired session still has to be reported.
-        if let Err(error) = self.resolve_users(&user_ids).await
+        if let Err(error) = self.resolve_message_authors(&user_ids).await
             && error.is_unauthorized()
         {
             return Err(error);
         }
         {
-            // One lock pass: keep server-provided names in the cache and fill
-            // every thread root from it, so a page does not take the lock once
-            // per post.
-            let mut names = lock_unpoisoned(&self.user_names);
+            // One lock pass fills every thread root from the message-author
+            // cache so a page does not take the lock once per post.
+            let names = lock_unpoisoned(&self.user_message_names);
             for thread in &mut threads {
-                if let Some(username) = trimmed_name(&thread.post.username) {
-                    names.insert(thread.post.user_id.to_string(), (username, Instant::now()));
-                }
                 thread.post.username = names
                     .get(thread.post.user_id.as_ref())
                     .map(|(name, _)| name.clone())
+                    .or_else(|| trimmed_name(&thread.post.username))
                     .unwrap_or_else(|| SharedString::from(crate::mattermost::UNKNOWN_USER));
             }
-            trim_user_names(&mut names);
         }
         // Thread roots in one page share author and channel ids; intern them
         // like the history page does so those fields are stored once.
@@ -1099,32 +1130,28 @@ impl ApiClient {
         }
         let user_ids = posts
             .iter()
-            .filter(|post| post.username.trim().is_empty())
+            .filter(|post| !post.user_id.is_empty())
             .map(|post| post.user_id.to_string())
             .collect::<HashSet<_>>();
         // Author names are decoration: a failed lookup leaves "Unknown user"
         // instead of hiding the whole history. An expired session is still
         // reported so the client can return to the login form.
-        if let Err(error) = self.resolve_users(&user_ids).await
+        if let Err(error) = self.resolve_message_authors(&user_ids).await
             && error.is_unauthorized()
         {
             return Err(error);
         }
         {
-            // One lock pass: keep server-provided names in the cache and fill
-            // every post from it, so a page does not take the lock once per
-            // post.
-            let mut names = lock_unpoisoned(&self.user_names);
+            // One lock pass fills every post from the message-author cache so
+            // a page does not take the lock once per post.
+            let names = lock_unpoisoned(&self.user_message_names);
             for post in &mut posts {
-                if let Some(username) = trimmed_name(&post.username) {
-                    names.insert(post.user_id.to_string(), (username, Instant::now()));
-                }
                 post.username = names
                     .get(post.user_id.as_ref())
                     .map(|(name, _)| name.clone())
+                    .or_else(|| trimmed_name(&post.username))
                     .unwrap_or_else(|| SharedString::from(crate::mattermost::UNKNOWN_USER));
             }
-            trim_user_names(&mut names);
         }
         self.hydrate_attachments(&mut posts).await?;
         // Mattermost's order is newest-first; render history chronologically.
@@ -1197,19 +1224,18 @@ impl ApiClient {
     }
 
     pub async fn hydrate_post(&self, mut post: Post) -> Result<Post, ApiError> {
-        if !post.username.trim().is_empty() {
-            self.remember_shared_user_name(post.user_id.as_ref(), post.username.clone());
-        } else {
-            if let Err(error) = self
-                .resolve_users(&HashSet::from([post.user_id.to_string()]))
+        let fallback_name = trimmed_name(&post.username);
+        if !post.user_id.is_empty()
+            && let Err(error) = self
+                .resolve_message_authors(&HashSet::from([post.user_id.to_string()]))
                 .await
-                && error.is_unauthorized()
-            {
-                return Err(error);
-            }
+            && error.is_unauthorized()
+        {
+            return Err(error);
         }
         post.username = self
-            .user_name_shared(post.user_id.as_ref())
+            .message_name_shared(post.user_id.as_ref())
+            .or(fallback_name)
             .unwrap_or_else(|| SharedString::from(crate::mattermost::UNKNOWN_USER));
         let mut posts = [post];
         self.hydrate_attachments(&mut posts).await?;
@@ -1309,23 +1335,33 @@ impl ApiClient {
         } else {
             self.username.clone().unwrap_or_default()
         };
-        self.remember_user_name(post.user_id.as_ref(), &username);
         post.username = self
-            .user_name_shared(post.user_id.as_ref())
+            .message_name_shared(post.user_id.as_ref())
             .unwrap_or_else(|| SharedString::from(username));
         Ok(post)
     }
 
-    fn remember_user_name(&self, user_id: &str, username: &str) {
-        self.remember_shared_user_name(user_id, SharedString::from(username));
+    fn message_name_shared(&self, user_id: &str) -> Option<SharedString> {
+        let mut names = lock_unpoisoned(&self.user_message_names);
+        let expired = names
+            .get(user_id)
+            .is_some_and(|(_, resolved)| resolved.elapsed() >= USER_NAME_TTL);
+        if expired {
+            names.remove(user_id);
+            return None;
+        }
+        names.get(user_id).map(|(name, _)| name.clone())
     }
 
-    fn remember_shared_user_name(&self, user_id: &str, username: SharedString) {
-        let Some(username) = trimmed_name(&username) else {
+    fn remember_message_name(&self, user_id: &str, name: &str) {
+        let Some(name) = trimmed_name(&SharedString::from(name)) else {
             return;
         };
-        let mut names = lock_unpoisoned(&self.user_names);
-        names.insert(user_id.to_owned(), (username, Instant::now()));
+        if name.as_str() == crate::mattermost::UNKNOWN_USER {
+            return;
+        }
+        let mut names = lock_unpoisoned(&self.user_message_names);
+        names.insert(user_id.to_owned(), (name, Instant::now()));
         trim_user_names(&mut names);
     }
 
@@ -1356,10 +1392,46 @@ impl ApiClient {
             let page: Vec<User> = self.post_json_retrying("users/ids", chunk).await?;
             let mut names = lock_unpoisoned(&self.user_names);
             for user in page {
-                let name = user.display_name();
-                names.insert(user.id, (SharedString::from(name), Instant::now()));
+                let name = user.message_author_name();
+                let display_name = user.display_name();
+                // `remember_message_name` takes the `user_message_names` lock
+                // while `user_names` is still held. That nesting is safe only
+                // because no code acquires them in the opposite order; keep it
+                // that way.
+                self.remember_message_name(&user.id, &name);
+                names.insert(user.id, (SharedString::from(display_name), Instant::now()));
             }
             trim_user_names(&mut names);
+        }
+        Ok(())
+    }
+
+    async fn resolve_message_authors(&self, user_ids: &HashSet<String>) -> Result<(), ApiError> {
+        // Share the lookup gate with navigation-name lookups, so simultaneous
+        // history/realtime requests for the same users do not duplicate API
+        // calls while still populating the two display-name caches separately.
+        let _guard = self.user_lookup_lock.lock().await;
+        let now = Instant::now();
+        let missing = {
+            let names = lock_unpoisoned(&self.user_message_names);
+            user_ids
+                .iter()
+                .filter(|user_id| {
+                    !names
+                        .get(*user_id)
+                        .is_some_and(|(_, resolved)| now.duration_since(*resolved) < USER_NAME_TTL)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if missing.is_empty() {
+            return Ok(());
+        }
+        for chunk in missing.chunks(USER_LOOKUP_BATCH) {
+            let users: Vec<User> = self.post_json_retrying("users/ids", chunk).await?;
+            for user in users {
+                self.remember_message_name(&user.id, &user.message_author_name());
+            }
         }
         Ok(())
     }

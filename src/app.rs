@@ -32,6 +32,7 @@ mod download;
 mod events;
 mod images;
 mod navigation;
+mod profiles;
 mod realtime;
 mod session;
 
@@ -69,6 +70,10 @@ pub struct App {
     downloads_in_flight: HashMap<String, tokio::task::AbortHandle>,
     /// Selected attachment paths keyed by channel or channel/thread composer.
     attachments: HashMap<String, Vec<std::path::PathBuf>>,
+    /// Click-open profile cards for message authors.
+    profiles: profiles::ProfileCache,
+    profile_card: Option<chat::ProfileCardState>,
+    direct_chat_request_id: u64,
     /// Profiles of users who can be mentioned in the current conversation.
     mention_channel: Option<String>,
     mention_users: Option<Vec<crate::mattermost::MentionUser>>,
@@ -141,6 +146,9 @@ impl App {
             image_permits: Arc::new(tokio::sync::Semaphore::new(IMAGE_PARALLELISM)),
             downloads_in_flight: HashMap::new(),
             attachments: HashMap::new(),
+            profiles: profiles::ProfileCache::default(),
+            profile_card: None,
+            direct_chat_request_id: 0,
             mention_channel: None,
             mention_users: None,
             mention_loading: false,
@@ -270,6 +278,7 @@ impl eframe::App for App {
         }
         // Drawn last so the popup sits above the panels it was opened from.
         self.show_thread_context_menu(&ctx);
+        chat::show_profile_card(self, &ctx);
         if self.image_viewer.is_some() {
             self.show_image_viewer(ui);
         }

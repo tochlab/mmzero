@@ -530,6 +530,69 @@ pub(crate) struct User {
     first_name: String,
     #[serde(default)]
     last_name: String,
+    #[serde(default)]
+    position: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    locale: String,
+    #[serde(default)]
+    roles: String,
+    #[serde(default)]
+    auth_service: String,
+    #[serde(default)]
+    create_at: i64,
+    #[serde(default)]
+    update_at: i64,
+    #[serde(default)]
+    delete_at: i64,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    timezone: Timezone,
+    /// Mattermost stores custom statuses as a JSON string in `props.customStatus`.
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    props: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct Timezone {
+    #[serde(default, rename = "useAutomaticTimezone")]
+    use_automatic: String,
+    #[serde(default, rename = "manualTimezone")]
+    manual: String,
+    #[serde(default, rename = "automaticTimezone")]
+    automatic: String,
+}
+
+impl Timezone {
+    fn label(&self) -> String {
+        let automatic = self.use_automatic.trim().eq_ignore_ascii_case("true");
+        let preferred = if automatic {
+            self.automatic.trim()
+        } else {
+            self.manual.trim()
+        };
+        if !preferred.is_empty() {
+            return preferred.to_owned();
+        }
+        let fallback = if automatic {
+            self.manual.trim()
+        } else {
+            self.automatic.trim()
+        };
+        fallback.to_owned()
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct UserStatus {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    manual: bool,
+    #[serde(default)]
+    last_activity_at: i64,
+    #[serde(default)]
+    dnd_end_time: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -542,7 +605,71 @@ pub struct MentionUser {
     pub nickname: String,
 }
 
+/// Everything the client knows about a user's profile. Fields that the server
+/// hides (for example, an email address when privacy settings forbid sharing
+/// it) arrive empty and are omitted by the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserProfile {
+    pub id: String,
+    pub username: String,
+    /// Preferred author label for message rows (full name, then username, then
+    /// nickname), kept identical to how the message row renders the author.
+    pub author_name: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub nickname: String,
+    pub position: String,
+    pub email: String,
+    pub locale: String,
+    pub roles: String,
+    pub auth_service: String,
+    pub create_at: i64,
+    pub update_at: i64,
+    pub delete_at: i64,
+    pub timezone: String,
+    pub status: Option<UserPresence>,
+    pub custom_status: Option<CustomStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserPresence {
+    pub status: String,
+    pub manual: bool,
+    pub last_activity_at: i64,
+    pub dnd_end_time: i64,
+}
+
+/// A custom status stored in the user's `props.customStatus` JSON value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct CustomStatus {
+    #[serde(default)]
+    pub emoji: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub expires_at: String,
+}
+
 impl User {
+    /// Preferred author label for message rows: use the actual full name first,
+    /// then the login username, and only use a nickname when both are missing.
+    pub(crate) fn message_author_name(&self) -> String {
+        let full_name = [self.first_name.trim(), self.last_name.trim()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !full_name.is_empty() {
+            full_name
+        } else if !self.username.trim().is_empty() {
+            self.username.trim().to_owned()
+        } else if !self.nickname.trim().is_empty() {
+            self.nickname.trim().to_owned()
+        } else {
+            "Unknown user".to_owned()
+        }
+    }
+
     pub(crate) fn display_name(&self) -> String {
         if !self.nickname.trim().is_empty() {
             self.nickname.trim().to_owned()
@@ -567,6 +694,45 @@ impl User {
             first_name: self.first_name,
             last_name: self.last_name,
             nickname: self.nickname,
+        }
+    }
+
+    pub(crate) fn into_user_profile(self, status: Option<UserStatus>) -> UserProfile {
+        let author_name = self.message_author_name();
+        let timezone = self.timezone.label();
+        let custom_status = self
+            .props
+            .get("customStatus")
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .and_then(|encoded| serde_json::from_str::<CustomStatus>(encoded).ok())
+                    .or_else(|| serde_json::from_value::<CustomStatus>(value.clone()).ok())
+            })
+            .filter(|status| !status.emoji.trim().is_empty() || !status.text.trim().is_empty());
+        UserProfile {
+            id: self.id,
+            username: self.username,
+            author_name,
+            first_name: self.first_name,
+            last_name: self.last_name,
+            nickname: self.nickname,
+            position: self.position,
+            email: self.email,
+            locale: self.locale,
+            roles: self.roles,
+            auth_service: self.auth_service,
+            create_at: self.create_at,
+            update_at: self.update_at,
+            delete_at: self.delete_at,
+            timezone,
+            status: status.map(|status| UserPresence {
+                status: status.status,
+                manual: status.manual,
+                last_activity_at: status.last_activity_at,
+                dnd_end_time: status.dnd_end_time,
+            }),
+            custom_status,
         }
     }
 }

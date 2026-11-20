@@ -11,13 +11,15 @@ use eframe::egui;
 use crate::display;
 use crate::images::{ImageCache, ImageKey, ImageSlot, fit_attachment_size};
 use crate::markdown::{self, MarkdownCache, message_hash};
-use crate::mattermost::{FileAttachment, Post};
-use crate::state::Action;
+use crate::mattermost::{CustomStatus, FileAttachment, Post, UserProfile};
+use crate::state::{Action, UiEvent};
 use crate::ui;
 
 use super::App;
+use super::events::TaskKind;
 use super::images::attachment_size;
 use super::navigation::text_input_has_focus;
+use super::profiles::ProfileEntry;
 
 /// Upper bound on attachments in a single composer. The file dialog enforces
 /// the same limit so users learn about it before sending.
@@ -42,6 +44,21 @@ enum MessageAction {
     OpenImage(FileAttachment),
     /// Save the attached file to the downloads directory.
     DownloadFile(FileAttachment),
+    /// Open the profile card for the clicked author.
+    OpenUserProfile {
+        user_id: String,
+        anchor: egui::Rect,
+        fallback_name: String,
+    },
+}
+
+/// State needed to keep a clicked author's profile card open independently of
+/// the mouse position.
+pub(super) struct ProfileCardState {
+    user_id: String,
+    anchor: egui::Rect,
+    fallback_name: String,
+    opened_frame: u64,
 }
 
 /// Open message context menu: the post it belongs to, its channel and where it
@@ -411,10 +428,12 @@ impl App {
         let mut open_image = None;
         let mut download_file = None;
         let mut menu_request = None;
+        let mut profile_request = None;
         let scroll_anchor = self.state.thread.thread_scroll_anchor_post_id.clone();
         // Consume the key so nothing else reacts to the same press, and ignore it
         // while a text field is focused: there `Esc` is left to the editor.
-        let esc_pressed = !text_input_has_focus(&ctx)
+        let esc_pressed = !self.profile_card.is_some()
+            && !text_input_has_focus(&ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         egui::Panel::bottom(ui::COMPOSER_PANEL_ID)
             .default_size(ui::composer_panel_height(&ctx))
@@ -487,6 +506,11 @@ impl App {
                         match message_card(ui, root, false, own, images, markdown, load_images) {
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
+                            MessageAction::OpenUserProfile {
+                                user_id,
+                                anchor,
+                                fallback_name,
+                            } => profile_request = Some((user_id, anchor, fallback_name)),
                             MessageAction::ShowThreadMenu {
                                 pos,
                                 copy_text,
@@ -571,6 +595,11 @@ impl App {
                         match action {
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
+                            MessageAction::OpenUserProfile {
+                                user_id,
+                                anchor,
+                                fallback_name,
+                            } => profile_request = Some((user_id, anchor, fallback_name)),
                             MessageAction::ShowThreadMenu {
                                 pos,
                                 copy_text,
@@ -608,12 +637,16 @@ impl App {
         self.state.thread.thread_scroll_anchor_post_id = None;
 
         if close || esc_pressed {
+            self.profile_card = None;
             self.close_thread_view();
             self.focus_composer = true;
             return;
         }
         if let Some(file) = open_image {
             self.open_image_viewer(file);
+        }
+        if let Some((user_id, anchor, fallback_name)) = profile_request {
+            self.open_user_profile(user_id, anchor, fallback_name);
         }
         if let Some(menu) = menu_request {
             self.thread_menu = Some(menu);
@@ -718,6 +751,7 @@ impl App {
         let mut open_image = None;
         let mut download_file = None;
         let mut menu_request = None;
+        let mut profile_request = None;
         let mut load_older = false;
         let mut jump_to_latest = false;
         let mut reached_latest = false;
@@ -882,6 +916,11 @@ impl App {
                             }
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
+                            MessageAction::OpenUserProfile {
+                                user_id,
+                                anchor,
+                                fallback_name,
+                            } => profile_request = Some((user_id, anchor, fallback_name)),
                             MessageAction::None => {}
                         }
                     }
@@ -914,10 +953,14 @@ impl App {
         if let Some(file) = open_image {
             self.open_image_viewer(file);
         }
+        if let Some((user_id, anchor, fallback_name)) = profile_request {
+            self.open_user_profile(user_id, anchor, fallback_name);
+        }
         if let Some(file) = download_file {
             self.start_download(file);
         }
         if let Some(post_id) = open_thread {
+            self.profile_card = None;
             self.focus_composer = true;
             self.handle_action(Action::LoadThread(post_id));
             return;
@@ -959,6 +1002,62 @@ impl App {
         if let Some(post_id) = thread_context_menu(ctx, &mut self.thread_menu) {
             self.handle_action(Action::LoadThread(post_id));
         }
+    }
+}
+
+impl App {
+    /// Opens the profile card anchored to the clicked author and starts an
+    /// asynchronous lookup when the bounded cache does not already have it.
+    pub(super) fn open_user_profile(
+        &mut self,
+        user_id: String,
+        anchor: egui::Rect,
+        fallback_name: String,
+    ) {
+        self.profile_card = Some(ProfileCardState {
+            user_id: user_id.clone(),
+            anchor,
+            fallback_name,
+            opened_frame: self.events.ctx.cumulative_frame_nr(),
+        });
+        self.load_user_profile(user_id);
+    }
+
+    pub(super) fn open_direct_chat(&mut self, user_id: String, author_name: String) {
+        // Bumping the id here also invalidates any create request still in
+        // flight, even on the local-channel fast path: opening an existing DM
+        // must never be undone by a late `channels/direct` response.
+        self.direct_chat_request_id = self.direct_chat_request_id.wrapping_add(1);
+        let request_id = self.direct_chat_request_id;
+        if let Some(channel_id) = self
+            .state
+            .direct_channels
+            .iter()
+            .find(|channel| {
+                channel.channel_type == "D"
+                    && channel.peer_id(self.state.current_user_id().unwrap_or_default())
+                        == Some(user_id.as_str())
+            })
+            .map(|channel| channel.id.clone())
+        {
+            self.focus_composer = true;
+            self.profile_card = None;
+            self.handle_action(Action::LoadPosts(channel_id));
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let events = self.sender();
+        let requested_author_name = author_name.clone();
+        self.spawn_task(TaskKind::DirectChat, async move {
+            let result = api.direct_channel(&user_id).await;
+            events.send(UiEvent::DirectChatOpened {
+                request_id,
+                author_name: requested_author_name,
+                result,
+            });
+        });
     }
 }
 
@@ -1360,6 +1459,7 @@ fn connection_indicator_row(ui: &mut egui::Ui, ws_connected: bool, unread_initia
 }
 
 /// Renders one message and reports what the user asked to do with it.
+#[allow(clippy::too_many_arguments)] // Independent render caches plus widget flags.
 fn message_card(
     ui: &mut egui::Ui,
     post: &Post,
@@ -1375,6 +1475,7 @@ fn message_card(
     // a secondary click anywhere on the card belongs to the message.
     let secondary_click = context_secondary_click(ui.ctx());
     let mut action = MessageAction::None;
+    let mut profile_request = None;
     let mut context_link = None;
     ui.push_id(&post.id, |ui| {
         let fill = if is_own {
@@ -1388,11 +1489,24 @@ fn message_card(
             .inner_margin(egui::Margin::symmetric(10, 7))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.strong(if post.username.is_empty() {
+                    let author = if post.username.trim().is_empty() {
                         crate::mattermost::UNKNOWN_USER
                     } else {
                         &post.username
-                    });
+                    };
+                    let author_response = ui
+                        .add(
+                            egui::Label::new(egui::RichText::new(author).strong())
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if !post.user_id.is_empty() && author_response.clicked() {
+                        profile_request = Some((
+                            post.user_id.to_string(),
+                            author_global_rect(&author_response),
+                            author.to_owned(),
+                        ));
+                    }
                     ui.small(display::format_timestamp_local(post.create_at))
                         .on_hover_text(display::format_full_local(post.create_at));
                 });
@@ -1432,7 +1546,271 @@ fn message_card(
             };
         }
     });
+    // An explicit message action takes precedence over opening a profile.
+    if matches!(action, MessageAction::None)
+        && let Some((user_id, anchor, fallback_name)) = profile_request
+    {
+        action = MessageAction::OpenUserProfile {
+            user_id,
+            anchor,
+            fallback_name,
+        };
+    }
     action
+}
+
+fn author_global_rect(response: &egui::Response) -> egui::Rect {
+    response
+        .ctx
+        .layer_transform_to_global(response.layer_id)
+        .map(|transform| transform * response.rect)
+        .unwrap_or(response.rect)
+}
+
+/// Draws the click-open profile popup after the message cards have been laid
+/// out. Its state is separate from hover so it stays open while the pointer
+/// moves into the popup.
+pub(super) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
+    if app.profile_card.is_none() {
+        return;
+    }
+    let esc = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if esc {
+        app.profile_card = None;
+        return;
+    }
+
+    let card_state = app.profile_card.as_ref().expect("checked above");
+    let user_id = card_state.user_id.clone();
+    let anchor = card_state.anchor;
+    let fallback_name = card_state.fallback_name.clone();
+    let opened_frame = card_state.opened_frame;
+    let current_frame = ctx.cumulative_frame_nr();
+    let entry = app.profiles.get(&user_id);
+    let close_clicked = std::cell::Cell::new(false);
+    let open_direct_chat = std::cell::Cell::new(false);
+    let root_id = ctx.viewport_id().root_ui_id();
+    let layer_id = egui::LayerId::new(
+        egui::Order::Foreground,
+        root_id.with_salt(egui::IdSalt::new("profile-card-layer")),
+    );
+    let popup_id = root_id.with_salt(egui::IdSalt::new("author-profile-popup"));
+    if let Some(popup) = egui::Popup::new(popup_id, ctx.clone(), anchor, layer_id)
+        .open(true)
+        .align(egui::RectAlign::TOP_START)
+        .align_alternatives(&[egui::RectAlign::BOTTOM_START, egui::RectAlign::TOP_END])
+        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+        .width(360.0)
+        .show(|ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(520.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| profile_card(ui, entry, &fallback_name));
+                ui.horizontal(|ui| {
+                    if user_id != app.state.current_user_id().unwrap_or_default()
+                        && ui.button("Direct chat").clicked()
+                    {
+                        open_direct_chat.set(true);
+                    }
+                    if ui.button("Close").clicked() {
+                        close_clicked.set(true);
+                    }
+                });
+            });
+        })
+    {
+        if open_direct_chat.get() {
+            app.profile_card = None;
+            let author_name = match entry {
+                Some(ProfileEntry::Loaded(profile)) => profile.author_name.clone(),
+                _ => fallback_name,
+            };
+            app.open_direct_chat(user_id, author_name);
+            return;
+        }
+        let pointer_clicked_outside = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    } if !popup.response.rect.contains(*pos)
+                )
+            })
+        });
+        if close_clicked.get() || (pointer_clicked_outside && current_frame > opened_frame) {
+            app.profile_card = None;
+        }
+    } else {
+        app.profile_card = None;
+    }
+}
+
+fn profile_card(ui: &mut egui::Ui, entry: Option<&ProfileEntry>, fallback_name: &str) {
+    ui.set_max_width(360.0);
+    match entry {
+        Some(ProfileEntry::Loaded(profile)) => profile_details(ui, profile),
+        Some(ProfileEntry::Failed { .. }) => {
+            ui.strong(fallback_name);
+            ui.colored_label(ui.visuals().error_fg_color, "Could not load profile");
+        }
+        Some(ProfileEntry::Loading) | None => {
+            ui.strong(fallback_name);
+            ui.weak("Loading profile…");
+        }
+    }
+}
+
+fn profile_details(ui: &mut egui::Ui, profile: &UserProfile) {
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(&profile.author_name)
+                .strong()
+                .size(16.0),
+        );
+        if !profile.username.is_empty() && profile.author_name != profile.username {
+            ui.label(egui::RichText::new(format!("@{}", profile.username)).weak());
+        }
+    });
+    if profile.delete_at > 0 {
+        ui.colored_label(ui.visuals().warn_fg_color, "Deactivated account");
+    }
+    if let Some(custom) = &profile.custom_status
+        && custom_status_is_active(custom)
+    {
+        let text = custom_status_text(custom);
+        if !text.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(text);
+                if let Some(expires) = custom_status_expiry(custom) {
+                    ui.weak(format!("until {expires}"));
+                }
+            });
+        }
+    }
+    ui.add_space(4.0);
+    egui::Grid::new(ui.scope_id().with("user-profile-fields"))
+        .num_columns(2)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            if !profile.username.is_empty() {
+                profile_field(ui, "Username", format!("@{}", profile.username));
+            }
+            let full_name = format!("{} {}", profile.first_name.trim(), profile.last_name.trim());
+            if !full_name.trim().is_empty() {
+                profile_field(ui, "Full name", full_name.trim());
+            }
+            if !profile.nickname.trim().is_empty() {
+                profile_field(ui, "Nickname", profile.nickname.trim());
+            }
+            if !profile.position.trim().is_empty() {
+                profile_field(ui, "Position", profile.position.trim());
+            }
+            if !profile.email.trim().is_empty() {
+                profile_field(ui, "Email", profile.email.trim());
+            }
+            if let Some(roles) = role_label(&profile.roles) {
+                profile_field(ui, "Roles", roles);
+            }
+            if !profile.timezone.trim().is_empty() {
+                profile_field(ui, "Time zone", profile.timezone.trim());
+            }
+            if let Some(service) = auth_service_label(&profile.auth_service) {
+                profile_field(ui, "Sign-in", service);
+            }
+            if let Some(status) = &profile.status
+                && status.last_activity_at > 0
+            {
+                profile_field(
+                    ui,
+                    "Last activity",
+                    display::format_full_local(status.last_activity_at),
+                );
+            }
+        });
+}
+
+fn profile_field(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
+    ui.label(egui::RichText::new(label).weak());
+    ui.add(egui::Label::new(value.into()).wrap());
+    ui.end_row();
+}
+
+fn role_label(roles: &str) -> Option<String> {
+    let roles = roles.split_whitespace().collect::<Vec<_>>();
+    if roles.is_empty() {
+        return None;
+    }
+    let mut labels = Vec::new();
+    if roles.contains(&"system_admin") {
+        labels.push("System administrator");
+    }
+    if roles.contains(&"team_admin") {
+        labels.push("Team administrator");
+    }
+    if labels.is_empty() {
+        if roles.contains(&"system_user") {
+            labels.push("Member");
+        } else {
+            return Some(roles.join(", "));
+        }
+    }
+    Some(labels.join(", "))
+}
+
+fn auth_service_label(service: &str) -> Option<&str> {
+    let service = service.trim();
+    if service.is_empty() {
+        return None;
+    }
+    Some(match service.to_ascii_lowercase().as_str() {
+        "email" => "Email and password",
+        "gitlab" => "GitLab",
+        "ldap" => "LDAP",
+        "saml" => "SAML",
+        "openid" => "OpenID Connect",
+        "oauth" => "OAuth",
+        _ => service,
+    })
+}
+
+fn custom_status_is_active(custom: &CustomStatus) -> bool {
+    custom_status_expiry_at(custom).is_none_or(|expires_at| expires_at > chrono::Utc::now())
+}
+
+fn custom_status_expiry(custom: &CustomStatus) -> Option<String> {
+    custom_status_expiry_at(custom)
+        .map(|expires_at| display::format_full_local(expires_at.timestamp_millis()))
+}
+
+fn custom_status_expiry_at(custom: &CustomStatus) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    let expires_at = custom.expires_at.trim();
+    if expires_at.is_empty() {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(expires_at).ok()
+}
+
+fn custom_status_text(custom: &CustomStatus) -> String {
+    let emoji = custom.emoji.trim();
+    let emoji = if !emoji.is_empty()
+        && emoji.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        }) {
+        format!(":{emoji}:")
+    } else {
+        emoji.to_owned()
+    };
+    match (emoji.is_empty(), custom.text.trim().is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => custom.text.trim().to_owned(),
+        (false, true) => emoji,
+        (false, false) => format!("{emoji} {}", custom.text.trim()),
+    }
 }
 
 /// Grouped mutable render caches passed to the card-drawing path, kept together
@@ -1708,6 +2086,7 @@ fn ctrl_enter_pressed(input: &egui::InputState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mattermost::UserPresence;
     use crate::ui::TestContextExt;
 
     fn sample_post(reply_count: i64) -> Post {
@@ -1724,6 +2103,57 @@ mod tests {
             post_type: String::new(),
             username: "Alice".to_owned().into(),
         }
+    }
+
+    fn sample_profile() -> UserProfile {
+        UserProfile {
+            id: "user-1".to_owned(),
+            username: "alice".to_owned(),
+            author_name: "Alice Example".to_owned(),
+            first_name: "Alice".to_owned(),
+            last_name: "Example".to_owned(),
+            nickname: "Ali".to_owned(),
+            position: "Engineer".to_owned(),
+            email: "alice@example.org".to_owned(),
+            locale: "en".to_owned(),
+            roles: "system_user system_admin".to_owned(),
+            auth_service: "ldap".to_owned(),
+            create_at: 1_700_000_000_000,
+            update_at: 1_700_000_100_000,
+            delete_at: 0,
+            timezone: "Europe/Berlin".to_owned(),
+            status: Some(UserPresence {
+                status: "online".to_owned(),
+                manual: false,
+                last_activity_at: 1_700_000_200_000,
+                dnd_end_time: 0,
+            }),
+            custom_status: Some(CustomStatus {
+                emoji: "calendar".to_owned(),
+                text: "In a meeting".to_owned(),
+                expires_at: "2999-01-01T00:00:00Z".to_owned(),
+            }),
+        }
+    }
+
+    #[test]
+    fn message_author_uses_the_prepared_full_name() {
+        let mut post = sample_post(0);
+        post.username = "Alice Example".to_owned().into();
+        let (texts, action, _) = message_frame(&egui::Context::default(), &post, true, Vec::new());
+
+        assert_eq!(action, MessageAction::None);
+        assert!(has_text(&texts, "Alice Example"));
+        assert!(!has_text(&texts, "Alice"));
+    }
+
+    #[test]
+    fn message_author_uses_fallback_username_when_full_name_is_unavailable() {
+        let mut post = sample_post(0);
+        post.username = "alice-login".to_owned().into();
+        let (texts, _, _) = message_frame(&egui::Context::default(), &post, true, Vec::new());
+
+        assert!(has_text(&texts, "alice-login"));
     }
 
     /// A rendered text shape: the text itself, its position and its size.
@@ -1861,6 +2291,280 @@ mod tests {
         };
         post.metadata.files.push(file.clone());
         (post, file)
+    }
+
+    #[test]
+    fn only_clicking_the_author_requests_a_profile() {
+        let ctx = egui::Context::default();
+        let post = sample_post(0);
+        let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+        let pos = text_rect(&texts, "Alice").center();
+
+        let (_, hover_action, _) =
+            message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+        assert_eq!(hover_action, MessageAction::None);
+        let (_, action, _) = message_frame(
+            &ctx,
+            &post,
+            true,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            matches!(action, MessageAction::OpenUserProfile { user_id, fallback_name, .. } if user_id == "user-1" && fallback_name == "Alice")
+        );
+    }
+
+    #[test]
+    fn profile_popup_remains_open_while_pointer_moves_away() {
+        let ctx = egui::Context::default();
+        let popup_id = ctx
+            .viewport_id()
+            .root_ui_id()
+            .with_salt(egui::IdSalt::new("author-profile-popup"));
+        let anchor = egui::Rect::from_min_size(egui::pos2(80.0, 80.0), egui::vec2(70.0, 20.0));
+        let mut card = Some(ProfileCardState {
+            user_id: "u1".to_owned(),
+            anchor,
+            fallback_name: "Alice".to_owned(),
+            opened_frame: ctx.cumulative_frame_nr(),
+        });
+        let profiles = super::super::profiles::ProfileCache::default();
+        let mut input = raw_input(Vec::new());
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(500.0, 700.0),
+        ));
+        ctx.run_test_ui(input, |ctx| {
+            egui::Popup::open_id(ctx, popup_id);
+            show_test_profile_popup(ctx, &mut card, &profiles);
+        });
+        assert!(card.is_some());
+
+        let mut input = raw_input(vec![egui::Event::PointerMoved(egui::pos2(20.0, 20.0))]);
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(500.0, 700.0),
+        ));
+        ctx.run_test_ui(input, |ctx| {
+            show_test_profile_popup(ctx, &mut card, &profiles)
+        });
+        assert!(card.is_some());
+    }
+
+    #[test]
+    fn profile_popup_closes_on_escape() {
+        let ctx = egui::Context::default();
+        let popup_id = ctx
+            .viewport_id()
+            .root_ui_id()
+            .with_salt(egui::IdSalt::new("author-profile-popup"));
+        let anchor = egui::Rect::from_min_size(egui::pos2(80.0, 80.0), egui::vec2(70.0, 20.0));
+        let mut card = Some(ProfileCardState {
+            user_id: "u1".to_owned(),
+            anchor,
+            fallback_name: "Alice".to_owned(),
+            opened_frame: ctx.cumulative_frame_nr(),
+        });
+        let profiles = super::super::profiles::ProfileCache::default();
+        let mut input = raw_input(Vec::new());
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(500.0, 700.0),
+        ));
+        ctx.run_test_ui(input, |ctx| {
+            egui::Popup::open_id(ctx, popup_id);
+            show_test_profile_popup(ctx, &mut card, &profiles);
+        });
+        let mut input = raw_input(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(500.0, 700.0),
+        ));
+        ctx.run_test_ui(input, |ctx| {
+            show_test_profile_popup(ctx, &mut card, &profiles)
+        });
+        assert!(card.is_none());
+    }
+
+    #[test]
+    fn profile_popup_closes_on_outside_click() {
+        let ctx = egui::Context::default();
+        let popup_id = ctx
+            .viewport_id()
+            .root_ui_id()
+            .with_salt(egui::IdSalt::new("author-profile-popup"));
+        let anchor = egui::Rect::from_min_size(egui::pos2(80.0, 80.0), egui::vec2(70.0, 20.0));
+        let mut card = Some(ProfileCardState {
+            user_id: "u1".to_owned(),
+            anchor,
+            fallback_name: "Alice".to_owned(),
+            opened_frame: ctx.cumulative_frame_nr(),
+        });
+        let profiles = super::super::profiles::ProfileCache::default();
+        let pos = egui::pos2(20.0, 20.0);
+        let mut input = raw_input(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(500.0, 700.0),
+        ));
+        ctx.run_test_ui(input, |ctx| {
+            egui::Popup::open_id(ctx, popup_id);
+            show_test_profile_popup(ctx, &mut card, &profiles);
+        });
+        assert!(card.is_some());
+        let mut input = raw_input(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(500.0, 700.0),
+        ));
+        ctx.run_test_ui(input, |ctx| {
+            show_test_profile_popup(ctx, &mut card, &profiles)
+        });
+        assert!(card.is_none());
+    }
+
+    fn show_test_profile_popup(
+        ctx: &egui::Context,
+        card: &mut Option<ProfileCardState>,
+        profiles: &super::super::profiles::ProfileCache,
+    ) {
+        let Some(state) = card.as_ref() else {
+            return;
+        };
+        let user_id = state.user_id.clone();
+        let name = state.fallback_name.clone();
+        let anchor = state.anchor;
+        let opened_frame = state.opened_frame;
+        let current_frame = ctx.cumulative_frame_nr();
+        let root_id = ctx.viewport_id().root_ui_id();
+        let layer_id = egui::LayerId::new(
+            egui::Order::Foreground,
+            root_id.with_salt(egui::IdSalt::new("profile-card-layer")),
+        );
+        let id = root_id.with_salt(egui::IdSalt::new("author-profile-popup"));
+        if let Some(popup) = egui::Popup::new(id, ctx.clone(), anchor, layer_id)
+            .open(true)
+            .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+            .width(360.0)
+            .show(|ui| profile_card(ui, profiles.get(&user_id), &name))
+        {
+            if current_frame > opened_frame
+                && ctx.input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: false,
+                                ..
+                            } if !popup.response.rect.contains(*pos)
+                        )
+                    })
+                })
+            {
+                *card = None;
+            }
+        } else {
+            *card = None;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            *card = None;
+        }
+    }
+
+    #[test]
+    fn profile_card_shows_selected_profile_fields_without_presence_or_metadata() {
+        let ctx = egui::Context::default();
+        let profile = sample_profile();
+        let mut input = raw_input(Vec::new());
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(480.0, 700.0),
+        ));
+        let output = ctx.run_test_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                profile_details(ui, &profile);
+            });
+        });
+        let texts = rendered_texts(&output);
+        for expected in [
+            "Alice Example",
+            "@alice",
+            ":calendar: In a meeting",
+            "@alice",
+            "Alice Example",
+            "Ali",
+            "Engineer",
+            "alice@example.org",
+            "System administrator",
+            "Europe/Berlin",
+            "LDAP",
+        ] {
+            assert!(
+                has_text(&texts, expected),
+                "{expected:?} missing: {texts:?}"
+            );
+        }
+        for removed in [
+            "Online",
+            "Away",
+            "Offline",
+            "Do not disturb",
+            "Language",
+            "Account created",
+            "Profile updated",
+        ] {
+            assert!(!has_text(&texts, removed), "{removed:?} should be hidden");
+        }
     }
 
     #[test]
