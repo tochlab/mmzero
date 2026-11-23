@@ -981,6 +981,82 @@ impl ApiClient {
         })
     }
 
+    pub async fn pinned_posts(&self, channel_id: &str) -> Result<Vec<Post>, ApiError> {
+        let posts: PostList = self
+            .get_json(&format!("channels/{channel_id}/pinned"), &[])
+            .await?;
+        self.hydrate_posts(posts.ordered_posts()).await
+    }
+
+    pub async fn post(&self, post_id: &str) -> Result<Post, ApiError> {
+        let post: Post = self.get_json(&format!("posts/{post_id}"), &[]).await?;
+        self.hydrate_posts(vec![post])
+            .await?
+            .pop()
+            .ok_or_else(|| ApiError::Internal("post was not returned".to_owned()))
+    }
+
+    pub async fn posts_before(
+        &self,
+        channel_id: &str,
+        post_id: &str,
+    ) -> Result<Vec<Post>, ApiError> {
+        self.channel_posts_around(channel_id, "before", post_id)
+            .await
+    }
+
+    pub async fn posts_after(
+        &self,
+        channel_id: &str,
+        post_id: &str,
+    ) -> Result<Vec<Post>, ApiError> {
+        self.channel_posts_around(channel_id, "after", post_id)
+            .await
+    }
+
+    async fn channel_posts_around(
+        &self,
+        channel_id: &str,
+        key: &str,
+        post_id: &str,
+    ) -> Result<Vec<Post>, ApiError> {
+        let per_page = PAGE_SIZE.to_string();
+        let posts: PostList = self
+            .get_json(
+                &format!("channels/{channel_id}/posts"),
+                &[
+                    (key, post_id),
+                    ("per_page", per_page.as_str()),
+                    ("collapsedThreads", "true"),
+                ],
+            )
+            .await?;
+        let posts = posts
+            .ordered_posts()
+            .into_iter()
+            .filter(|post| post.root_id.is_empty())
+            .collect::<Vec<_>>();
+        let mut posts = self.hydrate_posts(posts).await?;
+        posts.sort_by_key(|post| post.create_at);
+        Ok(posts)
+    }
+
+    pub async fn set_post_pinned(&self, post_id: &str, pinned: bool) -> Result<(), ApiError> {
+        let action = if pinned { "pin" } else { "unpin" };
+        let response = {
+            let _permit = self.acquire_permit().await?;
+            self.authorized_json(
+                self.http
+                    .post(self.endpoint(&format!("posts/{post_id}/{action}"))?),
+            )?
+            .json(&serde_json::json!({}))
+            .send()
+            .await?
+        };
+        checked(response).await?;
+        Ok(())
+    }
+
     pub async fn thread_posts(&self, post_id: &str) -> Result<ThreadPage, ApiError> {
         let query = thread_query(PAGE_SIZE + 2);
         let query = query

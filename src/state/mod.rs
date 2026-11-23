@@ -13,6 +13,7 @@ use crate::mattermost::{
 };
 
 mod events;
+mod pinned;
 mod posts;
 mod unread;
 
@@ -53,10 +54,19 @@ pub struct PostsState {
     pub can_load_older: bool,
     pub viewing_latest_messages: bool,
     pub jump_to_latest: bool,
+    pub latest_loaded: bool,
+    pub focus_post_id: Option<String>,
+    pub jump_generation: u64,
 
     pub scroll_anchor_post_id: Option<String>,
 
     pub pending_refresh_posts: Option<String>,
+}
+
+pub struct PostWindow {
+    pub target: Post,
+    pub older: Vec<Post>,
+    pub newer: Vec<Post>,
 }
 
 impl Default for PostsState {
@@ -66,6 +76,9 @@ impl Default for PostsState {
             can_load_older: false,
             viewing_latest_messages: true,
             jump_to_latest: false,
+            latest_loaded: true,
+            focus_post_id: None,
+            jump_generation: 0,
             scroll_anchor_post_id: None,
             pending_refresh_posts: None,
         }
@@ -130,6 +143,17 @@ pub struct ThreadsState {
 }
 
 #[derive(Default)]
+pub struct PinnedState {
+    pub open: bool,
+    pub channel_id: Option<String>,
+    pub posts: Vec<Post>,
+    pub loading: bool,
+    pub failed: bool,
+    pub generation: u64,
+    pub pending: HashSet<String>,
+}
+
+#[derive(Default)]
 pub struct UnreadState {
     pub unread: HashMap<String, ChannelUnread>,
     pub unread_initialized: bool,
@@ -175,6 +199,8 @@ pub struct AppState {
 
     pub threads: ThreadsState,
 
+    pub pinned: PinnedState,
+
     pub unread: UnreadState,
 
     pub status: String,
@@ -213,6 +239,7 @@ impl AppState {
             posts: PostsState::default(),
             thread: ThreadState::default(),
             threads: ThreadsState::default(),
+            pinned: PinnedState::default(),
             unread: UnreadState::default(),
             status: String::new(),
             status_is_error: false,
@@ -254,6 +281,50 @@ impl AppState {
 
     pub fn begin_channel_mute(&mut self, channel_id: &str) -> bool {
         self.is_known_channel(channel_id) && self.unread.pending_mute.insert(channel_id.to_owned())
+    }
+
+    pub fn close_pinned(&mut self) {
+        self.pinned = PinnedState::default();
+    }
+
+    pub fn begin_pinned_load(&mut self, channel_id: &str) -> Option<u64> {
+        if self.selected_channel.as_deref() != Some(channel_id) {
+            return None;
+        }
+        if self.pinned.channel_id.as_deref() != Some(channel_id) {
+            self.pinned.posts.clear();
+        }
+        self.pinned.open = true;
+        self.pinned.channel_id = Some(channel_id.to_owned());
+        self.pinned.loading = true;
+        self.pinned.failed = false;
+        self.pinned.generation = self.pinned.generation.wrapping_add(1);
+        Some(self.pinned.generation)
+    }
+
+    pub fn begin_jump_to_post(&mut self, channel_id: &str) -> Option<(u64, u64)> {
+        if self.selected_channel.as_deref() != Some(channel_id) {
+            return None;
+        }
+        self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
+        self.set_status("Loading message…");
+        Some((self.data_generation, self.posts.jump_generation))
+    }
+
+    pub fn focus_loaded_post(&mut self, channel_id: &str, post_id: &str) -> bool {
+        if self.selected_channel.as_deref() != Some(channel_id)
+            || !self.posts.posts.iter().any(|post| post.id == post_id)
+        {
+            return false;
+        }
+        self.posts.focus_post_id = Some(post_id.to_owned());
+        self.posts.scroll_anchor_post_id = Some(post_id.to_owned());
+        self.posts.jump_to_latest = false;
+        true
+    }
+
+    pub fn begin_post_pin(&mut self, post_id: &str) -> bool {
+        self.pinned.pending.insert(post_id.to_owned())
     }
 
     pub fn set_status(&mut self, status: impl Into<String>) {
@@ -316,6 +387,10 @@ impl AppState {
         self.close_thread();
         self.posts.posts.clear();
         self.posts.can_load_older = false;
+        self.posts.latest_loaded = true;
+        self.posts.focus_post_id = None;
+        self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
+        self.close_pinned();
         self.channels.clear();
         self.unread.unread.clear();
         self.unread.unread_initialized = false;
@@ -360,12 +435,24 @@ impl AppState {
             self.previous_channel = previous;
         }
         self.close_thread();
+        if self.pinned.open {
+            if self.pinned.channel_id.as_deref() != Some(channel_id.as_str()) {
+                self.pinned.posts.clear();
+                self.pinned.loading = false;
+                self.pinned.failed = false;
+                self.pinned.generation = self.pinned.generation.wrapping_add(1);
+            }
+            self.pinned.channel_id = Some(channel_id.clone());
+        }
         self.selected_channel = Some(channel_id);
         self.data_generation = self.data_generation.wrapping_add(1);
         self.posts.posts.clear();
         self.posts.can_load_older = false;
         self.posts.viewing_latest_messages = true;
         self.posts.jump_to_latest = true;
+        self.posts.latest_loaded = true;
+        self.posts.focus_post_id = None;
+        self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
         self.posts.scroll_anchor_post_id = None;
         self.posts.pending_refresh_posts = None;
         self.begin_operation(OperationKind::Posts);
@@ -554,6 +641,10 @@ impl AppState {
         self.posts.can_load_older = false;
         self.thread.can_load_older_thread = false;
         self.posts.viewing_latest_messages = true;
+        self.posts.latest_loaded = true;
+        self.posts.focus_post_id = None;
+        self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
+        self.pinned = PinnedState::default();
         self.thread.thread_viewing_latest = true;
         self.posts.jump_to_latest = false;
         self.thread.thread_jump_to_latest = false;

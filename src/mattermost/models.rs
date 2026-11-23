@@ -256,6 +256,8 @@ pub struct Post {
     pub root_id: SharedString,
     #[serde(default)]
     pub reply_count: i64,
+    #[serde(default)]
+    pub is_pinned: bool,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub file_ids: Vec<SharedString>,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]

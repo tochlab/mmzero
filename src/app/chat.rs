@@ -30,6 +30,7 @@ enum MessageAction {
         copy_link: Option<String>,
         message: String,
         can_open_thread: bool,
+        pinned: bool,
     },
 
     OpenImage(FileAttachment),
@@ -64,8 +65,19 @@ pub(super) struct ThreadMenu {
     message: String,
 
     can_open_thread: bool,
+    pinned: bool,
     pos: egui::Pos2,
     fresh: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ThreadMenuAction {
+    OpenThread(String),
+    SetPinned {
+        channel_id: String,
+        post_id: String,
+        pinned: bool,
+    },
 }
 
 pub(super) struct SelectionCapture {
@@ -333,6 +345,161 @@ impl App {
             .map(channel_composer_key)
     }
 
+    pub(super) fn show_pinned_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.state.pinned.open {
+            return;
+        }
+        let Some(channel_id) = self.state.selected_channel.clone() else {
+            self.state.close_pinned();
+            return;
+        };
+        let width = pinned_panel_width(ui.ctx().content_rect().width());
+        let focus_post_id = self.state.posts.focus_post_id.clone();
+        let mut close = false;
+        let mut retry = false;
+        let mut jump = None;
+        let mut unpin = None;
+        {
+            let pinned = &self.state.pinned;
+            let markdown = &mut self.markdown;
+            egui::Panel::right("pinned-messages")
+                .resizable(false)
+                .default_size(width)
+                .min_size(width)
+                .max_size(width)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong("Pinned messages");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Close").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    if pinned.loading && pinned.posts.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.weak("Loading pinned messages…");
+                        });
+                        return;
+                    }
+                    if pinned.failed {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            "Could not load pinned messages",
+                        );
+                        if ui.button("Retry").clicked() {
+                            retry = true;
+                        }
+                        if pinned.posts.is_empty() {
+                            return;
+                        }
+                    }
+                    if pinned.posts.is_empty() {
+                        ui.weak("No pinned messages");
+                        return;
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt(("pinned-messages", channel_id.as_str()))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for post in &pinned.posts {
+                                let focused = focus_post_id.as_deref() == Some(post.id.as_str());
+                                let mut frame = egui::Frame::new()
+                                    .fill(ui.visuals().faint_bg_color)
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(8, 6));
+                                if focused {
+                                    frame = frame.stroke(ui.visuals().selection.stroke);
+                                }
+                                let card = frame.show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let author = if post.username.trim().is_empty() {
+                                            crate::mattermost::UNKNOWN_USER
+                                        } else {
+                                            &post.username
+                                        };
+                                        ui.add(
+                                            egui::Label::new(egui::RichText::new(author).strong())
+                                                .truncate(),
+                                        );
+                                        ui.small(display::format_timestamp_local(post.create_at))
+                                            .on_hover_text(display::format_full_local(
+                                                post.create_at,
+                                            ));
+                                    });
+                                    let preview = pinned_preview(&post.message);
+                                    if !preview.is_empty() {
+                                        let blocks = markdown.get_or_parse(&preview);
+                                        markdown::render_blocks(ui, &blocks, None);
+                                    }
+                                    if !post.metadata.files.is_empty() {
+                                        let names = post
+                                            .metadata
+                                            .files
+                                            .iter()
+                                            .take(3)
+                                            .map(FileAttachment::display_name)
+                                            .collect::<Vec<_>>()
+                                            .join(", ");
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(format!("📎 {names}")).weak(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                });
+                                if card
+                                    .response
+                                    .interact(egui::Sense::click())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Jump to this message")
+                                    .clicked()
+                                {
+                                    jump = Some(post.id.to_string());
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Unpin").clicked() {
+                                                unpin = Some(post.id.to_string());
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.add_space(4.0);
+                            }
+                        });
+                });
+        }
+        if close {
+            self.cancel_task(TaskKind::Pinned);
+            self.state.close_pinned();
+            return;
+        }
+        if retry {
+            self.handle_action(Action::LoadPinned { channel_id });
+            return;
+        }
+        if let Some(post_id) = jump {
+            self.handle_action(Action::JumpToPost {
+                channel_id,
+                post_id,
+            });
+            return;
+        }
+        if let Some(post_id) = unpin {
+            self.handle_action(Action::SetPostPinned {
+                channel_id,
+                post_id,
+                pinned: false,
+            });
+        }
+    }
+
     pub(super) fn show_thread_screen(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let Some(root_id) = self.state.thread.selected_thread.clone() else {
@@ -479,6 +646,7 @@ impl App {
                                 copy_link,
                                 message,
                                 can_open_thread,
+                                pinned,
                             } => {
                                 if let Some(channel_id) = reply_channel.as_deref() {
                                     menu_request = Some(ThreadMenu {
@@ -489,6 +657,7 @@ impl App {
                                         copy_link,
                                         message,
                                         can_open_thread,
+                                        pinned,
                                         pos,
                                         fresh: true,
                                     });
@@ -552,6 +721,7 @@ impl App {
                             own,
                             &mut caches,
                             load_images,
+                            false,
                             scroll_anchor.as_deref() == Some(post.id.as_str()),
                         );
                         match action {
@@ -568,6 +738,7 @@ impl App {
                                 copy_link,
                                 message,
                                 can_open_thread,
+                                pinned,
                             } => {
                                 if let Some(channel_id) = reply_channel.as_deref() {
                                     menu_request = Some(ThreadMenu {
@@ -578,6 +749,7 @@ impl App {
                                         copy_link,
                                         message,
                                         can_open_thread,
+                                        pinned,
                                         pos,
                                         fresh: true,
                                     });
@@ -708,6 +880,8 @@ impl App {
         let mut profile_request = None;
         let mut load_older = false;
         let mut jump_to_latest = false;
+        let mut reload_latest = false;
+        let mut toggle_pinned = false;
         let mut reached_latest = false;
 
         let label = channel_id
@@ -737,7 +911,17 @@ impl App {
         });
         let busy = self.state.busy;
         let can_load_older = self.state.posts.can_load_older;
-        let viewing_latest = self.state.posts.viewing_latest_messages;
+        let latest_loaded = self.state.posts.latest_loaded;
+        let viewing_latest = self.state.posts.viewing_latest_messages && latest_loaded;
+        let focus_post_id = self.state.posts.focus_post_id.clone();
+        let pinned_open = self.state.pinned.open
+            && self.state.pinned.channel_id.as_deref() == channel_id.as_deref();
+        let pinned_count = if pinned_open {
+            self.state.pinned.posts.len()
+        } else {
+            0
+        };
+        let pinned_loading = pinned_open && self.state.pinned.loading;
         let current_user_id = self.state.current_user_id().map(str::to_owned);
         let posts = &self.state.posts.posts;
         let posts_empty = posts.is_empty();
@@ -761,6 +945,18 @@ impl App {
 
             ui.horizontal(|ui| {
                 ui.heading(&label);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let pinned_label = if pinned_loading {
+                        "📌 Pinned…".to_owned()
+                    } else if pinned_count > 0 {
+                        format!("📌 Pinned ({pinned_count})")
+                    } else {
+                        "📌 Pinned".to_owned()
+                    };
+                    if ui.button(pinned_label).clicked() {
+                        toggle_pinned = true;
+                    }
+                });
             });
             ui.separator();
 
@@ -773,7 +969,11 @@ impl App {
                     load_older = true;
                 }
                 if !viewing_latest && !posts_empty && ui.button("↓ Latest messages").clicked() {
-                    jump_to_latest = true;
+                    if latest_loaded {
+                        jump_to_latest = true;
+                    } else {
+                        reload_latest = true;
+                    }
                 }
             });
 
@@ -845,6 +1045,7 @@ impl App {
                             own,
                             &mut caches,
                             load_images,
+                            focus_post_id.as_deref() == Some(post.id.as_str()),
                             scroll_anchor.as_deref() == Some(post.id.as_str()),
                         );
                         match action {
@@ -855,6 +1056,7 @@ impl App {
                                 copy_link,
                                 message,
                                 can_open_thread,
+                                pinned,
                             } => {
                                 menu_request = Some(ThreadMenu {
                                     post_id: post.id.to_string(),
@@ -864,6 +1066,7 @@ impl App {
                                     copy_link,
                                     message,
                                     can_open_thread,
+                                    pinned,
                                     pos,
                                     fresh: true,
                                 });
@@ -890,11 +1093,24 @@ impl App {
         });
         self.state.posts.scroll_anchor_post_id = None;
 
+        if let Some(channel_id) = channel_id.clone()
+            && toggle_pinned
+        {
+            self.handle_action(Action::TogglePinned { channel_id });
+        }
+        if reload_latest {
+            if let Some(channel_id) = channel_id.clone() {
+                self.state.posts.focus_post_id = None;
+                self.handle_action(Action::LoadPosts(channel_id));
+            }
+            return;
+        }
+
         if load_older {
             self.handle_action(Action::LoadOlderPosts);
         }
 
-        if jump_to_latest {
+        if jump_to_latest && latest_loaded {
             self.state.posts.jump_to_latest = true;
         } else if !posts_empty {
             self.state.posts.jump_to_latest = false;
@@ -919,8 +1135,8 @@ impl App {
         }
 
         if channel_id.is_some() && !load_older {
-            self.state.posts.viewing_latest_messages = reached_latest;
-            if reached_latest {
+            self.state.posts.viewing_latest_messages = latest_loaded && reached_latest;
+            if latest_loaded && reached_latest {
                 if let Some(action) = self.state.mark_current_channel_read() {
                     self.handle_action(action);
                 } else if let Some(delay) = self.state.channel_read_retry_delay() {
@@ -947,8 +1163,22 @@ impl App {
             self.thread_menu = None;
             return;
         }
-        if let Some(post_id) = thread_context_menu(ctx, &mut self.thread_menu) {
-            self.handle_action(Action::LoadThread(post_id));
+        match thread_context_menu(ctx, &mut self.thread_menu) {
+            Some(ThreadMenuAction::OpenThread(post_id)) => {
+                self.handle_action(Action::LoadThread(post_id));
+            }
+            Some(ThreadMenuAction::SetPinned {
+                channel_id,
+                post_id,
+                pinned,
+            }) => {
+                self.handle_action(Action::SetPostPinned {
+                    channel_id,
+                    post_id,
+                    pinned,
+                });
+            }
+            None => {}
         }
     }
 }
@@ -1415,6 +1645,9 @@ fn message_card(
                     }
                     ui.small(display::format_timestamp_local(post.create_at))
                         .on_hover_text(display::format_full_local(post.create_at));
+                    if post.is_pinned {
+                        ui.small("📌").on_hover_text("Pinned message");
+                    }
                 });
                 let blocks = markdown.get_or_parse(&post.message);
                 context_link = markdown::render_blocks(ui, &blocks, secondary_click);
@@ -1447,6 +1680,7 @@ fn message_card(
                 copy_link: context_link,
                 message: post.message.to_string(),
                 can_open_thread: opens_thread,
+                pinned: post.is_pinned,
             };
         }
     });
@@ -1720,6 +1954,7 @@ struct CardCaches<'a> {
     heights: &'a mut HeightCache,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_or_cull_card(
     ui: &mut egui::Ui,
     post: &Post,
@@ -1727,6 +1962,7 @@ fn draw_or_cull_card(
     own: bool,
     caches: &mut CardCaches<'_>,
     load_images: bool,
+    focused: bool,
     scroll_anchor: bool,
 ) -> MessageAction {
     let has_image = post
@@ -1761,6 +1997,14 @@ fn draw_or_cull_card(
     });
     #[cfg(test)]
     crate::app::chat::cull_stats::drawn_add();
+    if focused {
+        ui.painter().rect_stroke(
+            rendered.response.rect.expand(1.0),
+            egui::CornerRadius::same(10),
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
     caches
         .heights
         .insert(post.id.to_string(), hash, rendered.response.rect.height());
@@ -1891,11 +2135,15 @@ fn draw_image_placeholder(ui: &egui::Ui, rect: egui::Rect, text: &str) {
     );
 }
 
-fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Option<String> {
+fn thread_context_menu(
+    ctx: &egui::Context,
+    menu: &mut Option<ThreadMenu>,
+) -> Option<ThreadMenuAction> {
     let current = menu.as_mut()?;
     let fresh = std::mem::replace(&mut current.fresh, false);
     let open_thread = std::cell::Cell::new(false);
     let copy_text = std::cell::Cell::new(false);
+    let pin = std::cell::Cell::new(false);
     let area = egui::Area::new(egui::Id::unique("message-context-menu"))
         .kind(egui::UiKind::Menu)
         .order(egui::Order::Foreground)
@@ -1918,6 +2166,14 @@ fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Op
                     if ui.button(copy_label).clicked() {
                         copy_text.set(true);
                     }
+                    let pin_label = if current.pinned {
+                        "Unpin message"
+                    } else {
+                        "Pin message"
+                    };
+                    if ui.button(pin_label).clicked() {
+                        pin.set(true);
+                    }
                 });
             });
         });
@@ -1934,7 +2190,16 @@ fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Op
     let clicked_outside = !fresh && click_pos.is_some_and(|pos| !area.response.rect.contains(pos));
     let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
     if open_thread.get() {
-        return menu.take().map(|menu| menu.post_id);
+        return menu
+            .take()
+            .map(|menu| ThreadMenuAction::OpenThread(menu.post_id));
+    }
+    if pin.get() {
+        return menu.take().map(|menu| ThreadMenuAction::SetPinned {
+            channel_id: menu.channel_id,
+            post_id: menu.post_id,
+            pinned: !menu.pinned,
+        });
     }
     if copy_text.get() {
         if let Some(menu) = menu.take()
@@ -1954,6 +2219,25 @@ fn ctrl_enter_pressed(input: &egui::InputState) -> bool {
     input.key_pressed(egui::Key::Enter) && input.modifiers.command
 }
 
+fn pinned_panel_width(window_width: f32) -> f32 {
+    let window_width = if window_width.is_finite() && window_width > 0.0 {
+        window_width
+    } else {
+        1180.0
+    };
+    let maximum = (window_width * 0.4).max(160.0);
+    (window_width * 0.3).clamp(200.0, 360.0).min(maximum)
+}
+
+fn pinned_preview(message: &str) -> String {
+    const MAX_CHARS: usize = 2_000;
+    let mut preview = message.chars().take(MAX_CHARS).collect::<String>();
+    if message.chars().count() > MAX_CHARS {
+        preview.push('…');
+    }
+    preview
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1969,6 +2253,7 @@ mod tests {
             create_at: 1_700_000_000_000,
             root_id: String::new().into(),
             reply_count,
+            is_pinned: false,
             file_ids: Vec::new(),
             metadata: crate::mattermost::PostMetadata::default(),
             post_type: String::new(),
@@ -2700,6 +2985,7 @@ mod tests {
                 copy_link: None,
                 message: "Hello".to_owned(),
                 can_open_thread: true,
+                pinned: false,
             }
         );
     }
@@ -2740,6 +3026,7 @@ mod tests {
                 copy_link: None,
                 message: "Hello".to_owned(),
                 can_open_thread: false,
+                pinned: false,
             }
         );
     }
@@ -2762,6 +3049,7 @@ mod tests {
                 copy_link: Some("https://example.com/docs".to_owned()),
                 message: "[Docs](https://example.com/docs)".to_owned(),
                 can_open_thread: false,
+                pinned: false,
             }
         );
     }
@@ -2789,6 +3077,7 @@ mod tests {
                 copy_link: None,
                 message: "Hello".to_owned(),
                 can_open_thread: false,
+                pinned: false,
             }
         );
         let (_, _, copied) = message_frame(&ctx, &post, false, vec![egui::Event::Copy]);
@@ -2832,6 +3121,7 @@ mod tests {
             copy_link: None,
             message: "Hello".to_owned(),
             can_open_thread: true,
+            pinned: false,
             pos: egui::pos2(80.0, 80.0),
             fresh: true,
         })
@@ -2841,7 +3131,7 @@ mod tests {
         ctx: &egui::Context,
         menu: &mut Option<ThreadMenu>,
         events: Vec<egui::Event>,
-    ) -> (Vec<RenderedText>, Option<String>, Option<String>) {
+    ) -> (Vec<RenderedText>, Option<ThreadMenuAction>, Option<String>) {
         let mut opened = None;
         let output = ctx.run_test_ui(raw_input(events), |ctx| {
             opened = thread_context_menu(ctx, menu);
@@ -2866,7 +3156,10 @@ mod tests {
         menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
         menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
         let (_, opened, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
-        assert_eq!(opened.as_deref(), Some("post-1"));
+        assert!(matches!(
+            opened,
+            Some(ThreadMenuAction::OpenThread(ref post_id)) if post_id == "post-1"
+        ));
         assert!(menu.is_none(), "the menu must close after the click");
     }
 
@@ -2887,6 +3180,39 @@ mod tests {
         assert!(menu.is_none(), "the menu must close after the click");
     }
 
+    #[test]
+    fn the_message_menu_pins_and_unpins_the_message() {
+        let ctx = egui::Context::default();
+        let mut menu = sample_menu();
+        let texts = open_menu(&ctx, &mut menu);
+        assert!(has_text(&texts, "Pin message"), "{texts:?}");
+        let center = text_rect(&texts, "Pin message").center();
+        menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+        menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+        let (_, action, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+        assert!(matches!(
+            action,
+            Some(ThreadMenuAction::SetPinned {
+                ref channel_id,
+                ref post_id,
+                pinned: true,
+            }) if channel_id == "channel-1" && post_id == "post-1"
+        ));
+        assert!(menu.is_none());
+
+        let mut menu = sample_menu();
+        menu.as_mut().unwrap().pinned = true;
+        let texts = open_menu(&ctx, &mut menu);
+        assert!(has_text(&texts, "Unpin message"), "{texts:?}");
+        let center = text_rect(&texts, "Unpin message").center();
+        menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+        menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+        let (_, action, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+        assert!(matches!(
+            action,
+            Some(ThreadMenuAction::SetPinned { pinned: false, .. })
+        ));
+    }
     #[test]
     fn thread_message_menu_allows_copy_without_open_thread() {
         let ctx = egui::Context::default();
@@ -3051,6 +3377,7 @@ mod tests {
                                 false,
                                 &mut caches,
                                 true,
+                                false,
                                 scroll_anchor == Some(post.id.as_str()),
                             );
                         }

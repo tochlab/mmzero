@@ -932,6 +932,7 @@ mod tests {
                 create_at: 0,
                 root_id: String::new().into(),
                 reply_count: 0,
+                is_pinned: false,
                 file_ids: Vec::new(),
                 metadata: Default::default(),
                 post_type: String::new(),

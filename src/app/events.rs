@@ -53,6 +53,8 @@ pub(super) enum TaskKind {
     Navigation,
     Mentions,
     DirectChat,
+    Pinned,
+    JumpPost,
 }
 
 impl TaskKind {
@@ -69,7 +71,9 @@ impl TaskKind {
             | Self::RefreshPosts
             | Self::Unread
             | Self::Navigation
-            | Self::DirectChat => None,
+            | Self::DirectChat
+            | Self::Pinned
+            | Self::JumpPost => None,
             Self::Mentions => None,
         }
     }
@@ -443,6 +447,17 @@ impl App {
             Action::SetChannelMuted { channel_id, muted } => {
                 self.set_channel_muted(channel_id, muted)
             }
+            Action::TogglePinned { channel_id } => self.toggle_pinned(channel_id),
+            Action::LoadPinned { channel_id } => self.load_pinned(channel_id),
+            Action::JumpToPost {
+                channel_id,
+                post_id,
+            } => self.jump_to_post(channel_id, post_id),
+            Action::SetPostPinned {
+                channel_id,
+                post_id,
+                pinned,
+            } => self.set_post_pinned(channel_id, post_id, pinned),
             Action::MarkThreadRead {
                 thread_id,
                 timestamp,

@@ -240,6 +240,7 @@ impl eframe::App for App {
         if self.state.thread.selected_thread.is_some() {
             self.show_thread_screen(ui);
         } else {
+            self.show_pinned_panel(ui);
             self.show_composer(ui);
             self.show_channel(ui);
         }

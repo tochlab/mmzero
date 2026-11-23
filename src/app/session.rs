@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::mattermost::{ApiClient, ApiError, THREADS_PAGE_SIZE, UserThread};
-use crate::state::{LoginData, OperationKind, UiEvent};
+use crate::state::{LoginData, OperationKind, PostWindow, UiEvent};
 
 use super::App;
 use super::events::TaskKind;
@@ -143,7 +143,12 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
-        for kind in [TaskKind::Posts, TaskKind::OlderPosts, TaskKind::Thread] {
+        for kind in [
+            TaskKind::Posts,
+            TaskKind::OlderPosts,
+            TaskKind::Thread,
+            TaskKind::JumpPost,
+        ] {
             self.cancel_task(kind);
         }
         if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
@@ -151,7 +156,11 @@ impl App {
         }
 
         self.images.cancel_queued();
+        let pinned_open = self.state.pinned.open;
         let generation = self.state.prepare_load_posts(channel_id.clone());
+        if pinned_open {
+            self.load_pinned(channel_id.clone());
+        }
         let events = self.sender();
         self.spawn_task(TaskKind::Posts, async move {
             let result = api.posts(&channel_id).await.map(|page| (generation, page));
@@ -160,7 +169,9 @@ impl App {
     }
 
     pub(super) fn refresh_posts(&mut self, channel_id: String) {
-        if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
+        if self.state.selected_channel.as_deref() != Some(channel_id.as_str())
+            || !self.state.posts.latest_loaded
+        {
             return;
         }
         let Some(api) = self.state.api.clone() else {
@@ -257,6 +268,108 @@ impl App {
             events.send(UiEvent::ChannelMuteUpdated {
                 channel_id,
                 muted,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn toggle_pinned(&mut self, channel_id: String) {
+        if self.state.pinned.open
+            && self.state.pinned.channel_id.as_deref() == Some(channel_id.as_str())
+        {
+            self.cancel_task(TaskKind::Pinned);
+            self.state.close_pinned();
+            return;
+        }
+        self.load_pinned(channel_id);
+    }
+
+    pub(super) fn load_pinned(&mut self, channel_id: String) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let Some(generation) = self.state.begin_pinned_load(&channel_id) else {
+            return;
+        };
+        self.cancel_task(TaskKind::Pinned);
+        let events = self.sender();
+        self.spawn_task(TaskKind::Pinned, async move {
+            let result = api.pinned_posts(&channel_id).await;
+            events.send(UiEvent::PinnedPostsLoaded {
+                generation,
+                channel_id,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn set_post_pinned(&mut self, channel_id: String, post_id: String, pinned: bool) {
+        if !self.state.begin_post_pin(&post_id) {
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            self.state.pinned.pending.remove(&post_id);
+            return;
+        };
+        let events = self.sender();
+        self.runtime.spawn(async move {
+            let result = api.set_post_pinned(&post_id, pinned).await;
+            events.send(UiEvent::PostPinUpdated {
+                channel_id,
+                post_id,
+                pinned,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn jump_to_post(&mut self, channel_id: String, post_id: String) {
+        if self.state.focus_loaded_post(&channel_id, &post_id) {
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let Some((data_generation, jump_generation)) = self.state.begin_jump_to_post(&channel_id)
+        else {
+            return;
+        };
+        self.cancel_task(TaskKind::JumpPost);
+        let events = self.sender();
+        self.spawn_task(TaskKind::JumpPost, async move {
+            let result: Result<(String, PostWindow), ApiError> = async {
+                let mut target = api.post(&post_id).await?;
+                let target_id = if target.root_id.is_empty() {
+                    post_id.clone()
+                } else {
+                    target.root_id.to_string()
+                };
+                if target_id != post_id {
+                    target = api.post(&target_id).await?;
+                }
+                let (older, newer) = tokio::join!(
+                    api.posts_before(&channel_id, &target_id),
+                    api.posts_after(&channel_id, &target_id)
+                );
+                Ok((
+                    target_id,
+                    PostWindow {
+                        target,
+                        older: older?,
+                        newer: newer?,
+                    },
+                ))
+            }
+            .await;
+            let (target_id, result) = match result {
+                Ok((target_id, window)) => (target_id, Ok(window)),
+                Err(error) => (post_id.clone(), Err(error)),
+            };
+            events.send(UiEvent::PostWindowLoaded {
+                data_generation,
+                jump_generation,
+                channel_id,
+                post_id: target_id,
                 result,
             });
         });

@@ -217,7 +217,7 @@ impl AppState {
                     *existing = post;
                     existing.reply_count = existing.reply_count.max(reply_count);
                 }
-            } else {
+            } else if self.posts.latest_loaded {
                 self.insert_root_post(post);
             }
         }
@@ -344,7 +344,9 @@ impl AppState {
             {
                 self.insert_reply(post);
             }
-        } else if self.selected_channel.as_deref() == Some(channel_id.as_str()) {
+        } else if self.selected_channel.as_deref() == Some(channel_id.as_str())
+            && self.posts.latest_loaded
+        {
             self.insert_root_post(post);
             self.posts.jump_to_latest = true;
         }

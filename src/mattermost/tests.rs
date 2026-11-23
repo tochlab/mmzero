@@ -15,6 +15,7 @@ fn test_post(user_id: &str, create_at: i64, post_type: &str, root_id: &str) -> P
         create_at,
         root_id: root_id.to_owned().into(),
         reply_count: 0,
+        is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: post_type.to_owned(),
@@ -299,6 +300,27 @@ fn channel_member_parses_mute_notification_props() {
     assert!(!member.notify_props.is_muted());
 }
 #[test]
+fn post_parses_the_pinned_flag() {
+    let post: Post = serde_json::from_value(serde_json::json!({
+        "id": "post",
+        "user_id": "user",
+        "message": "hello",
+        "create_at": 1,
+        "is_pinned": true,
+    }))
+    .unwrap();
+    assert!(post.is_pinned);
+
+    let post: Post = serde_json::from_value(serde_json::json!({
+        "id": "post",
+        "user_id": "user",
+        "message": "hello",
+        "create_at": 1,
+    }))
+    .unwrap();
+    assert!(!post.is_pinned);
+}
+#[test]
 fn muted_threads_stay_visible_only_for_mentions() {
     use std::collections::HashSet;
 
@@ -493,6 +515,7 @@ fn thread_page_excludes_root_and_reports_older_replies() {
         create_at: 0,
         root_id: String::new().into(),
         reply_count: 51,
+        is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),
@@ -506,6 +529,7 @@ fn thread_page_excludes_root_and_reports_older_replies() {
         create_at: index as i64 + 1,
         root_id: "root".to_owned().into(),
         reply_count: 0,
+        is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),
@@ -534,6 +558,7 @@ fn thread_page_sorts_replies_chronologically() {
         create_at,
         root_id: "root".to_owned().into(),
         reply_count: 0,
+        is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),
@@ -561,6 +586,7 @@ fn short_thread_page_does_not_report_older_replies() {
         create_at: 0,
         root_id: String::new().into(),
         reply_count: 0,
+        is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),
@@ -580,6 +606,7 @@ fn exactly_one_page_of_replies_has_no_older_page() {
         create_at: 0,
         root_id: String::new().into(),
         reply_count: PAGE_SIZE as i64,
+        is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),
@@ -593,6 +620,7 @@ fn exactly_one_page_of_replies_has_no_older_page() {
         create_at: index as i64 + 1,
         root_id: "root".to_owned().into(),
         reply_count: 0,
+        is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
         post_type: String::new(),

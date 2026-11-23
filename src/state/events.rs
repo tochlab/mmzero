@@ -61,6 +61,24 @@ pub enum UiEvent {
     ChannelsChanged,
     ThreadsChanged,
     UnreadRefreshed(Result<(u64, UnreadSnapshot), ApiError>),
+    PinnedPostsLoaded {
+        generation: u64,
+        channel_id: String,
+        result: Result<Vec<Post>, ApiError>,
+    },
+    PostPinUpdated {
+        channel_id: String,
+        post_id: String,
+        pinned: bool,
+        result: Result<(), ApiError>,
+    },
+    PostWindowLoaded {
+        data_generation: u64,
+        jump_generation: u64,
+        channel_id: String,
+        post_id: String,
+        result: Result<PostWindow, ApiError>,
+    },
 
     TrayThreadsUnread(Result<(u64, bool), ApiError>),
     ChannelMuteUpdated {
@@ -129,6 +147,21 @@ pub enum Action {
         channel_id: String,
         muted: bool,
     },
+    TogglePinned {
+        channel_id: String,
+    },
+    LoadPinned {
+        channel_id: String,
+    },
+    JumpToPost {
+        channel_id: String,
+        post_id: String,
+    },
+    SetPostPinned {
+        channel_id: String,
+        post_id: String,
+        pinned: bool,
+    },
     MarkThreadRead {
         thread_id: String,
         timestamp: i64,
@@ -172,6 +205,7 @@ impl AppState {
                         self.unread.pending_read_channels.clear();
                         self.unread.muted.clear();
                         self.unread.pending_mute.clear();
+                        self.pinned = PinnedState::default();
                         self.unread.thread_read_adjustments.clear();
                         self.unread.pending_thread_read_adjustments.clear();
                         self.unread.thread_read_adjustments.clear();
@@ -244,6 +278,8 @@ impl AppState {
                     let newest_post = newest_post_at(&page.posts);
                     self.posts.can_load_older = page.has_older;
                     self.posts.posts = page.posts;
+                    self.posts.latest_loaded = true;
+                    self.posts.focus_post_id = None;
                     enforce_text_budget(&mut self.posts.posts, MAX_HISTORY_TEXT_BYTES);
                     if let Some(channel_id) = self.selected_channel.clone() {
                         self.set_channel_latest_post_time(&channel_id, newest_post);
@@ -264,6 +300,7 @@ impl AppState {
                 {
                     if let Some(channel_id) = self.selected_channel.clone() {
                         self.merge_refreshed_posts(&channel_id, page);
+                        self.posts.latest_loaded = true;
                     }
                 }
                 Ok(_) => {}
@@ -294,7 +331,14 @@ impl AppState {
                         }
                     }
                     self.clear_status();
+                    let reload_latest = post.root_id.is_empty()
+                        && self.selected_channel.as_deref() == Some(post.channel_id.as_str())
+                        && !self.posts.latest_loaded;
+                    let channel_id = post.channel_id.to_string();
                     self.apply_own_post(post);
+                    if reload_latest {
+                        actions.push(Action::LoadPosts(channel_id));
+                    }
                 }
                 Err(error) => actions.extend(self.handle_api_error(&error)),
             },
@@ -349,6 +393,11 @@ impl AppState {
                         actions.push(Action::RefreshUnread);
                     }
                     actions.push(Action::RefreshThreads);
+                    if self.pinned.open
+                        && let Some(channel_id) = self.pinned.channel_id.clone()
+                    {
+                        actions.push(Action::LoadPinned { channel_id });
+                    }
                 }
                 if let Some(channel_id) = self.selected_channel.clone() {
                     if self.busy {
@@ -373,7 +422,14 @@ impl AppState {
                 self.set_status(format!("Realtime: {message}"));
             }
             UiEvent::WebSocketPost { post, edited } => {
+                let refresh_pinned = edited
+                    && self.pinned.open
+                    && self.pinned.channel_id.as_deref() == Some(post.channel_id.as_str());
+                let channel_id = post.channel_id.to_string();
                 self.apply_realtime_post(post, edited);
+                if refresh_pinned {
+                    actions.push(Action::LoadPinned { channel_id });
+                }
             }
             UiEvent::PostDeleted {
                 post_id,
@@ -412,6 +468,52 @@ impl AppState {
                 Ok(_) => {}
                 Err(error) => actions.extend(self.handle_api_error(&error)),
             },
+            UiEvent::PinnedPostsLoaded {
+                generation,
+                channel_id,
+                result,
+            } => {
+                actions.extend(self.apply_pinned_posts(generation, &channel_id, result));
+            }
+            UiEvent::PostPinUpdated {
+                channel_id,
+                post_id,
+                pinned,
+                result,
+            } => {
+                self.pinned.pending.remove(&post_id);
+                match result {
+                    Ok(()) => {
+                        self.set_post_pinned_local(&post_id, pinned);
+                        self.set_status(if pinned {
+                            "Message pinned"
+                        } else {
+                            "Message unpinned"
+                        });
+                        if self.pinned.open
+                            && self.pinned.channel_id.as_deref() == Some(channel_id.as_str())
+                        {
+                            actions.push(Action::LoadPinned { channel_id });
+                        }
+                    }
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
+                }
+            }
+            UiEvent::PostWindowLoaded {
+                data_generation,
+                jump_generation,
+                channel_id,
+                post_id,
+                result,
+            } => {
+                actions.extend(self.apply_post_window(
+                    data_generation,
+                    jump_generation,
+                    &channel_id,
+                    &post_id,
+                    result,
+                ));
+            }
             UiEvent::TrayThreadsUnread(result) => match result {
                 Ok((generation, unread)) if generation == self.threads.tray_generation => {
                     self.threads.tray_signal = if unread {

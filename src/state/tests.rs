@@ -23,6 +23,7 @@ fn post(id: &str, channel_id: &str, create_at: i64) -> Post {
         create_at,
         root_id: String::new().into(),
         reply_count: 0,
+        is_pinned: false,
         file_ids: Vec::new(),
         metadata: crate::mattermost::PostMetadata::default(),
         post_type: String::new(),
@@ -436,6 +437,130 @@ fn successful_mute_clears_message_badges_and_refreshes_unread_state() {
     assert_eq!(state.unread_for("a").unwrap().mention_count, 1);
     assert!(actions.contains(&Action::RefreshUnread));
     assert!(actions.contains(&Action::RefreshThreads));
+}
+#[test]
+fn jumping_to_a_post_loads_a_window_and_focuses_the_target() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    let (data_generation, jump_generation) = state.begin_jump_to_post("a").unwrap();
+    let actions = state.apply_post_window(
+        data_generation,
+        jump_generation,
+        "a",
+        "target",
+        Ok(PostWindow {
+            target: post("target", "a", 20),
+            older: vec![post("old", "a", 10)],
+            newer: vec![post("new", "a", 30)],
+        }),
+    );
+    assert!(actions.is_empty());
+    assert_eq!(
+        state
+            .posts
+            .posts
+            .iter()
+            .map(|post| post.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["old", "target", "new"]
+    );
+    assert!(!state.posts.latest_loaded);
+    assert!(!state.posts.viewing_latest_messages);
+    assert!(!state.posts.jump_to_latest);
+    assert_eq!(state.posts.focus_post_id.as_deref(), Some("target"));
+    assert_eq!(state.posts.scroll_anchor_post_id.as_deref(), Some("target"));
+}
+#[test]
+fn stale_jump_results_do_not_replace_the_visible_history() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    let (data_generation, jump_generation) = state.begin_jump_to_post("a").unwrap();
+    state.apply_post_window(
+        data_generation,
+        jump_generation.wrapping_add(1),
+        "a",
+        "target",
+        Ok(PostWindow {
+            target: post("target", "a", 20),
+            older: Vec::new(),
+            newer: Vec::new(),
+        }),
+    );
+    assert!(state.posts.posts.is_empty());
+    assert!(state.posts.latest_loaded);
+}
+#[test]
+fn realtime_roots_are_not_inserted_into_a_jump_window() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.latest_loaded = false;
+    state.posts.viewing_latest_messages = false;
+    state.apply_realtime_post(post("new", "a", 30), false);
+    assert!(state.posts.posts.is_empty());
+    assert!(state.unread_for("a").is_some());
+}
+#[test]
+fn own_post_in_a_jump_window_reloads_the_latest_page() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.latest_loaded = false;
+    let actions = state.apply_event(UiEvent::PostSent(
+        Ok(post("new", "a", 30)),
+        "message".to_owned(),
+        "composer".to_owned(),
+        Vec::new(),
+    ));
+    assert!(state.posts.posts.is_empty());
+    assert!(actions.contains(&Action::LoadPosts("a".to_owned())));
+}
+#[test]
+fn pinned_posts_are_sorted_newest_first() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    let generation = state.begin_pinned_load("a").unwrap();
+    let actions = state.apply_pinned_posts(
+        generation,
+        "a",
+        Ok(vec![post("old", "a", 10), post("new", "a", 20)]),
+    );
+    assert!(actions.is_empty());
+    assert!(state.pinned.open);
+    assert_eq!(state.pinned.channel_id.as_deref(), Some("a"));
+    assert_eq!(
+        state
+            .pinned
+            .posts
+            .iter()
+            .map(|post| post.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["new", "old"]
+    );
+}
+#[test]
+fn unpinning_updates_loaded_posts_and_refreshes_the_pinned_list() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![Post {
+        is_pinned: true,
+        ..post("pinned", "a", 10)
+    }];
+    state.pinned.open = true;
+    state.pinned.channel_id = Some("a".to_owned());
+    state.pinned.posts = vec![Post {
+        is_pinned: true,
+        ..post("pinned", "a", 10)
+    }];
+    let actions = state.apply_event(UiEvent::PostPinUpdated {
+        channel_id: "a".to_owned(),
+        post_id: "pinned".to_owned(),
+        pinned: false,
+        result: Ok(()),
+    });
+    assert!(!state.posts.posts[0].is_pinned);
+    assert!(state.pinned.posts.is_empty());
+    assert!(actions.contains(&Action::LoadPinned {
+        channel_id: "a".to_owned()
+    }));
 }
 #[test]
 fn reading_direct_thread_clears_only_that_threads_direct_unread_count() {
