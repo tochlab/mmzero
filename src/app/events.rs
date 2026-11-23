@@ -440,6 +440,9 @@ impl App {
             } => self.send_post(channel_id, root_id, message, composer_key, files),
             Action::RefreshThreads => self.schedule_threads_refresh(),
             Action::LoadMoreThreads => self.refresh_threads(false),
+            Action::SetChannelMuted { channel_id, muted } => {
+                self.set_channel_muted(channel_id, muted)
+            }
             Action::MarkThreadRead {
                 thread_id,
                 timestamp,

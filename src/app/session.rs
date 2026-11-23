@@ -243,6 +243,25 @@ impl App {
         });
     }
 
+    pub(super) fn set_channel_muted(&mut self, channel_id: String, muted: bool) {
+        if !self.state.begin_channel_mute(&channel_id) {
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            self.state.unread.pending_mute.remove(&channel_id);
+            return;
+        };
+        let events = self.sender();
+        self.runtime.spawn(async move {
+            let result = api.set_channel_muted(&channel_id, muted).await;
+            events.send(UiEvent::ChannelMuteUpdated {
+                channel_id,
+                muted,
+                result,
+            });
+        });
+    }
+
     pub(super) fn refresh_unread(&mut self) {
         let Some(api) = self.state.api.clone() else {
             return;
@@ -279,12 +298,13 @@ impl App {
             .iter()
             .map(|team| team.id.clone())
             .collect::<Vec<_>>();
+        let muted_channels = self.state.unread.muted.clone();
         self.cancel_task(TaskKind::TrayThreads);
         let generation = self.state.begin_tray_threads_refresh();
         let events = self.sender();
         self.spawn_task(TaskKind::TrayThreads, async move {
             let result = api
-                .has_unread_threads(&team_ids)
+                .has_unread_threads(&team_ids, &muted_channels)
                 .await
                 .map(|unread| (generation, unread));
             events.send(UiEvent::TrayThreadsUnread(result));

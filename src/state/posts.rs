@@ -261,7 +261,7 @@ impl AppState {
         {
             return;
         }
-        if !self.is_known_channel(channel_id) {
+        if !self.is_known_channel(channel_id) || self.is_channel_muted(channel_id) {
             return;
         }
         let entry = self.unread.unread.entry(channel_id.to_owned()).or_default();
@@ -278,7 +278,10 @@ impl AppState {
         {
             return;
         }
-        if !self.is_known_channel(channel_id) || !self.is_direct_channel(channel_id) {
+        if !self.is_known_channel(channel_id)
+            || !self.is_direct_channel(channel_id)
+            || self.is_channel_muted(channel_id)
+        {
             return;
         }
         let entry = self.unread.unread.entry(channel_id.to_owned()).or_default();

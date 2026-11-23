@@ -91,6 +91,7 @@ pub(crate) fn count_unread_root_posts(posts: &[Post], since: i64, current_user_i
 pub struct UnreadSnapshot {
     pub states: HashMap<String, ChannelUnread>,
     pub failed: HashSet<String>,
+    pub muted: HashSet<String>,
 
     pub thread_unread: Option<bool>,
 }
@@ -99,6 +100,12 @@ pub struct UnreadSnapshot {
 pub(crate) struct ChannelNotifyProps {
     #[serde(default)]
     pub(crate) mark_unread: String,
+}
+
+impl ChannelNotifyProps {
+    pub(crate) fn is_muted(&self) -> bool {
+        self.mark_unread == "mention"
+    }
 }
 
 #[derive(Deserialize)]
@@ -438,6 +445,11 @@ pub struct UserThread {
 impl UserThread {
     pub fn is_unread(&self) -> bool {
         self.unread_replies > 0 || self.unread_mentions > 0
+    }
+
+    pub(crate) fn is_unread_for(&self, muted_channels: &HashSet<String>) -> bool {
+        self.unread_mentions > 0
+            || (self.is_unread() && !muted_channels.contains(self.post.channel_id.as_str()))
     }
 }
 

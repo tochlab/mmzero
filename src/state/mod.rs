@@ -136,6 +136,8 @@ pub struct UnreadState {
     pub last_read_post_by_channel: HashMap<String, String>,
     pub pending_read_channels: HashSet<String>,
     pub last_read_request_at: HashMap<String, Instant>,
+    pub muted: HashSet<String>,
+    pub pending_mute: HashSet<String>,
 
     pub thread_read_adjustments: HashMap<String, ThreadReadAdjustment>,
     pub pending_thread_read_adjustments: HashMap<String, ThreadReadAdjustment>,
@@ -242,6 +244,18 @@ impl AppState {
         self.unread.unread.get(channel_id).copied()
     }
 
+    pub fn is_channel_muted(&self, channel_id: &str) -> bool {
+        self.unread.muted.contains(channel_id)
+    }
+
+    pub fn is_thread_unread_visible(&self, thread: &UserThread) -> bool {
+        thread.is_unread_for(&self.unread.muted)
+    }
+
+    pub fn begin_channel_mute(&mut self, channel_id: &str) -> bool {
+        self.is_known_channel(channel_id) && self.unread.pending_mute.insert(channel_id.to_owned())
+    }
+
     pub fn set_status(&mut self, status: impl Into<String>) {
         self.status = status.into();
         self.status_is_error = false;
@@ -305,6 +319,7 @@ impl AppState {
         self.channels.clear();
         self.unread.unread.clear();
         self.unread.unread_initialized = false;
+        self.unread.pending_mute.clear();
         self.threads.threads.clear();
         self.threads.threads_total = 0;
         self.threads.threads_has_more = false;
@@ -528,6 +543,8 @@ impl AppState {
         self.unread.last_read_post_by_channel.clear();
         self.unread.pending_read_channels.clear();
         self.unread.last_read_request_at.clear();
+        self.unread.muted.clear();
+        self.unread.pending_mute.clear();
         self.unread.thread_read_adjustments.clear();
         self.unread.pending_thread_read_adjustments.clear();
         self.draft.clear();

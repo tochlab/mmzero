@@ -63,6 +63,11 @@ pub enum UiEvent {
     UnreadRefreshed(Result<(u64, UnreadSnapshot), ApiError>),
 
     TrayThreadsUnread(Result<(u64, bool), ApiError>),
+    ChannelMuteUpdated {
+        channel_id: String,
+        muted: bool,
+        result: Result<(), ApiError>,
+    },
     ReadMarkSucceeded {
         channel_id: String,
         post_id: String,
@@ -120,6 +125,10 @@ pub enum Action {
     },
     RefreshThreads,
     LoadMoreThreads,
+    SetChannelMuted {
+        channel_id: String,
+        muted: bool,
+    },
     MarkThreadRead {
         thread_id: String,
         timestamp: i64,
@@ -161,6 +170,8 @@ impl AppState {
                         self.unread.unread_initialized = false;
                         self.unread.last_read_post_by_channel.clear();
                         self.unread.pending_read_channels.clear();
+                        self.unread.muted.clear();
+                        self.unread.pending_mute.clear();
                         self.unread.thread_read_adjustments.clear();
                         self.unread.pending_thread_read_adjustments.clear();
                         self.unread.thread_read_adjustments.clear();
@@ -416,6 +427,29 @@ impl AppState {
 
                 Err(_) => {}
             },
+            UiEvent::ChannelMuteUpdated {
+                channel_id,
+                muted,
+                result,
+            } => {
+                self.unread.pending_mute.remove(&channel_id);
+                match result {
+                    Ok(()) => {
+                        if muted {
+                            self.unread.muted.insert(channel_id.clone());
+                            if let Some(unread) = self.unread.unread.get_mut(&channel_id) {
+                                unread.msg_count = 0;
+                                unread.all_msg_count = 0;
+                            }
+                        } else {
+                            self.unread.muted.remove(&channel_id);
+                        }
+                        actions.push(Action::RefreshUnread);
+                        actions.push(Action::RefreshThreads);
+                    }
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
+                }
+            }
             UiEvent::ReadMarkSucceeded {
                 channel_id,
                 post_id,

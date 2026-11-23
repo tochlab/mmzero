@@ -279,6 +279,52 @@ fn unread_count_uses_the_membership_message_watermark() {
     assert_eq!(unread_count(10, 7, "mention"), 0);
 }
 #[test]
+fn channel_member_parses_mute_notification_props() {
+    let member: ChannelMember = serde_json::from_value(serde_json::json!({
+        "channel_id": "abc123",
+        "notify_props": { "mark_unread": "mention" },
+    }))
+    .unwrap();
+    assert!(member.notify_props.is_muted());
+
+    let member: ChannelMember = serde_json::from_value(serde_json::json!({
+        "channel_id": "abc123",
+        "notify_props": { "mark_unread": "all" },
+    }))
+    .unwrap();
+    assert!(!member.notify_props.is_muted());
+
+    let member: ChannelMember =
+        serde_json::from_value(serde_json::json!({ "channel_id": "abc123" })).unwrap();
+    assert!(!member.notify_props.is_muted());
+}
+#[test]
+fn muted_threads_stay_visible_only_for_mentions() {
+    use std::collections::HashSet;
+
+    let thread: UserThread = serde_json::from_value(serde_json::json!({
+        "id": "root",
+        "unread_replies": 2,
+        "unread_mentions": 0,
+        "post": {
+            "id": "root",
+            "user_id": "user",
+            "channel_id": "muted",
+            "message": "hello",
+            "create_at": 1,
+        },
+    }))
+    .unwrap();
+    let muted = HashSet::from(["muted".to_owned()]);
+    assert!(thread.is_unread());
+    assert!(!thread.is_unread_for(&muted));
+    assert!(thread.is_unread_for(&HashSet::new()));
+
+    let mut mentioned = thread;
+    mentioned.unread_mentions = 1;
+    assert!(mentioned.is_unread_for(&muted));
+}
+#[test]
 fn channel_parses_total_message_count() {
     let channel: Channel = serde_json::from_value(serde_json::json!({
         "id": "abc123",

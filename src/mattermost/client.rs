@@ -45,6 +45,10 @@ const UPLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 
 const MAX_MEMBERSHIP_FILTER_UNREAD: i64 = 200;
 
+const TRAY_THREADS_PAGE_SIZE: usize = 200;
+
+const TRAY_THREADS_MAX_PAGES: usize = 5;
+
 pub type WebSocketStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -545,6 +549,22 @@ impl ApiClient {
         Ok(())
     }
 
+    pub async fn set_channel_muted(&self, channel_id: &str, muted: bool) -> Result<(), ApiError> {
+        let user_id = self.current_user_id()?;
+        let path = format!("channels/{channel_id}/members/{user_id}/notify_props");
+        let response = {
+            let _permit = self.acquire_permit().await?;
+            self.authorized_json(self.http.put(self.endpoint(&path)?))?
+                .json(&serde_json::json!({
+                    "mark_unread": if muted { "mention" } else { "all" }
+                }))
+                .send()
+                .await?
+        };
+        checked(response).await?;
+        Ok(())
+    }
+
     pub async fn unread_snapshot(
         &self,
         channels: &[Channel],
@@ -569,47 +589,75 @@ impl ApiClient {
             .collect::<HashMap<_, _>>();
         let mut snapshot = UnreadSnapshot::default();
 
-        if let Some(team_id) = team_id {
-            let path = format!("users/{current_user_id}/teams/{team_id}/channels/members");
-            match self.get_json::<Vec<ChannelMember>>(&path, &[]).await {
-                Ok(members) => {
-                    for member in members {
-                        if wanted.contains(member.channel_id.as_str()) {
-                            let (total_all, total_root) = channel_totals
-                                .get(member.channel_id.as_str())
-                                .copied()
-                                .unwrap_or((0, None));
-                            let (total, viewed, mention_count) =
-                                match (total_root, member.msg_count_root) {
-                                    (Some(root), Some(viewed_root)) => {
-                                        (root, viewed_root, member.mention_count_root)
-                                    }
-                                    _ => (total_all, member.msg_count, member.mention_count),
-                                };
-                            let msg_count =
-                                unread_count(total, viewed, &member.notify_props.mark_unread);
+        let mut team_ids = all_team_ids.to_vec();
+        if let Some(team_id) = team_id
+            && !team_ids.iter().any(|id| id == team_id)
+        {
+            team_ids.push(team_id.to_owned());
+        }
+        let client = self.clone();
+        let member_results = stream::iter(team_ids.into_iter().map(|team_id| {
+            let client = client.clone();
+            let current_user_id = current_user_id.clone();
+            async move {
+                let path = format!("users/{current_user_id}/teams/{team_id}/channels/members");
+                let result = client.get_json::<Vec<ChannelMember>>(&path, &[]).await;
+                (team_id, result)
+            }
+        }))
+        .buffer_unordered(4)
+        .collect::<Vec<_>>()
+        .await;
 
-                            let all_msg_count = unread_count(
-                                total_all,
-                                member.msg_count,
-                                &member.notify_props.mark_unread,
-                            );
-                            snapshot.states.insert(
-                                member.channel_id,
-                                ChannelUnread {
-                                    msg_count,
-                                    mention_count,
-                                    last_viewed_at: member.last_viewed_at,
-                                    all_msg_count,
-                                    membership_filtered: false,
-                                },
-                            );
+        let mut selected_members = None;
+        for (loaded_team_id, result) in member_results {
+            match result {
+                Ok(members) => {
+                    for member in &members {
+                        if member.notify_props.is_muted() {
+                            snapshot.muted.insert(member.channel_id.clone());
                         }
+                    }
+                    if Some(loaded_team_id.as_str()) == team_id {
+                        selected_members = Some(members);
                     }
                 }
                 Err(error) if error.is_unauthorized() => return Err(error),
-
                 Err(_) => {}
+            }
+        }
+
+        if let Some(members) = selected_members {
+            for member in members {
+                if wanted.contains(member.channel_id.as_str()) {
+                    let (total_all, total_root) = channel_totals
+                        .get(member.channel_id.as_str())
+                        .copied()
+                        .unwrap_or((0, None));
+                    let (total, viewed, mention_count) = match (total_root, member.msg_count_root) {
+                        (Some(root), Some(viewed_root)) => {
+                            (root, viewed_root, member.mention_count_root)
+                        }
+                        _ => (total_all, member.msg_count, member.mention_count),
+                    };
+                    let msg_count = unread_count(total, viewed, &member.notify_props.mark_unread);
+
+                    let all_msg_count = unread_count(
+                        total_all,
+                        member.msg_count,
+                        &member.notify_props.mark_unread,
+                    );
+                    snapshot.states.insert(
+                        member.channel_id,
+                        ChannelUnread {
+                            msg_count,
+                            mention_count,
+                            last_viewed_at: member.last_viewed_at,
+                            all_msg_count,
+                            membership_filtered: false,
+                        },
+                    );
+                }
             }
         }
 
@@ -618,24 +666,31 @@ impl ApiClient {
             .filter(|channel| !snapshot.states.contains_key(&channel.id))
             .map(|channel| (channel.id.clone(), current_user_id.clone()))
             .collect::<Vec<_>>();
-        let results = stream::iter(missing.into_iter().map(|(channel_id, user_id)| async move {
-            let unread: Result<ChannelUnreadResponse, ApiError> = self
-                .get_json(
-                    &format!("users/{user_id}/channels/{channel_id}/unread"),
-                    &[],
-                )
-                .await;
-            (channel_id, unread)
+        let client = self.clone();
+        let results = stream::iter(missing.into_iter().map(|(channel_id, user_id)| {
+            let client = client.clone();
+            async move {
+                let unread: Result<ChannelUnreadResponse, ApiError> = client
+                    .get_json(
+                        &format!("users/{user_id}/channels/{channel_id}/unread"),
+                        &[],
+                    )
+                    .await;
+                let member: Result<ChannelMember, ApiError> = client
+                    .get_json(&format!("channels/{channel_id}/members/{user_id}"), &[])
+                    .await;
+                (channel_id, unread, member)
+            }
         }))
         .buffer_unordered(8)
         .collect::<Vec<_>>()
         .await;
-        for (channel_id, result) in results {
+        for (channel_id, result, member) in results {
             match result {
                 Ok(unread) => {
                     let msg_count = unread.msg_count_root.unwrap_or(unread.msg_count);
                     snapshot.states.insert(
-                        channel_id,
+                        channel_id.clone(),
                         ChannelUnread {
                             msg_count: msg_count.max(0),
                             mention_count: unread.channel_mention_count(),
@@ -647,14 +702,25 @@ impl ApiClient {
                 }
                 Err(error) if error.is_unauthorized() => return Err(error),
                 Err(_) => {
-                    snapshot.failed.insert(channel_id);
+                    snapshot.failed.insert(channel_id.clone());
                 }
+            }
+            match member {
+                Ok(member) if member.notify_props.is_muted() => {
+                    if let Some(unread) = snapshot.states.get_mut(&channel_id) {
+                        unread.msg_count = 0;
+                        unread.all_msg_count = 0;
+                    }
+                    snapshot.muted.insert(channel_id);
+                }
+                Err(error) if error.is_unauthorized() => return Err(error),
+                Ok(_) | Err(_) => {}
             }
         }
         self.exclude_membership_system_posts(&mut snapshot, channels, &current_user_id)
             .await?;
 
-        match self.has_unread_threads(all_team_ids).await {
+        match self.has_unread_threads(all_team_ids, &snapshot.muted).await {
             Ok(unread) => snapshot.thread_unread = Some(unread),
             Err(error) if error.is_unauthorized() => return Err(error),
             Err(_) => {}
@@ -735,7 +801,11 @@ impl ApiClient {
         Ok(posts.ordered_posts())
     }
 
-    pub async fn has_unread_threads(&self, team_ids: &[String]) -> Result<bool, ApiError> {
+    pub async fn has_unread_threads(
+        &self,
+        team_ids: &[String],
+        muted_channels: &HashSet<String>,
+    ) -> Result<bool, ApiError> {
         use futures_util::stream::{self, StreamExt};
 
         if team_ids.is_empty() {
@@ -743,43 +813,65 @@ impl ApiClient {
         }
         let user_id = self.current_user_id()?.to_owned();
         let client = self.clone();
+        let muted_channels = muted_channels.clone();
         let results = stream::iter(team_ids.iter().cloned().map(|team_id| {
             let client = client.clone();
             let user_id = user_id.clone();
+            let muted_channels = muted_channels.clone();
             async move {
-                client
-                    .get_json::<ThreadsResponse>(
-                        &format!("users/{user_id}/teams/{team_id}/threads"),
-                        &[
-                            ("unread", "true"),
-                            ("totalsOnly", "true"),
-                            ("per_page", "1"),
-                        ],
-                    )
-                    .await
+                if muted_channels.is_empty() {
+                    let page = client
+                        .get_json::<ThreadsResponse>(
+                            &format!("users/{user_id}/teams/{team_id}/threads"),
+                            &[
+                                ("unread", "true"),
+                                ("totalsOnly", "true"),
+                                ("per_page", "1"),
+                            ],
+                        )
+                        .await?;
+                    return Ok::<bool, ApiError>(
+                        page.total_unread_threads > 0 || !page.threads.is_empty(),
+                    );
+                }
+
+                let mut before = None;
+                for _ in 0..TRAY_THREADS_MAX_PAGES {
+                    let mut query = threads_query(TRAY_THREADS_PAGE_SIZE, before.as_deref());
+                    query.push(("unread", "true".to_owned()));
+                    let query = query
+                        .iter()
+                        .map(|(key, value)| (*key, value.as_str()))
+                        .collect::<Vec<_>>();
+                    let page: ThreadsResponse = client
+                        .get_json(&format!("users/{user_id}/teams/{team_id}/threads"), &query)
+                        .await?;
+                    if page
+                        .threads
+                        .iter()
+                        .any(|thread| thread.is_unread_for(&muted_channels))
+                    {
+                        return Ok::<bool, ApiError>(true);
+                    }
+                    if page.threads.len() < TRAY_THREADS_PAGE_SIZE {
+                        return Ok::<bool, ApiError>(false);
+                    }
+                    before = page.threads.last().map(|thread| thread.id.clone());
+                    if before.is_none() {
+                        return Ok::<bool, ApiError>(false);
+                    }
+                }
+                Ok::<bool, ApiError>(true)
             }
         }))
         .buffer_unordered(4)
         .collect::<Vec<_>>()
         .await;
         let mut unread = false;
-        let mut failure = None;
         for result in results {
-            match result {
-                Ok(page) => {
-                    unread |= page.total_unread_threads > 0 || !page.threads.is_empty();
-                }
-                Err(error) if error.is_unauthorized() => return Err(error),
-                Err(error) => failure = Some(error),
-            }
+            unread |= result?;
         }
-        if unread {
-            Ok(true)
-        } else if let Some(error) = failure {
-            Err(error)
-        } else {
-            Ok(false)
-        }
+        Ok(unread)
     }
 
     pub async fn connect_websocket(&self) -> Result<WebSocketStream, ApiError> {

@@ -141,7 +141,7 @@ fn context_selection(ctx: &egui::Context) -> Option<String> {
         .and_then(|text| text.clone())
 }
 
-fn context_secondary_click(ctx: &egui::Context) -> Option<egui::Pos2> {
+pub(super) fn context_secondary_click(ctx: &egui::Context) -> Option<egui::Pos2> {
     ctx.plugin_opt::<SelectionCapture>()?
         .lock()
         .secondary_click()

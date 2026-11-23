@@ -24,7 +24,7 @@ use chat::ThreadMenu;
 use chrome::{apply_font_size, apply_theme, install_navigation_fonts};
 use events::{EventSender, Tasks};
 use images::ImageViewer;
-use navigation::NavigationFilter;
+use navigation::{ConversationMenu, NavigationFilter};
 
 const IMAGE_PARALLELISM: usize = 3;
 
@@ -70,6 +70,7 @@ pub struct App {
     focus_composer: bool,
     focus_login_password: bool,
     thread_menu: Option<ThreadMenu>,
+    conversation_menu: Option<ConversationMenu>,
     last_window_width: f32,
     last_threads_refresh: Option<std::time::Instant>,
     threads_refresh_due: Option<std::time::Instant>,
@@ -147,6 +148,7 @@ impl App {
             focus_composer: false,
             focus_login_password,
             thread_menu: None,
+            conversation_menu: None,
             last_window_width: 0.0,
             last_threads_refresh: None,
             threads_refresh_due: None,
@@ -223,6 +225,7 @@ impl eframe::App for App {
         self.show_header(ui);
         if self.state.api.is_none() {
             self.thread_menu = None;
+            self.conversation_menu = None;
             self.show_login(ui);
             return;
         }

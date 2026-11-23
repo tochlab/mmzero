@@ -27,7 +27,11 @@ impl AppState {
         let thread_unread = match self.threads.tray_signal {
             TraySignal::Unread => true,
             TraySignal::Read => false,
-            TraySignal::Unknown => self.threads.threads.iter().any(UserThread::is_unread),
+            TraySignal::Unknown => self
+                .threads
+                .threads
+                .iter()
+                .any(|thread| self.is_thread_unread_visible(thread)),
         };
         (
             direct_unread,
@@ -68,7 +72,7 @@ impl AppState {
             .threads
             .threads
             .iter()
-            .filter(|t| t.is_unread())
+            .filter(|thread| self.is_thread_unread_visible(thread))
             .count();
         (channels, direct, threads)
     }
@@ -180,6 +184,7 @@ impl AppState {
             .chain(self.direct_channels.iter())
             .map(|channel| channel.id.as_str())
             .collect::<HashSet<_>>();
+        self.unread.muted = snapshot.muted;
         let previous = self.unread.unread.clone();
         self.unread
             .unread

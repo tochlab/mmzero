@@ -361,6 +361,83 @@ fn read_direct_thread_reply_does_not_mark_the_dm_unread() {
 }
 
 #[test]
+fn muted_channels_ignore_realtime_messages_but_keep_mentions() {
+    let mut state = state_with_channels();
+    state.unread.muted.insert("a".to_owned());
+    state.apply_realtime_post(post("p", "a", 30), false);
+    assert!(state.unread_for("a").is_none());
+
+    state.unread.unread.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            mention_count: 1,
+            ..ChannelUnread::default()
+        },
+    );
+    assert!(state.unread_for("a").unwrap().is_unread());
+    assert_eq!(state.unread_counts().0, 1);
+}
+#[test]
+fn muted_direct_channels_ignore_realtime_replies() {
+    let mut state = state_with_channels();
+    state.unread.muted.insert("dm".to_owned());
+    let mut direct_reply = reply("r", "root", 30);
+    direct_reply.channel_id = "dm".to_owned().into();
+    state.apply_realtime_post(direct_reply, false);
+    assert!(state.unread_for("dm").is_none());
+}
+#[test]
+fn muted_threads_are_counted_only_when_mentioned() {
+    let mut state = state_with_channels();
+    state.unread.muted.insert("a".to_owned());
+    state.threads.threads = vec![user_thread("root", "a", 10)];
+    state.threads.tray_signal = TraySignal::Unknown;
+    assert_eq!(state.unread_counts().2, 0);
+    assert!(!state.tray_has_unread());
+
+    state.threads.threads[0].unread_mentions = 1;
+    assert_eq!(state.unread_counts().2, 1);
+    assert!(state.tray_has_unread());
+}
+#[test]
+fn unread_snapshot_replaces_the_muted_channel_set() {
+    let mut state = state_with_channels();
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot.muted.insert("a".to_owned());
+    state.apply_unread_snapshot(snapshot);
+    assert!(state.is_channel_muted("a"));
+    assert!(!state.is_channel_muted("b"));
+
+    state.apply_unread_snapshot(UnreadSnapshot::default());
+    assert!(!state.is_channel_muted("a"));
+}
+#[test]
+fn successful_mute_clears_message_badges_and_refreshes_unread_state() {
+    let mut state = state_with_channels();
+    state.unread.unread.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 4,
+            all_msg_count: 4,
+            mention_count: 1,
+            ..ChannelUnread::default()
+        },
+    );
+    state.unread.pending_mute.insert("a".to_owned());
+    let actions = state.apply_event(UiEvent::ChannelMuteUpdated {
+        channel_id: "a".to_owned(),
+        muted: true,
+        result: Ok(()),
+    });
+    assert!(state.is_channel_muted("a"));
+    assert!(state.unread.pending_mute.is_empty());
+    assert_eq!(state.unread_for("a").unwrap().msg_count, 0);
+    assert_eq!(state.unread_for("a").unwrap().all_msg_count, 0);
+    assert_eq!(state.unread_for("a").unwrap().mention_count, 1);
+    assert!(actions.contains(&Action::RefreshUnread));
+    assert!(actions.contains(&Action::RefreshThreads));
+}
+#[test]
 fn reading_direct_thread_clears_only_that_threads_direct_unread_count() {
     let mut state = state_with_channels();
     state.window_active = true;

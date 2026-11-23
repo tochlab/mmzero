@@ -9,7 +9,7 @@ use crate::settings::{
 use crate::state::Action;
 use crate::ui;
 
-use super::App;
+use super::{App, chat};
 
 const MIN_NAV_WIDTH: f32 = 120.0;
 const MAX_NAV_WIDTH: f32 = 220.0;
@@ -38,8 +38,16 @@ struct ConversationRow {
     subtitle: ConversationSubtitle,
     timestamp: i64,
     badge: Option<String>,
+    muted: bool,
     selected: bool,
     target: ConversationTarget,
+}
+
+pub(super) struct ConversationMenu {
+    channel_id: String,
+    direct: bool,
+    pos: egui::Pos2,
+    fresh: bool,
 }
 
 #[derive(Clone, Default)]
@@ -94,13 +102,25 @@ fn append_section(
     );
 }
 
-fn conversation_title(title: &str, unread: bool, visuals: &egui::Visuals) -> egui::RichText {
-    let text = if unread {
-        egui::RichText::new(title).strong()
+fn conversation_title(
+    title: &str,
+    unread: bool,
+    muted: bool,
+    visuals: &egui::Visuals,
+) -> egui::RichText {
+    let label = if muted {
+        format!("🔕 {title}")
     } else {
-        egui::RichText::new(title)
+        title.to_owned()
     };
-    if visuals.dark_mode && !unread {
+    let text = if unread {
+        egui::RichText::new(label).strong()
+    } else {
+        egui::RichText::new(label)
+    };
+    if muted && !unread {
+        text.color(visuals.weak_text_color())
+    } else if visuals.dark_mode && !unread {
         text.color(DARK_TITLE_COLOR)
     } else {
         text
@@ -146,6 +166,7 @@ impl App {
         let mut channel_to_load = None;
         let mut thread_to_open = None;
         let mut load_more_threads = false;
+        let mut menu_request = None;
         let window_width = ctx.content_rect().width();
         self.rescale_panels_on_window_resize(&ctx, window_width);
         let panel_width = navigation_panel_width(window_width, self.settings.nav_width_percent);
@@ -259,7 +280,9 @@ impl App {
                     .ctx()
                     .memory(|memory| memory.has_focus(conversation_list_id()));
                 let profile_card_open = self.profile_card.is_some();
+                let menu_open = self.conversation_menu.is_some();
                 let list_keys_active = !profile_card_open
+                    && !menu_open
                     && ui::keyboard_available(ui)
                     && (list_focused
                         || (ui.rect_contains_pointer(area) && !text_input_has_focus(ui.ctx())));
@@ -292,7 +315,13 @@ impl App {
                             if cursor && keys.moved {
                                 response.scroll_to_me(None);
                             }
-                            if response.clicked() && !row.selected {
+                            if let (ConversationTarget::Channel { direct }, Some(pos)) =
+                                (&row.target, chat::context_secondary_click(ui.ctx()))
+                                && response.rect.contains(pos)
+                            {
+                                menu_request = Some((row.id.clone(), *direct, pos));
+                            }
+                            if response.clicked() && !row.selected && !menu_open {
                                 clicked_row = Some(index);
                             }
                         }
@@ -324,6 +353,18 @@ impl App {
             .is_some_and(|response| response.dragged());
         self.record_navigation_width(panel.response.rect.width(), window_width, resizing);
 
+        if let Some((channel_id, direct, pos)) = menu_request {
+            self.conversation_menu = Some(ConversationMenu {
+                channel_id,
+                direct,
+                pos,
+                fresh: true,
+            });
+        }
+        if let Some((channel_id, muted)) = self.show_conversation_menu(&ctx) {
+            self.handle_action(Action::SetChannelMuted { channel_id, muted });
+        }
+
         if let Some(team_id) = team_to_load {
             self.handle_action(Action::LoadChannels(team_id));
         }
@@ -340,6 +381,64 @@ impl App {
             self.focus_composer = true;
             self.open_thread(thread);
         }
+    }
+
+    fn show_conversation_menu(&mut self, ctx: &egui::Context) -> Option<(String, bool)> {
+        let menu = self.conversation_menu.as_mut()?;
+        if !self.state.is_known_channel(&menu.channel_id) {
+            self.conversation_menu = None;
+            return None;
+        }
+        let channel_id = menu.channel_id.clone();
+        let direct = menu.direct;
+        let pos = menu.pos;
+        let fresh = std::mem::replace(&mut menu.fresh, false);
+        let muted = self.state.is_channel_muted(&channel_id);
+        let pending = self.state.unread.pending_mute.contains(&channel_id);
+        let mut action = None;
+        let area = egui::Area::new(egui::Id::unique("conversation-context-menu"))
+            .kind(egui::UiKind::Menu)
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .default_size([ctx.global_style().spacing.menu_width, 60.0])
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                        ui.set_min_width(180.0);
+                        let label = match (direct, muted) {
+                            (true, false) => "Mute conversation",
+                            (true, true) => "Unmute conversation",
+                            (false, false) => "Mute channel",
+                            (false, true) => "Unmute channel",
+                        };
+                        if ui.add_enabled(!pending, egui::Button::new(label)).clicked() {
+                            action = Some(!muted);
+                        }
+                    });
+                });
+            });
+        let click_pos = ctx
+            .input(|input| {
+                input
+                    .pointer
+                    .any_click()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            })
+            .or_else(|| chat::context_secondary_click(ctx));
+        let clicked_outside =
+            !fresh && click_pos.is_some_and(|pos| !area.response.rect.contains(pos));
+        let escaped =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if let Some(muted) = action {
+            self.conversation_menu = None;
+            return Some((channel_id, muted));
+        }
+        if clicked_outside || escaped {
+            self.conversation_menu = None;
+        }
+        None
     }
 
     fn navigate_conversations(
@@ -422,6 +521,7 @@ impl App {
                         channel.recent_activity_timestamp()
                     },
                     badge: self.state.unread_for(&channel.id).and_then(unread_badge),
+                    muted: self.state.is_channel_muted(&channel.id),
                     selected: self.state.thread.selected_thread.is_none()
                         && self.state.selected_channel.as_deref() == Some(channel.id.as_str()),
                     target: ConversationTarget::Channel { direct },
@@ -452,7 +552,8 @@ impl App {
                 title,
                 subtitle,
                 timestamp: thread.last_reply_at.max(thread.post.create_at),
-                badge: thread_badge(&thread),
+                badge: thread_badge(&thread, self.state.is_thread_unread_visible(&thread)),
+                muted: false,
                 selected: self.state.thread.selected_thread.as_deref() == Some(thread.id.as_str()),
                 target: ConversationTarget::Thread(Box::new(thread)),
             }
@@ -557,6 +658,7 @@ fn conversation_button(ui: &mut egui::Ui, row: &ConversationRow, cursor: bool) -
                                             let title = conversation_title(
                                                 &row.title,
                                                 row.badge.is_some(),
+                                                row.muted,
                                                 ui.visuals(),
                                             );
                                             ui.add(egui::Label::new(title).truncate());
@@ -710,8 +812,8 @@ fn avatar_color(value: &str) -> egui::Color32 {
     PALETTE[hash % PALETTE.len()]
 }
 
-fn thread_badge(thread: &UserThread) -> Option<String> {
-    if !thread.is_unread() {
+fn thread_badge(thread: &UserThread, unread: bool) -> Option<String> {
+    if !unread {
         return None;
     }
     if thread.unread_mentions > 0 {
@@ -1202,6 +1304,7 @@ mod tests {
             },
             timestamp: 3_600_000,
             badge: Some("●".to_owned()),
+            muted: false,
             selected: false,
             target: ConversationTarget::Channel { direct: false },
         }
