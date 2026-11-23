@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::images::{
-    DecodedImage, ImageKey, ImageSlot, MAX_ORIGINAL_TEXTURE_SIDE, decode_image,
+    DecodedImage, ImageKey, ImageSlot, MAX_ORIGINAL_TEXTURE_SIDE, avatar_decode_side, decode_image,
     fit_attachment_size, preview_decode_side,
 };
 use crate::mattermost::{ApiClient, ApiError, FileAttachment, FileVariant};
@@ -41,6 +41,7 @@ impl App {
             let max_side = match key.variant {
                 FileVariant::Preview => preview_decode_side(self.events.ctx.pixels_per_point()),
                 FileVariant::Original => MAX_ORIGINAL_TEXTURE_SIDE,
+                FileVariant::UserAvatar => avatar_decode_side(self.events.ctx.pixels_per_point()),
             };
             let api = api.clone();
             let events = self.sender();
@@ -81,7 +82,7 @@ impl App {
                     return;
                 }
                 let texture = self.events.ctx.load_texture(
-                    format!("image-preview:{}", key.file_id),
+                    key.texture_name(),
                     decoded.into_color_image(),
                     egui::TextureOptions::LINEAR,
                 );
@@ -276,6 +277,15 @@ async fn load_image(
             Err(error) => return Err(error),
         },
         FileVariant::Original => api.file_bytes(&key.file_id, FileVariant::Original).await?,
+        FileVariant::UserAvatar => match api.user_avatar_bytes(&key.file_id).await? {
+            Some(bytes) => bytes,
+            None => {
+                return Err(ApiError::Server {
+                    status: reqwest::StatusCode::NOT_FOUND,
+                    message: "no custom profile image".to_owned(),
+                });
+            }
+        },
     };
 
     tokio::task::spawn_blocking(move || {

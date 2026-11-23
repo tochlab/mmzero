@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use crate::display;
+use crate::images::ImageCache;
 use crate::mattermost::{ChannelUnread, UserThread};
 use crate::preview;
 use crate::settings::{
@@ -35,6 +36,7 @@ struct ConversationRow {
     id: String,
     title: String,
     avatar: String,
+    avatar_user_id: Option<String>,
     subtitle: ConversationSubtitle,
     timestamp: i64,
     badge: Option<String>,
@@ -174,6 +176,8 @@ impl App {
         let selected_team = self.state.selected_team.clone();
         let teams = self.state.teams.clone();
         let filter = self.navigation_filter;
+        let mut images = std::mem::take(&mut self.images);
+        let load_images = self.image_viewer.is_none();
 
         let panel = egui::Panel::left("navigation")
             .resizable(true)
@@ -311,7 +315,8 @@ impl App {
                                 .highlighted_conversation
                                 .as_deref()
                                 .is_some_and(|id| id == row.id);
-                            let response = conversation_button(ui, row, cursor);
+                            let response =
+                                conversation_button(ui, row, cursor, &mut images, load_images);
                             if cursor && keys.moved {
                                 response.scroll_to_me(None);
                             }
@@ -348,6 +353,7 @@ impl App {
                         }
                     });
             });
+        self.images = images;
         let resizing = ctx
             .read_response(navigation_panel_id(&ctx).with("__resize"))
             .is_some_and(|response| response.dragged());
@@ -509,9 +515,11 @@ impl App {
                         },
                         ..ConversationSubtitle::default()
                     });
+                let avatar_user_id = direct_avatar_user_id(channel, self.state.current_user_id());
                 ConversationRow {
                     id: channel.id.clone(),
-                    avatar: avatar_text(&title),
+                    avatar: crate::avatar::text(&title),
+                    avatar_user_id,
                     title,
                     subtitle,
 
@@ -548,7 +556,8 @@ impl App {
             };
             ConversationRow {
                 id: thread.id.clone(),
-                avatar: avatar_text(&thread.post.username),
+                avatar: crate::avatar::text(&thread.post.username),
+                avatar_user_id: None,
                 title,
                 subtitle,
                 timestamp: thread.last_reply_at.max(thread.post.create_at),
@@ -585,7 +594,13 @@ impl App {
     }
 }
 
-fn conversation_button(ui: &mut egui::Ui, row: &ConversationRow, cursor: bool) -> egui::Response {
+fn conversation_button(
+    ui: &mut egui::Ui,
+    row: &ConversationRow,
+    cursor: bool,
+    images: &mut ImageCache,
+    load_images: bool,
+) -> egui::Response {
     let body_size = ui
         .style()
         .text_styles
@@ -607,25 +622,36 @@ fn conversation_button(ui: &mut egui::Ui, row: &ConversationRow, cursor: bool) -
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    let accent = avatar_color(&row.id);
-                    egui::Frame::new()
-                        .fill(accent)
-                        .corner_radius(egui::CornerRadius::same(avatar_radius))
-                        .inner_margin(egui::Margin::same(0))
-                        .show(ui, |ui| {
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(avatar_size, avatar_size),
-                                egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                                |ui| {
-                                    ui.label(
-                                        egui::RichText::new(&row.avatar)
-                                            .color(egui::Color32::WHITE)
-                                            .strong()
-                                            .size(avatar_font_size),
-                                    );
-                                },
-                            );
-                        });
+                    if let Some(user_id) = row.avatar_user_id.as_deref() {
+                        crate::avatar::user_avatar(
+                            ui,
+                            user_id,
+                            &row.title,
+                            avatar_size,
+                            images,
+                            load_images,
+                        );
+                    } else {
+                        let accent = crate::avatar::color(&row.id);
+                        egui::Frame::new()
+                            .fill(accent)
+                            .corner_radius(egui::CornerRadius::same(avatar_radius))
+                            .inner_margin(egui::Margin::same(0))
+                            .show(ui, |ui| {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(avatar_size, avatar_size),
+                                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new(&row.avatar)
+                                                .color(egui::Color32::WHITE)
+                                                .strong()
+                                                .size(avatar_font_size),
+                                        );
+                                    },
+                                );
+                            });
+                    }
                     let details_width = ui.available_width().max(0.0);
                     let details_height = avatar_size;
                     ui.allocate_ui_with_layout(
@@ -711,6 +737,18 @@ fn conversation_button(ui: &mut egui::Ui, row: &ConversationRow, cursor: bool) -
     response.inner
 }
 
+fn direct_avatar_user_id(
+    channel: &crate::mattermost::Channel,
+    current_user_id: Option<&str>,
+) -> Option<String> {
+    if channel.channel_type != "D" {
+        return None;
+    }
+    current_user_id
+        .and_then(|current_user_id| channel.peer_id(current_user_id))
+        .map(str::to_owned)
+}
+
 fn navigation_filter_matches(target: &ConversationTarget, filter: NavigationFilter) -> bool {
     match filter {
         NavigationFilter::All => matches!(target, ConversationTarget::Channel { .. }),
@@ -779,37 +817,6 @@ fn navigation_empty_label(
         NavigationFilter::Channels => "No channels yet",
         NavigationFilter::All => "Nothing here yet",
     }
-}
-
-fn avatar_text(value: &str) -> String {
-    let initials = value
-        .split_whitespace()
-        .filter_map(|part| part.chars().next())
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect::<String>();
-    if initials.is_empty() {
-        "?".to_owned()
-    } else {
-        initials
-    }
-}
-
-fn avatar_color(value: &str) -> egui::Color32 {
-    const PALETTE: [egui::Color32; 8] = [
-        egui::Color32::from_rgb(76, 145, 205),
-        egui::Color32::from_rgb(78, 160, 139),
-        egui::Color32::from_rgb(206, 132, 78),
-        egui::Color32::from_rgb(157, 117, 190),
-        egui::Color32::from_rgb(200, 103, 119),
-        egui::Color32::from_rgb(94, 145, 166),
-        egui::Color32::from_rgb(177, 145, 72),
-        egui::Color32::from_rgb(103, 151, 101),
-    ];
-    let hash = value.bytes().fold(0usize, |hash, byte| {
-        hash.wrapping_mul(31).wrapping_add(usize::from(byte))
-    });
-    PALETTE[hash % PALETTE.len()]
 }
 
 fn thread_badge(thread: &UserThread, unread: bool) -> Option<String> {
@@ -958,6 +965,33 @@ mod tests {
     }
 
     #[test]
+    fn direct_chat_avatars_use_the_other_participant() {
+        let channel = |channel_type: &str| crate::mattermost::Channel {
+            id: "channel".to_owned(),
+            display_name: String::new(),
+            name: "me__peer".to_owned(),
+            channel_type: channel_type.to_owned(),
+            last_post_at: 0,
+            latest_post_at: 0,
+            total_msg_count: 0,
+            total_msg_count_root: None,
+            peer_name: None,
+            member_names: Vec::new(),
+        };
+        assert_eq!(
+            direct_avatar_user_id(&channel("D"), Some("me")).as_deref(),
+            Some("peer")
+        );
+        assert_eq!(
+            direct_avatar_user_id(&channel("D"), Some("peer")).as_deref(),
+            Some("me")
+        );
+        assert!(direct_avatar_user_id(&channel("G"), Some("me")).is_none());
+        assert!(direct_avatar_user_id(&channel("O"), Some("me")).is_none());
+        assert!(direct_avatar_user_id(&channel("D"), None).is_none());
+    }
+
+    #[test]
     fn channel_filter_does_not_hide_direct_message_from_all_list() {
         let direct_channel = ConversationTarget::Channel { direct: true };
         assert!(navigation_filter_matches(
@@ -994,9 +1028,9 @@ mod tests {
 
     #[test]
     fn conversation_avatar_uses_up_to_two_unicode_initials() {
-        assert_eq!(avatar_text("Alice Example"), "AE");
-        assert_eq!(avatar_text("Сергей Петров"), "СП");
-        assert_eq!(avatar_text(""), "?");
+        assert_eq!(crate::avatar::text("Alice Example"), "AE");
+        assert_eq!(crate::avatar::text("Сергей Петров"), "СП");
+        assert_eq!(crate::avatar::text(""), "?");
     }
 
     #[test]
@@ -1299,6 +1333,7 @@ mod tests {
             id: "channel".to_owned(),
             title: "Общий канал".to_owned(),
             avatar: "ОК".to_owned(),
+            avatar_user_id: None,
             subtitle: ConversationSubtitle {
                 author: "alice".to_owned(),
                 text: "последнее сообщение".to_owned(),
@@ -1327,7 +1362,8 @@ mod tests {
                 .push(egui::Event::PointerMoved(egui::pos2(60.0, 25.0)));
             let output = ctx.run_test_ui(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let _ = conversation_button(ui, &row, false);
+                    let mut images = ImageCache::default();
+                    let _ = conversation_button(ui, &row, false, &mut images, false);
                 });
             });
             fills.extend(
@@ -1377,7 +1413,8 @@ mod tests {
             input.events.push(event);
             let _ = ctx.run_test_ui(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let response = conversation_button(ui, &row, true);
+                    let mut images = ImageCache::default();
+                    let response = conversation_button(ui, &row, true, &mut images, false);
                     if index == 2 {
                         clicked = response.clicked();
                     }
@@ -1426,7 +1463,8 @@ mod tests {
         let output = ctx.run_test_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 panel_left = ui.min_rect().min.x;
-                let _ = conversation_button(ui, &row, false);
+                let mut images = ImageCache::default();
+                let _ = conversation_button(ui, &row, false, &mut images, false);
             });
         });
         for clipped in &output.shapes {
@@ -1469,7 +1507,8 @@ mod tests {
         };
         let output = ctx.run_test_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let _ = conversation_button(ui, &row, false);
+                let mut images = ImageCache::default();
+                let _ = conversation_button(ui, &row, false, &mut images, false);
             });
         });
         let mut title = None;

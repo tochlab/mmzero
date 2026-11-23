@@ -39,6 +39,17 @@ impl ImageKey {
             variant: FileVariant::Original,
         }
     }
+
+    pub fn user_avatar(user_id: impl Into<String>) -> Self {
+        Self {
+            file_id: user_id.into(),
+            variant: FileVariant::UserAvatar,
+        }
+    }
+
+    pub fn texture_name(&self) -> String {
+        format!("image:{:?}:{}", self.variant, self.file_id)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -110,7 +121,9 @@ impl ImageCache {
             return false;
         }
 
-        if key.variant == FileVariant::Preview && self.pending() >= MAX_PENDING_IMAGES {
+        if matches!(key.variant, FileVariant::Preview | FileVariant::UserAvatar)
+            && self.pending() >= MAX_PENDING_IMAGES
+        {
             return false;
         }
         self.entries.insert(
@@ -287,6 +300,15 @@ pub fn preview_decode_side(pixels_per_point: f32) -> u32 {
     side.clamp(64, MAX_PREVIEW_TEXTURE_SIDE)
 }
 
+pub fn avatar_decode_side(pixels_per_point: f32) -> u32 {
+    let ppp = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    };
+    ((128.0 * ppp).ceil() as u32).clamp(64, 256)
+}
+
 pub fn fit_attachment_size(
     natural: (u32, u32),
     available_width: f32,
@@ -419,6 +441,17 @@ mod tests {
         cache.retry(&key);
         assert!(matches!(cache.slot(&key), ImageSlot::Missing));
         assert!(cache.request(key));
+    }
+
+    #[test]
+    fn user_avatars_have_distinct_keys_and_texture_names() {
+        assert_eq!(FileVariant::UserAvatar.path("user"), "users/user/image");
+        let avatar = ImageKey::user_avatar("user");
+        let preview = ImageKey::preview("user");
+        assert_eq!(avatar.variant, FileVariant::UserAvatar);
+        assert_ne!(avatar.texture_name(), preview.texture_name());
+        assert!(avatar_decode_side(1.0) <= 256);
+        assert!(avatar_decode_side(100.0) <= 256);
     }
 
     #[test]

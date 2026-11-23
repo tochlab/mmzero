@@ -964,6 +964,7 @@ fn classifies_only_supported_raster_images() {
 fn file_variants_use_expected_endpoints_and_limits() {
     assert_eq!(FileVariant::Preview.path("file"), "files/file/preview");
     assert_eq!(FileVariant::Original.path("file"), "files/file");
+    assert_eq!(FileVariant::UserAvatar.path("user"), "users/user/image");
     assert!(FileVariant::Preview.byte_limit() < FileVariant::Original.byte_limit());
 }
 #[test]
@@ -1468,6 +1469,46 @@ mod test_server {
         let result: Result<serde_json::Value, ApiError> = client.get_json("teams", &[]).await;
         assert!(matches!(result, Err(ApiError::Unauthorized)));
     }
+    #[tokio::test]
+    async fn generated_user_avatar_is_treated_as_missing() {
+        let base = serve([Response::ok(vec![1, 2, 3])], 1).await;
+        let client = test_client(&base, fast_timeouts());
+        assert_eq!(client.user_avatar_bytes("user").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn stored_default_avatar_is_treated_as_missing() {
+        for etag in ["0", "\"0\"", "W/\"0\""] {
+            let base = serve([Response::ok(vec![1, 2, 3]).with_header("ETag", etag)], 1).await;
+            let client = test_client(&base, fast_timeouts());
+            assert_eq!(
+                client.user_avatar_bytes("user").await.unwrap(),
+                None,
+                "ETag {etag:?} must be treated as the generated default"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_user_avatar_returns_bytes_when_etag_is_present() {
+        for etag in ["123", "\"123\"", "W/\"123\""] {
+            let base = serve([Response::ok(vec![1, 2, 3]).with_header("ETag", etag)], 1).await;
+            let client = test_client(&base, fast_timeouts());
+            assert_eq!(
+                client.user_avatar_bytes("user").await.unwrap(),
+                Some(vec![1, 2, 3]),
+                "ETag {etag:?} must be treated as a custom avatar"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_user_avatar_returns_none() {
+        let base = serve([Response::ok(Vec::new()).with_status("404 Not Found")], 1).await;
+        let client = test_client(&base, fast_timeouts());
+        assert_eq!(client.user_avatar_bytes("user").await.unwrap(), None);
+    }
+
     #[tokio::test]
     async fn oversized_json_body_is_rejected_without_reading() {
         let base = serve(

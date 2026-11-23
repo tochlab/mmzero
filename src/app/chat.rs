@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use eframe::egui;
 
+use crate::avatar;
 use crate::display;
 use crate::images::{ImageCache, ImageKey, ImageSlot, fit_attachment_size};
 use crate::markdown::{self, MarkdownCache, message_hash};
@@ -359,9 +360,11 @@ impl App {
         let mut retry = false;
         let mut jump = None;
         let mut unpin = None;
+        let load_images = self.image_viewer.is_none();
         {
             let pinned = &self.state.pinned;
             let markdown = &mut self.markdown;
+            let images = &mut self.images;
             egui::Panel::right("pinned-messages")
                 .resizable(false)
                 .default_size(width)
@@ -413,43 +416,60 @@ impl App {
                                 if focused {
                                     frame = frame.stroke(ui.visuals().selection.stroke);
                                 }
+                                let author = if post.username.trim().is_empty() {
+                                    crate::mattermost::UNKNOWN_USER
+                                } else {
+                                    &post.username
+                                };
                                 let card = frame.show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let author = if post.username.trim().is_empty() {
-                                            crate::mattermost::UNKNOWN_USER
-                                        } else {
-                                            &post.username
-                                        };
-                                        ui.add(
-                                            egui::Label::new(egui::RichText::new(author).strong())
-                                                .truncate(),
+                                    ui.horizontal_top(|ui| {
+                                        avatar::user_avatar(
+                                            ui,
+                                            &post.user_id,
+                                            author,
+                                            avatar::PINNED_SIZE,
+                                            images,
+                                            load_images,
                                         );
-                                        ui.small(display::format_timestamp_local(post.create_at))
-                                            .on_hover_text(display::format_full_local(
-                                                post.create_at,
-                                            ));
+                                        ui.vertical(|ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(author).strong(),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                                ui.small(display::format_timestamp_local(
+                                                    post.create_at,
+                                                ))
+                                                .on_hover_text(display::format_full_local(
+                                                    post.create_at,
+                                                ));
+                                            });
+                                            let preview = pinned_preview(&post.message);
+                                            if !preview.is_empty() {
+                                                let blocks = markdown.get_or_parse(&preview);
+                                                markdown::render_blocks(ui, &blocks, None);
+                                            }
+                                            if !post.metadata.files.is_empty() {
+                                                let names = post
+                                                    .metadata
+                                                    .files
+                                                    .iter()
+                                                    .take(3)
+                                                    .map(FileAttachment::display_name)
+                                                    .collect::<Vec<_>>()
+                                                    .join(", ");
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(format!("📎 {names}"))
+                                                            .weak(),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            }
+                                        });
                                     });
-                                    let preview = pinned_preview(&post.message);
-                                    if !preview.is_empty() {
-                                        let blocks = markdown.get_or_parse(&preview);
-                                        markdown::render_blocks(ui, &blocks, None);
-                                    }
-                                    if !post.metadata.files.is_empty() {
-                                        let names = post
-                                            .metadata
-                                            .files
-                                            .iter()
-                                            .take(3)
-                                            .map(FileAttachment::display_name)
-                                            .collect::<Vec<_>>()
-                                            .join(", ");
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(format!("📎 {names}")).weak(),
-                                            )
-                                            .truncate(),
-                                        );
-                                    }
                                 });
                                 if card
                                     .response
@@ -1619,57 +1639,69 @@ fn message_card(
         } else {
             ui.visuals().faint_bg_color
         };
+        let author = if post.username.trim().is_empty() {
+            crate::mattermost::UNKNOWN_USER
+        } else {
+            &post.username
+        };
         let card = egui::Frame::new()
             .fill(fill)
             .corner_radius(egui::CornerRadius::same(10))
             .inner_margin(egui::Margin::symmetric(10, 7))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let author = if post.username.trim().is_empty() {
-                        crate::mattermost::UNKNOWN_USER
-                    } else {
-                        &post.username
-                    };
-                    let author_response = ui
-                        .add(
-                            egui::Label::new(egui::RichText::new(author).strong())
-                                .sense(egui::Sense::click()),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if !post.user_id.is_empty() && author_response.clicked() {
-                        profile_request = Some((
-                            post.user_id.to_string(),
-                            author_global_rect(&author_response),
-                            author.to_owned(),
-                        ));
-                    }
-                    ui.small(display::format_timestamp_local(post.create_at))
-                        .on_hover_text(display::format_full_local(post.create_at));
-                    if post.is_pinned {
-                        ui.small("📌").on_hover_text("Pinned message");
-                    }
-                });
-                let blocks = markdown.get_or_parse(&post.message);
-                context_link = markdown::render_blocks(ui, &blocks, secondary_click);
-                for file in &post.metadata.files {
-                    ui.add_space(4.0);
-                    if file.is_displayable_image() {
-                        if image_attachment(ui, file, images, load_images) {
-                            action = MessageAction::OpenImage(file.clone());
+                ui.horizontal_top(|ui| {
+                    avatar::user_avatar(
+                        ui,
+                        &post.user_id,
+                        author,
+                        avatar::MESSAGE_SIZE,
+                        images,
+                        load_images,
+                    );
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let author_response = ui
+                                .add(
+                                    egui::Label::new(egui::RichText::new(author).strong())
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if !post.user_id.is_empty() && author_response.clicked() {
+                                profile_request = Some((
+                                    post.user_id.to_string(),
+                                    author_global_rect(&author_response),
+                                    author.to_owned(),
+                                ));
+                            }
+                            ui.small(display::format_timestamp_local(post.create_at))
+                                .on_hover_text(display::format_full_local(post.create_at));
+                            if post.is_pinned {
+                                ui.small("📌").on_hover_text("Pinned message");
+                            }
+                        });
+                        let blocks = markdown.get_or_parse(&post.message);
+                        context_link = markdown::render_blocks(ui, &blocks, secondary_click);
+                        for file in &post.metadata.files {
+                            ui.add_space(4.0);
+                            if file.is_displayable_image() {
+                                if image_attachment(ui, file, images, load_images) {
+                                    action = MessageAction::OpenImage(file.clone());
+                                }
+                            } else if attachment_row(ui, file) {
+                                action = MessageAction::DownloadFile(file.clone());
+                            }
                         }
-                    } else if attachment_row(ui, file) {
-                        action = MessageAction::DownloadFile(file.clone());
-                    }
-                }
 
-                if opens_thread
-                    && post.reply_count > 0
-                    && ui
-                        .button(display::reply_count_label(post.reply_count))
-                        .clicked()
-                {
-                    action = MessageAction::OpenThread;
-                }
+                        if opens_thread
+                            && post.reply_count > 0
+                            && ui
+                                .button(display::reply_count_label(post.reply_count))
+                                .clicked()
+                        {
+                            action = MessageAction::OpenThread;
+                        }
+                    });
+                });
             });
         if let Some(pos) = secondary_click.filter(|pos| card.response.rect.contains(*pos)) {
             let copy_text =
@@ -1722,6 +1754,8 @@ pub(super) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
     let opened_frame = card_state.opened_frame;
     let current_frame = ctx.cumulative_frame_nr();
     let entry = app.profiles.get(&user_id);
+    let load_images = app.image_viewer.is_none();
+    let images = &mut app.images;
     let close_clicked = std::cell::Cell::new(false);
     let open_direct_chat = std::cell::Cell::new(false);
     let root_id = ctx.viewport_id().root_ui_id();
@@ -1741,7 +1775,9 @@ pub(super) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
                 egui::ScrollArea::vertical()
                     .max_height(520.0)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| profile_card(ui, entry, &fallback_name));
+                    .show(ui, |ui| {
+                        profile_card(ui, &user_id, entry, &fallback_name, images, load_images)
+                    });
                 ui.horizontal(|ui| {
                     if user_id != app.state.current_user_id().unwrap_or_default()
                         && ui.button("Direct chat").clicked()
@@ -1785,48 +1821,98 @@ pub(super) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-fn profile_card(ui: &mut egui::Ui, entry: Option<&ProfileEntry>, fallback_name: &str) {
+fn profile_card(
+    ui: &mut egui::Ui,
+    user_id: &str,
+    entry: Option<&ProfileEntry>,
+    fallback_name: &str,
+    images: &mut ImageCache,
+    load_images: bool,
+) {
     ui.set_max_width(360.0);
     match entry {
-        Some(ProfileEntry::Loaded(profile)) => profile_details(ui, profile),
+        Some(ProfileEntry::Loaded(profile)) => {
+            profile_details(ui, profile, images, load_images);
+        }
         Some(ProfileEntry::Failed { .. }) => {
-            ui.strong(fallback_name);
-            ui.colored_label(ui.visuals().error_fg_color, "Could not load profile");
+            ui.horizontal_top(|ui| {
+                avatar::user_avatar(
+                    ui,
+                    user_id,
+                    fallback_name,
+                    avatar::PROFILE_SIZE,
+                    images,
+                    load_images,
+                );
+                ui.vertical(|ui| {
+                    ui.strong(fallback_name);
+                    ui.colored_label(ui.visuals().error_fg_color, "Could not load profile");
+                });
+            });
         }
         Some(ProfileEntry::Loading) | None => {
-            ui.strong(fallback_name);
-            ui.weak("Loading profile…");
+            ui.horizontal_top(|ui| {
+                avatar::user_avatar(
+                    ui,
+                    user_id,
+                    fallback_name,
+                    avatar::PROFILE_SIZE,
+                    images,
+                    load_images,
+                );
+                ui.vertical(|ui| {
+                    ui.strong(fallback_name);
+                    ui.weak("Loading profile…");
+                });
+            });
         }
     }
 }
 
-fn profile_details(ui: &mut egui::Ui, profile: &UserProfile) {
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(&profile.author_name)
-                .strong()
-                .size(16.0),
+fn profile_details(
+    ui: &mut egui::Ui,
+    profile: &UserProfile,
+    images: &mut ImageCache,
+    load_images: bool,
+) {
+    ui.horizontal_top(|ui| {
+        avatar::user_avatar(
+            ui,
+            &profile.id,
+            &profile.author_name,
+            avatar::PROFILE_SIZE,
+            images,
+            load_images,
         );
-        if !profile.username.is_empty() && profile.author_name != profile.username {
-            ui.label(egui::RichText::new(format!("@{}", profile.username)).weak());
-        }
-    });
-    if profile.delete_at > 0 {
-        ui.colored_label(ui.visuals().warn_fg_color, "Deactivated account");
-    }
-    if let Some(custom) = &profile.custom_status
-        && custom_status_is_active(custom)
-    {
-        let text = custom_status_text(custom);
-        if !text.is_empty() {
+        ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.label(text);
-                if let Some(expires) = custom_status_expiry(custom) {
-                    ui.weak(format!("until {expires}"));
+                ui.label(
+                    egui::RichText::new(&profile.author_name)
+                        .strong()
+                        .size(16.0),
+                );
+                if !profile.username.is_empty() && profile.author_name != profile.username {
+                    ui.label(egui::RichText::new(format!("@{}", profile.username)).weak());
                 }
             });
-        }
-    }
+            if profile.delete_at > 0 {
+                ui.colored_label(ui.visuals().warn_fg_color, "Deactivated account");
+            }
+            if let Some(custom) = &profile.custom_status
+                && custom_status_is_active(custom)
+            {
+                let text = custom_status_text(custom);
+                if !text.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(text);
+                        if let Some(expires) = custom_status_expiry(custom) {
+                            ui.weak(format!("until {expires}"));
+                        }
+                    });
+                }
+            }
+        });
+    });
     ui.add_space(4.0);
     egui::Grid::new(ui.scope_id().with("user-profile-fields"))
         .num_columns(2)
@@ -2643,11 +2729,21 @@ mod tests {
             root_id.with_salt(egui::IdSalt::new("profile-card-layer")),
         );
         let id = root_id.with_salt(egui::IdSalt::new("author-profile-popup"));
+        let mut images = ImageCache::default();
         if let Some(popup) = egui::Popup::new(id, ctx.clone(), anchor, layer_id)
             .open(true)
             .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
             .width(360.0)
-            .show(|ui| profile_card(ui, profiles.get(&user_id), &name))
+            .show(|ui| {
+                profile_card(
+                    ui,
+                    &user_id,
+                    profiles.get(&user_id),
+                    &name,
+                    &mut images,
+                    false,
+                )
+            })
         {
             if current_frame > opened_frame
                 && ctx.input(|input| {
@@ -2683,9 +2779,10 @@ mod tests {
             egui::Pos2::ZERO,
             egui::vec2(480.0, 700.0),
         ));
+        let mut images = ImageCache::default();
         let output = ctx.run_test_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                profile_details(ui, &profile);
+                profile_details(ui, &profile, &mut images, false);
             });
         });
         let texts = rendered_texts(&output);

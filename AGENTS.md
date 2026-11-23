@@ -71,18 +71,19 @@ The agreed first-version target is one server, team switching, channels the user
 - `src/app/events.rs` — receives `UiEvent`, task registry (`TaskKind`, `Tasks`), cancellation and operation tracking, `Action` dispatch, selected-file merging, and temporary image cleanup after sending.
 - `src/app/session.rs` — sign-in/sign-out and all outgoing requests: teams, history, threads, pinned messages, post pinning, message jumps, read state, and message sending (upload files first, then create the post).
 - `src/app/realtime.rs` — WebSocket loop, reconnection with backoff, and loading missing message authors.
-- `src/app/navigation.rs` — conversation list, filters, keyboard cursor, channel mute context menu, and panel geometry.
+- `src/app/navigation.rs` — conversation list, direct-chat avatars, filters, keyboard cursor, channel mute context menu, and panel geometry.
 - `src/app/chat.rs` — channel history, pinned-messages panel, thread screen, composer, message card, author profile card, context menu, attachment chips, and temporary PNGs for clipboard images.
 - `src/app/profiles.rs` — bounded cache for author profile cards: hover-triggered lookups, concurrent-request limit, retry cooldown, and eviction.
 - `src/app/chrome.rs` — header, sign-in form, theme, fonts, settings persistence, and window geometry.
 - `src/ui.rs` — keyboard scrolling, text input, composer panel ID, and clipboard image insertion.
 - `src/settings.rs` — INI reading, validation, and atomic writing.
 - `src/download.rs` — downloads directory, safe non-overwriting filenames, and streaming attachment saves.
+- `src/avatar.rs` — shared avatar initials/colors and the circular user-avatar widget backed by `ImageCache`.
 - `src/display.rs` — channel/team labels and time formatting.
-- `src/images.rs` — bounded in-memory image cache: preview/original keys, texture LRU, download and decode limits, and attachment size calculations.
+- `src/images.rs` — bounded in-memory image cache: preview/original/user-avatar keys, texture LRU, download and decode limits, and attachment size calculations.
 - `src/markdown.rs` — basic message formatting.
 - `src/tray.rs` — system tray: icon, show/quit menu, and unread indicator; built on Windows, stubbed on Linux.
-- `src/app/images.rs` — background image loading, visible-attachment queue, and full-screen viewer for originals.
+- `src/app/images.rs` — background image loading for attachments and user avatars, visible-image queue, and full-screen viewer for originals.
 - `src/app/download.rs` — starts background attachment downloads and reports results in the status line.
 
 ## Known pitfalls
@@ -110,3 +111,4 @@ The agreed first-version target is one server, team switching, channels the user
 21. **Context menus suppress secondary pointer events globally.** `SelectionCapture::input_hook` removes right-button events before egui label selection can alter the selection. Code that opens or dismisses message or conversation menus must use the captured secondary-click position instead of relying only on `InputState::pointer.any_click()`. Clear a thread menu when its owning thread closes, and only enable `Open thread` for root posts.
 22. **Mute is Mattermost's server-side `mark_unread=mention`.** There is no separate mute field: `channel/{id}/members/{user_id}/notify_props` is updated, and other clients see the same state. Muted channels still show mention badges. `unread_snapshot` collects muted channels from all teams, realtime unread accounting consults `AppState::is_channel_muted`, and threads use `UserThread::is_unread_for`. Do not hide mention counts or skip read-state updates for muted channels; the unread indicator is the only thing that changes.
 23. **Jumping to a pinned message can leave history non-contiguous.** `posts.latest_loaded` is false after `/channels/{id}/posts?before|after` replaces the history with a window around the target: do not insert realtime roots into that window, do not run the latest-page refresh, and do not mark the channel read just because the window's bottom is reached. The `↓ Latest messages` button must reload page 0, not merely scroll, when `latest_loaded` is false. Pinning itself is `POST /posts/{id}/pin|unpin`; `post_edited` events can change `is_pinned`, so refresh an open pinned panel from the server rather than guessing locally.
+24. **User avatars reuse the attachment image cache.** `FileVariant::UserAvatar` and `ImageKey::user_avatar` put the user ID in `file_id`; `ImageKey::texture_name` keeps avatar and file textures distinct. Avatar requests must be limited to visible cards, use `avatar::text`/`avatar::color` while missing or failed, and treat a missing custom image as a normal condition rather than a session error. Mattermost answers `/users/{id}/image` with a generated default image (HTTP 200) when the user has no custom avatar: either without an `ETag` or with `ETag: 0` when the default was stored at account creation. `ApiClient::user_avatar_bytes` discards both as `None`; only a non-zero `ETag` means a real uploaded avatar. Avatar updates are deliberately ignored while the cache is alive, and the profile image is loaded only on demand, not during login or channel loading. Only one-to-one direct channels use the other participant's user ID (`direct_avatar_user_id`); group chats and team channels keep the existing channel-initials avatar.

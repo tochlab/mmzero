@@ -57,26 +57,29 @@ pub enum FileVariant {
     Preview,
 
     Original,
+
+    UserAvatar,
 }
 
 impl FileVariant {
     pub(crate) fn byte_limit(self) -> usize {
         match self {
-            Self::Preview => PREVIEW_BYTES_LIMIT,
+            Self::Preview | Self::UserAvatar => PREVIEW_BYTES_LIMIT,
             Self::Original => ORIGINAL_BYTES_LIMIT,
         }
     }
 
-    pub(crate) fn path(self, file_id: &str) -> String {
+    pub(crate) fn path(self, id: &str) -> String {
         match self {
-            Self::Preview => format!("files/{file_id}/preview"),
-            Self::Original => format!("files/{file_id}"),
+            Self::Preview => format!("files/{id}/preview"),
+            Self::Original => format!("files/{id}"),
+            Self::UserAvatar => format!("users/{id}/image"),
         }
     }
 
     fn total_timeout(self, timeouts: &Timeouts) -> Duration {
         match self {
-            Self::Preview => timeouts.preview_total,
+            Self::Preview | Self::UserAvatar => timeouts.preview_total,
             Self::Original => timeouts.original_total,
         }
     }
@@ -1143,6 +1146,43 @@ impl ApiClient {
         }
     }
 
+    pub async fn user_avatar_bytes(&self, user_id: &str) -> Result<Option<Vec<u8>>, ApiError> {
+        let url = self.endpoint(&format!("users/{user_id}/image"))?;
+        let mut attempt = 0;
+        loop {
+            let result: Result<Option<Vec<u8>>, ApiError> = async {
+                let _permit = self.acquire_transfer_permit().await?;
+                let response = self
+                    .authorized(self.http.get(url.clone()))?
+                    .timeout(self.timeouts.preview_total)
+                    .send()
+                    .await?;
+                if response.status() == reqwest::StatusCode::NOT_FOUND {
+                    return Ok(None);
+                }
+                let custom = response
+                    .headers()
+                    .get(reqwest::header::ETAG)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(has_custom_avatar_etag);
+                let response = checked(response).await?;
+                if !custom {
+                    return Ok(None);
+                }
+                Ok(Some(read_limited(response, PREVIEW_BYTES_LIMIT).await?))
+            }
+            .await;
+            match result {
+                Ok(bytes) => return Ok(bytes),
+                Err(error) if error.is_retryable() && attempt < MAX_RETRIES => {
+                    attempt += 1;
+                    tokio::time::sleep(retry_delay(&error, attempt)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     pub async fn download_file<W>(
         &self,
         file_id: &str,
@@ -1575,6 +1615,11 @@ impl ApiClient {
             .join(path)
             .map_err(|error| ApiError::InvalidUrl(error.to_string()))
     }
+}
+
+fn has_custom_avatar_etag(value: &str) -> bool {
+    let value = value.trim().trim_start_matches("W/").trim_matches('"');
+    !value.is_empty() && value != "0"
 }
 
 pub(crate) fn threads_query(per_page: usize, before: Option<&str>) -> Vec<(&'static str, String)> {
