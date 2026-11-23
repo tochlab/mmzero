@@ -163,6 +163,9 @@ impl AppState {
                         self.unread.unread_initialized = false;
                         self.unread.last_read_post_by_channel.clear();
                         self.unread.pending_read_channels.clear();
+                        self.unread.thread_read_adjustments.clear();
+                        self.unread.pending_thread_read_adjustments.clear();
+                        self.unread.thread_read_adjustments.clear();
                         self.threads.threads.clear();
                         self.threads.threads_total = 0;
                         self.threads.threads_has_more = false;
@@ -554,6 +557,31 @@ impl AppState {
                     thread.unread_mentions = 0;
                     thread.last_viewed_at = thread.last_viewed_at.max(timestamp);
                 }
+                if let Some(read) = self
+                    .unread
+                    .pending_thread_read_adjustments
+                    .remove(&thread_id)
+                {
+                    let channel_id = read.channel_id;
+                    let adjustment = self
+                        .unread
+                        .thread_read_adjustments
+                        .entry(thread_id)
+                        .or_insert_with(|| ThreadReadAdjustment {
+                            channel_id: channel_id.clone(),
+                            ..ThreadReadAdjustment::default()
+                        });
+                    if adjustment.channel_id == channel_id {
+                        if timestamp > adjustment.read_at {
+                            adjustment.replies = adjustment.replies.saturating_add(read.replies);
+                            adjustment.mentions = adjustment.mentions.saturating_add(read.mentions);
+                            adjustment.read_at = timestamp;
+                        } else if timestamp == adjustment.read_at {
+                            adjustment.replies = adjustment.replies.max(read.replies);
+                            adjustment.mentions = adjustment.mentions.max(read.mentions);
+                        }
+                    }
+                }
                 // Marking a thread read does not flip the tray signal itself:
                 // only a fresh server poll (the light tray poll, which the
                 // server answers after this PUT committed) can move
@@ -567,6 +595,14 @@ impl AppState {
                 error,
             } => {
                 self.threads.pending_thread_reads.remove(&thread_id);
+                if let Some(read) = self
+                    .unread
+                    .pending_thread_read_adjustments
+                    .remove(&thread_id)
+                    && let Some(unread) = self.unread.unread.get_mut(&read.channel_id)
+                {
+                    unread.all_msg_count = unread.all_msg_count.saturating_add(read.replies);
+                }
                 // Do not retry the same timestamp on every frame.
                 self.threads
                     .thread_last_read_at

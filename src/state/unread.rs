@@ -154,7 +154,30 @@ impl AppState {
         {
             return None;
         }
+        let channel_id = self.thread.thread_channel_id.clone()?;
+        let (unread_replies, unread_mentions) = self
+            .threads
+            .threads
+            .iter()
+            .find(|thread| thread.id == thread_id)
+            .map(|thread| (thread.unread_replies, thread.unread_mentions))
+            .unwrap_or_default();
         self.threads.pending_thread_reads.insert(thread_id.clone());
+        if self.is_direct_channel(&channel_id) {
+            self.unread.pending_thread_read_adjustments.insert(
+                thread_id.clone(),
+                ThreadReadAdjustment {
+                    channel_id: channel_id.clone(),
+                    read_at: latest,
+                    replies: unread_replies.max(0),
+                    mentions: unread_mentions.max(0),
+                },
+            );
+            if let Some(unread) = self.unread.unread.get_mut(&channel_id) {
+                unread.all_msg_count = unread.all_msg_count.saturating_sub(unread_replies.max(0));
+                unread.mention_count = unread.mention_count.saturating_sub(unread_mentions.max(0));
+            }
+        }
         Some(Action::MarkThreadRead {
             thread_id,
             timestamp: latest,
@@ -189,6 +212,31 @@ impl AppState {
                 self.unread.unread.remove(channel_id);
             }
         }
+        self.unread.thread_read_adjustments.retain(|_, adjustment| {
+            !self
+                .unread
+                .unread
+                .get(&adjustment.channel_id)
+                .is_some_and(|unread| unread.last_viewed_at >= adjustment.read_at)
+        });
+        for adjustment in self
+            .unread
+            .thread_read_adjustments
+            .values()
+            .chain(self.unread.pending_thread_read_adjustments.values())
+        {
+            if snapshot_has_read_watermark(
+                &self.unread.unread,
+                &adjustment.channel_id,
+                adjustment.read_at,
+            ) {
+                continue;
+            }
+            if let Some(unread) = self.unread.unread.get_mut(&adjustment.channel_id) {
+                unread.all_msg_count = unread.all_msg_count.saturating_sub(adjustment.replies);
+                unread.mention_count = unread.mention_count.saturating_sub(adjustment.mentions);
+            }
+        }
         if self.window_active
             && self.posts.viewing_latest_messages
             && self.thread.selected_thread.is_none()
@@ -197,6 +245,16 @@ impl AppState {
             self.unread.unread.remove(channel_id);
         }
     }
+}
+
+fn snapshot_has_read_watermark(
+    unread: &HashMap<String, ChannelUnread>,
+    channel_id: &str,
+    read_at: i64,
+) -> bool {
+    unread
+        .get(channel_id)
+        .is_some_and(|state| state.last_viewed_at >= read_at)
 }
 
 pub(crate) fn merge_navigation_times(existing: &[Channel], incoming: &mut [Channel]) {

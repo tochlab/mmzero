@@ -362,6 +362,69 @@ fn read_direct_thread_reply_does_not_mark_the_dm_unread() {
     state.apply_realtime_post(direct_reply, false);
     assert!(state.unread_for("dm").is_none());
 }
+
+#[test]
+fn reading_direct_thread_clears_only_that_threads_direct_unread_count() {
+    let mut state = state_with_channels();
+    state.window_active = true;
+    state.set_direct_channels(vec![direct_channel("dm", 50)]);
+    state.unread.unread.insert(
+        "dm".to_owned(),
+        ChannelUnread {
+            all_msg_count: 5,
+            mention_count: 1,
+            ..ChannelUnread::default()
+        },
+    );
+    let mut thread = user_thread("root", "dm", 30);
+    thread.unread_replies = 2;
+    thread.unread_mentions = 1;
+    state.threads.threads = vec![thread.clone()];
+    state.select_thread(thread);
+
+    state.mark_current_thread_read();
+    assert_eq!(state.unread_for("dm").unwrap().all_msg_count, 3);
+    assert_eq!(state.unread_for("dm").unwrap().mention_count, 0);
+
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot.states.insert(
+        "dm".to_owned(),
+        ChannelUnread {
+            all_msg_count: 5,
+            mention_count: 1,
+            last_viewed_at: 20,
+            ..ChannelUnread::default()
+        },
+    );
+    state.apply_unread_snapshot(snapshot);
+    assert_eq!(state.unread_for("dm").unwrap().all_msg_count, 3);
+    assert_eq!(state.unread_for("dm").unwrap().mention_count, 0);
+    assert_eq!(
+        state.unread_counts().1,
+        1,
+        "other DM messages remain unread"
+    );
+
+    state.apply_event(UiEvent::ThreadMarkedRead {
+        thread_id: "root".to_owned(),
+        timestamp: 30,
+    });
+    assert_eq!(state.unread_for("dm").unwrap().all_msg_count, 3);
+    assert_eq!(state.unread_for("dm").unwrap().mention_count, 0);
+
+    let mut confirmed_snapshot = UnreadSnapshot::default();
+    confirmed_snapshot.states.insert(
+        "dm".to_owned(),
+        ChannelUnread {
+            all_msg_count: 3,
+            mention_count: 0,
+            last_viewed_at: 30,
+            ..ChannelUnread::default()
+        },
+    );
+    state.apply_unread_snapshot(confirmed_snapshot);
+    assert_eq!(state.unread_for("dm").unwrap().all_msg_count, 3);
+}
 #[test]
 fn loaded_system_join_leave_is_dropped_from_unread_count() {
     let mut state = state_with_channels();

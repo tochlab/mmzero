@@ -160,6 +160,19 @@ pub struct UnreadState {
     pub last_read_post_by_channel: HashMap<String, String>,
     pub pending_read_channels: HashSet<String>,
     pub last_read_request_at: HashMap<String, Instant>,
+    /// Thread replies locally acknowledged by the per-thread read endpoint,
+    /// but not yet covered by the channel's own read watermark. The channel
+    /// unread endpoint still counts these replies until the channel is viewed.
+    pub thread_read_adjustments: HashMap<String, ThreadReadAdjustment>,
+    pub pending_thread_read_adjustments: HashMap<String, ThreadReadAdjustment>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ThreadReadAdjustment {
+    pub channel_id: String,
+    pub read_at: i64,
+    pub replies: i64,
+    pub mentions: i64,
 }
 
 pub struct AppState {
@@ -572,6 +585,8 @@ impl AppState {
         self.unread.last_read_post_by_channel.clear();
         self.unread.pending_read_channels.clear();
         self.unread.last_read_request_at.clear();
+        self.unread.thread_read_adjustments.clear();
+        self.unread.pending_thread_read_adjustments.clear();
         self.draft.clear();
         self.drafts.clear();
         self.thread.thread_draft.clear();
