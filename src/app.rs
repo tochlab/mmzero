@@ -68,6 +68,7 @@ pub struct App {
     highlighted_conversation: Option<String>,
     focus_search: bool,
     focus_composer: bool,
+    focus_login_password: bool,
     thread_menu: Option<ThreadMenu>,
     last_window_width: f32,
     last_threads_refresh: Option<std::time::Instant>,
@@ -105,6 +106,8 @@ impl App {
 
         let mut state = AppState::new(values.url.clone(), values.username.clone());
         state.preferred_team_id = values.team_id.clone();
+        let focus_login_password =
+            chrome::should_focus_login_password(&values.url, &values.username);
         Self {
             state,
             rx,
@@ -142,6 +145,7 @@ impl App {
             highlighted_conversation: None,
             focus_search: false,
             focus_composer: false,
+            focus_login_password,
             thread_menu: None,
             last_window_width: 0.0,
             last_threads_refresh: None,

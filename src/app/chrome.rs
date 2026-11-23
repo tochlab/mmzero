@@ -113,7 +113,8 @@ impl App {
                 ui.heading("Connect to Mattermost");
                 ui.add_space(16.0);
                 ui.set_max_width(460.0);
-                if has_unsupported_scheme(&self.state.server_url) {
+                let unsupported_scheme = has_unsupported_scheme(&self.state.server_url);
+                if unsupported_scheme {
                     ui.colored_label(
                         ui.visuals().error_fg_color,
                         "Only https:// servers are supported.",
@@ -139,19 +140,25 @@ impl App {
                         .password(true)
                         .hint_text("The password is not saved"),
                 );
+                if self.focus_login_password {
+                    password.request_focus();
+                    self.focus_login_password = false;
+                }
                 ui.add_space(12.0);
-                let can_login = !self.state.busy
-                    && !self.state.server_url.trim().is_empty()
-                    && !has_unsupported_scheme(&self.state.server_url)
-                    && !self.state.username.trim().is_empty()
-                    && !self.state.password.is_empty();
+                let can_login = login_form_valid(
+                    editing,
+                    unsupported_scheme,
+                    &self.state.server_url,
+                    &self.state.username,
+                    &self.state.password,
+                );
                 if ui
                     .add_enabled(can_login, egui::Button::new("Sign in"))
                     .clicked()
                 {
                     login = true;
                 }
-                if password.has_focus()
+                if password.lost_focus()
                     && ui.input(|input| input.key_pressed(egui::Key::Enter))
                     && can_login
                 {
@@ -286,6 +293,24 @@ fn has_unsupported_scheme(url: &str) -> bool {
     scheme != "https"
 }
 
+pub(super) fn should_focus_login_password(url: &str, username: &str) -> bool {
+    !url.trim().is_empty() && !username.trim().is_empty()
+}
+
+fn login_form_valid(
+    editable: bool,
+    unsupported_scheme: bool,
+    server_url: &str,
+    username: &str,
+    password: &str,
+) -> bool {
+    editable
+        && !unsupported_scheme
+        && !server_url.trim().is_empty()
+        && !username.trim().is_empty()
+        && !password.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,5 +353,58 @@ mod tests {
         assert!(!has_unsupported_scheme("https://chat.example.org"));
         assert!(!has_unsupported_scheme("chat.example.org"));
         assert!(!has_unsupported_scheme(""));
+    }
+
+    #[test]
+    fn password_focus_requires_saved_server_and_username() {
+        assert!(should_focus_login_password(
+            "https://chat.example.org",
+            "alice"
+        ));
+        assert!(!should_focus_login_password("", "alice"));
+        assert!(!should_focus_login_password(
+            "https://chat.example.org",
+            "  "
+        ));
+    }
+
+    #[test]
+    fn login_form_valid_requires_editable_state_and_all_fields() {
+        assert!(login_form_valid(
+            true,
+            false,
+            "https://chat.example.org",
+            "alice",
+            "secret"
+        ));
+        assert!(!login_form_valid(
+            false,
+            false,
+            "https://chat.example.org",
+            "alice",
+            "secret"
+        ));
+        assert!(!login_form_valid(
+            true,
+            true,
+            "https://chat.example.org",
+            "alice",
+            "secret"
+        ));
+        assert!(!login_form_valid(true, false, "  ", "alice", "secret"));
+        assert!(!login_form_valid(
+            true,
+            false,
+            "https://chat.example.org",
+            "  ",
+            "secret"
+        ));
+        assert!(!login_form_valid(
+            true,
+            false,
+            "https://chat.example.org",
+            "alice",
+            ""
+        ));
     }
 }
