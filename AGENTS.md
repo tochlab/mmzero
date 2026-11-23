@@ -71,7 +71,7 @@ The agreed first-version target is one server, team switching, channels the user
 - `src/app/events.rs` — receives `UiEvent`, task registry (`TaskKind`, `Tasks`), cancellation and operation tracking, `Action` dispatch, selected-file merging, and temporary image cleanup after sending.
 - `src/app/session.rs` — sign-in/sign-out and all outgoing requests: teams, history, threads, pinned messages, post pinning, message jumps, read state, and message sending (upload files first, then create the post).
 - `src/app/realtime.rs` — WebSocket loop, reconnection with backoff, and loading missing message authors.
-- `src/app/navigation.rs` — conversation list, direct-chat avatars, filters, keyboard cursor, channel mute context menu, and panel geometry.
+- `src/app/navigation.rs` — conversation list, search field with clear control, direct-chat avatars, filters, keyboard cursor, channel mute context menu, and panel geometry.
 - `src/app/chat.rs` — channel history, pinned-messages panel, thread screen, composer, message card, author profile card, context menu, attachment chips, and temporary PNGs for clipboard images.
 - `src/app/profiles.rs` — bounded cache for author profile cards: hover-triggered lookups, concurrent-request limit, retry cooldown, and eviction.
 - `src/app/chrome.rs` — header, sign-in form, theme, fonts, settings persistence, and window geometry.

@@ -222,19 +222,41 @@ impl App {
                     self.thread_menu = None;
                     self.profile_card = None;
                 }
-                let search_response = ui.add(
-                    egui::TextEdit::singleline(&mut self.navigation_search)
-                        .id(egui::Id::unique("conversation-search"))
-                        .hint_text("Search conversations")
-                        .desired_width(f32::INFINITY),
-                );
-                if search_response.changed() {
-                    self.highlighted_conversation = None;
-                }
-                if self.focus_search {
-                    self.focus_search = false;
-                    search_response.request_focus();
-                }
+                ui.horizontal(|ui| {
+                    let clear_width = ui.spacing().interact_size.x;
+                    let field_width =
+                        (ui.available_width() - clear_width - ui.spacing().item_spacing.x).max(1.0);
+                    let search_response = ui.add(
+                        egui::TextEdit::singleline(&mut self.navigation_search)
+                            .id(egui::Id::unique("conversation-search"))
+                            .hint_text("Search conversations")
+                            .desired_width(field_width),
+                    );
+                    if search_response.changed() {
+                        self.highlighted_conversation = None;
+                    }
+                    if self.focus_search {
+                        self.focus_search = false;
+                        search_response.request_focus();
+                    }
+                    if self.navigation_search.is_empty() {
+                        ui.add_space(clear_width);
+                    } else {
+                        let control_height = ui.spacing().interact_size.y;
+                        let clear = ui
+                            .add_sized(
+                                [clear_width, control_height],
+                                egui::Button::new("×").frame(false),
+                            )
+                            .on_hover_text("Clear search");
+                        if clear.clicked() {
+                            self.navigation_search.clear();
+                            self.highlighted_conversation = None;
+                            self.focus_search = false;
+                            search_response.request_focus();
+                        }
+                    }
+                });
                 ui.add_space(5.0);
                 let (channels_unread, direct_unread, threads_unread) = self.state.unread_counts();
                 ui.horizontal_wrapped(|ui| {
