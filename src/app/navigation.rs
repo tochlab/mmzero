@@ -1,9 +1,3 @@
-//! Conversation list: rows, filters, keyboard cursor and panel geometry.
-//!
-//! The panel width math lives here too, because every panel bound must be
-//! derived from the window width to avoid the "dark stripe" between the panel
-//! and the chat area when the window is narrow.
-
 use eframe::egui;
 
 use crate::display;
@@ -17,20 +11,14 @@ use crate::ui;
 
 use super::App;
 
-/// Bounds for the navigation panel width. The minimum is deliberately small so
-/// it never exceeds a narrow window (see [`navigation_panel_width`]).
 const MIN_NAV_WIDTH: f32 = 120.0;
 const MAX_NAV_WIDTH: f32 = 220.0;
-/// Conversation list row metrics: avatar size, avatar corner radius, avatar
-/// font size and vertical padding inside the row.
+
 const ROW_AVATAR_SIZE: f32 = 32.0;
 const ROW_AVATAR_RADIUS: u8 = 16;
 const ROW_AVATAR_FONT_SIZE: f32 = 13.0;
 const ROW_VERTICAL_PADDING: i8 = 3;
 
-/// Conversation titles are the primary label of a row, but the dark theme paints
-/// normal text with a fairly dim grey (gray 140). Lift the title a little so it
-/// reads above the preview and timestamp, while unread titles stay white.
 const DARK_TITLE_COLOR: egui::Color32 = egui::Color32::from_gray(200);
 
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
@@ -54,9 +42,6 @@ struct ConversationRow {
     target: ConversationTarget,
 }
 
-/// The second line of a conversation row: the author of the last message and
-/// the message itself. Keeping it structured lets the author be painted in its
-/// own colour without parsing a formatted string back apart.
 #[derive(Clone, Default)]
 struct ConversationSubtitle {
     author: String,
@@ -68,7 +53,6 @@ impl ConversationSubtitle {
         self.author.is_empty() && self.text.is_empty()
     }
 
-    /// Plain text, so the search filter keeps matching previews and authors.
     fn plain(&self) -> String {
         match (self.author.is_empty(), self.text.is_empty()) {
             (true, _) => self.text.clone(),
@@ -77,8 +61,6 @@ impl ConversationSubtitle {
         }
     }
 
-    /// One truncated label whose author is highlighted. The surrounding text
-    /// stays weak like every other piece of secondary information.
     fn layout_job(&self, style: &egui::Style, visuals: &egui::Visuals) -> egui::text::LayoutJob {
         let font_id = egui::TextStyle::Body.resolve(style);
         let weak = visuals.weak_text_color();
@@ -112,8 +94,6 @@ fn append_section(
     );
 }
 
-/// Row title: unread rows stay white and strong, read rows are lifted in the
-/// dark theme where the default text colour is too dim for a primary label.
 fn conversation_title(title: &str, unread: bool, visuals: &egui::Visuals) -> egui::RichText {
     let text = if unread {
         egui::RichText::new(title).strong()
@@ -133,38 +113,23 @@ enum ConversationTarget {
     Thread(Box<UserThread>),
 }
 
-/// One frame of keyboard navigation over the conversation list.
 #[derive(Debug, Default)]
 struct ListKeys {
-    /// Index of the row to open because Enter was pressed on the cursor row.
     open: Option<usize>,
-    /// True when the cursor moved this frame, so the row must be scrolled into view.
+
     moved: bool,
 }
 
-/// Stable id of the conversation list area. It doubles as the keyboard focus
-/// target, so it must not change between frames.
 fn conversation_list_id() -> egui::Id {
     egui::Id::unique("conversation-list-area")
 }
 
-/// Persisted [`egui::containers::panel::PanelState`] id of the navigation panel.
-///
-/// egui 0.37 salts the root [`egui::Ui`] id with the panel's `&str` source;
-/// a pre-hashed [`egui::Id`] would produce a different key and silently miss
-/// the panel's state and resize handle. The composer uses the same calculation
-/// in `ui::composer_panel_id`.
 fn navigation_panel_id(ctx: &egui::Context) -> egui::Id {
     ctx.viewport_id()
         .root_ui_id()
         .with_salt(egui::IdSalt::new("navigation"))
 }
 
-/// True when a text input (search, draft, thread reply) holds keyboard focus.
-///
-/// The conversation list is focusable as well, but it must not count as text
-/// input: arrows have to move the list cursor and shortcuts such as `Ctrl+F`,
-/// `/` and `Esc` have to keep working while the list is focused.
 pub(super) fn text_input_has_focus(ctx: &egui::Context) -> bool {
     ctx.memory(|memory| {
         memory
@@ -195,8 +160,6 @@ impl App {
             .min_size(panel_width.minimum)
             .max_size(panel_width.maximum)
             .show(ui, |ui| {
-                // Long channel and team names must be cut off instead of
-                // widening the panel frame beyond its allocated rectangle.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
 
                 if teams.len() > 1 {
@@ -230,7 +193,7 @@ impl App {
                     && search_shortcut_pressed(ui.ctx())
                 {
                     self.focus_search = true;
-                    // The message menu is not an egui popup, so close it here.
+
                     self.thread_menu = None;
                     self.profile_card = None;
                 }
@@ -287,9 +250,7 @@ impl App {
                 }
 
                 let area = ui.available_rect_before_wrap();
-                // Clicking the empty space of the list gives it keyboard focus,
-                // so the arrow keys keep driving the list after the pointer has
-                // moved away. Rows win over this area because they are created later.
+
                 let list_area = ui.interact(area, conversation_list_id(), egui::Sense::click());
                 if list_area.clicked() {
                     list_area.request_focus();
@@ -381,11 +342,6 @@ impl App {
         }
     }
 
-    /// Moves the list cursor with ↑/↓ inside the conversation list and reports
-    /// the cursor row when Enter is pressed. Keys are `consume_key`-ed so they
-    /// are not picked up by the scroll handling. The cursor is a separate piece
-    /// of state from the open conversation: moving it does not open anything, so
-    /// the caller keeps deciding what to do with a click or with Enter.
     fn navigate_conversations(
         &mut self,
         ui: &egui::Ui,
@@ -408,8 +364,7 @@ impl App {
                 )
                 .map(|index| rows[index].id.clone());
             }
-            // Enter is only taken while a cursor row exists, so it stays
-            // available to the rest of the UI otherwise.
+
             let cursor = cursor_index(&self.highlighted_conversation, rows);
             if cursor.is_some() && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
                 keys.open = cursor;
@@ -460,9 +415,7 @@ impl App {
                     avatar: avatar_text(&title),
                     title,
                     subtitle,
-                    // "All" follows the server's last_post_at exactly;
-                    // channel and DM tabs follow Mattermost's recent-activity
-                    // comparison with locally loaded posts.
+
                     timestamp: if self.navigation_filter == NavigationFilter::All {
                         channel.sort_timestamp()
                     } else {
@@ -478,8 +431,7 @@ impl App {
 
         rows.extend(self.state.threads.threads.iter().cloned().map(|thread| {
             let channel = self.state.channel_label(&thread.post.channel_id);
-            // The row title starts with the preview of the thread's first
-            // message; without one (an empty post) fall back to the channel.
+
             let prompt = message_preview(preview::summary(&thread.post));
             let title = if prompt.is_empty() {
                 if channel.is_empty() {
@@ -518,9 +470,6 @@ impl App {
         );
     }
 
-    /// Keeps the panel widths proportional when the window is resized during
-    /// the session. Dropping egui's stored panel state makes `default_width`
-    /// (derived from the saved percentage) apply again.
     fn rescale_panels_on_window_resize(&mut self, ctx: &egui::Context, window_width: f32) {
         if !window_width.is_finite() || window_width <= 0.0 {
             return;
@@ -551,10 +500,6 @@ fn conversation_button(ui: &mut egui::Ui, row: &ConversationRow, cursor: bool) -
     let avatar_font_size = ROW_AVATAR_FONT_SIZE * avatar_scale;
     let meta_font_size = body_size * 11.0 / DEFAULT_FONT_SIZE;
     let response = ui.push_id(("conversation-row", &row.id), |ui| {
-        // Reserve the row background before the content is added: the content
-        // paints on top of it, while the final fill depends on the response that
-        // only exists after the row has been laid out. Doing it in one pass keeps
-        // hover feedback immediate instead of one frame late.
         let background = ui.painter().add(egui::Shape::Noop);
         let response = egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(8, ROW_VERTICAL_PADDING))
@@ -605,10 +550,7 @@ fn conversation_button(ui: &mut egui::Ui, row: &ConversationRow, cursor: bool) -
                                                 .color(ui.visuals().selection.stroke.color),
                                         );
                                     }
-                                    // The right-to-left parent places the meta first;
-                                    // lay the title out left-to-right in the remaining
-                                    // space so it starts at the left edge like Telegram
-                                    // instead of hugging the right side.
+
                                     ui.with_layout(
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
@@ -636,9 +578,7 @@ fn conversation_button(ui: &mut egui::Ui, row: &ConversationRow, cursor: bool) -
             })
             .response
             .interact(egui::Sense::click());
-        // The open conversation, the keyboard cursor and a plain hover must look
-        // different, so moving the cursor never implies that a conversation is
-        // open while the history still shows another one.
+
         let (fill, stroke) = if row.selected {
             (ui.visuals().selection.bg_fill, egui::Stroke::NONE)
         } else if cursor {
@@ -680,16 +620,12 @@ fn navigation_filter_matches(target: &ConversationTarget, filter: NavigationFilt
     }
 }
 
-/// Position of the cursor row among the currently visible rows, if the
-/// highlighted conversation survived filtering.
 fn cursor_index(highlighted: &Option<String>, rows: &[ConversationRow]) -> Option<usize> {
     highlighted
         .as_deref()
         .and_then(|id| rows.iter().position(|row| row.id == id))
 }
 
-/// Next row index after moving up/down, clamping to the visible list. With no
-/// current cursor, ↓ starts at the top of the list and ↑ at its end.
 fn next_selection_index(current: Option<usize>, count: usize, up: bool) -> Option<usize> {
     if count == 0 {
         return None;
@@ -707,13 +643,6 @@ fn next_selection_index(current: Option<usize>, count: usize, up: bool) -> Optio
     }
 }
 
-/// True when the user asks to focus the conversation search: `Ctrl+F` or `/`
-/// pressed while no text field is focused and no popup or menu is open. The
-/// keys are consumed so they are not passed on to the rest of the UI.
-///
-/// The focusable conversation list must not block these shortcuts (see
-/// [`text_input_has_focus`]), which is why this checks popups instead of
-/// [`egui::Context::egui_wants_keyboard_input`].
 fn search_shortcut_pressed(ctx: &egui::Context) -> bool {
     if text_input_has_focus(ctx) || ctx.any_popup_open() {
         return false;
@@ -726,9 +655,6 @@ fn search_shortcut_pressed(ctx: &egui::Context) -> bool {
     })
 }
 
-/// Message shown when the conversation list is empty: while loading, when a
-/// filter has no members, or when a search has no matches. Loading wins over
-/// "nothing found", because the rows may still arrive.
 fn navigation_empty_label(
     filter: NavigationFilter,
     threads_loaded: bool,
@@ -815,8 +741,6 @@ fn unread_badge(unread: ChannelUnread) -> Option<String> {
     }
 }
 
-/// Converts a panel width into a percentage of the window width, clamped to a
-/// usable range and rounded to one decimal for the settings file.
 fn panel_percent(width: f32, window_width: f32) -> Option<f32> {
     if !width.is_finite() || !window_width.is_finite() || window_width <= 0.0 {
         return None;
@@ -825,10 +749,6 @@ fn panel_percent(width: f32, window_width: f32) -> Option<f32> {
     Some((percent * 10.0).round() / 10.0)
 }
 
-/// The saved panel percentage only tracks an explicit resize by the user.
-/// Window resizes change the pixel width of the panel too, but must not
-/// rewrite the preference: otherwise a temporarily narrow window would
-/// permanently shrink the panel.
 fn navigation_percent_after_drag(
     current: f32,
     width: f32,
@@ -860,10 +780,7 @@ fn navigation_panel_width(window_width: f32, preferred_percent: f32) -> Navigati
     } else {
         DEFAULT_NAV_WIDTH_PERCENT
     };
-    // Every bound must stay within the width actually available to the panel.
-    // `egui` lays the panel frame out at `min_width` even when the window is
-    // narrower, which pushes the chat area to the right and leaves an unpainted
-    // gap between the panel and the messages (seen as a dark stripe).
+
     let minimum = (window_width * 0.28)
         .clamp(MIN_NAV_WIDTH, MAX_NAV_WIDTH)
         .min(window_width);
@@ -1007,10 +924,6 @@ mod tests {
         assert!(width.default <= width.maximum);
     }
 
-    /// Regression test for the dark stripe between the conversation list and
-    /// the chat area: a panel whose minimum width exceeds the window, or whose
-    /// content is wider than its rectangle, makes `egui` push the central panel
-    /// to the right and leaves the gap unpainted.
     #[test]
     fn navigation_panel_keeps_content_inside_its_rectangle_when_narrow() {
         for window in [1180.0_f32, 600.0, 400.0, 240.0, 140.0, 90.0] {
@@ -1161,9 +1074,6 @@ mod tests {
         ));
     }
 
-    /// The conversation list is focusable for keyboard navigation, but it must
-    /// not count as text input: otherwise arrows and `Ctrl+F` would stop working
-    /// as soon as the list gets focus.
     #[test]
     fn the_focused_conversation_list_is_not_text_input() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 140.0));
@@ -1196,7 +1106,6 @@ mod tests {
         });
         assert_eq!(text_focused_typing, Some(true));
 
-        // The list may hold keyboard focus and still let `Ctrl+F` / `/` through.
         let ctx = egui::Context::default();
         let mut focused_list_shortcut = None;
         let mut event_input = input();
@@ -1218,9 +1127,6 @@ mod tests {
         assert_eq!(focused_list_shortcut, Some(true));
     }
 
-    /// Regression test for the egui 0.37 panel id change: the persisted state
-    /// and the resize handle live under the root `Ui` id salted with the panel
-    /// name, not under a pre-hashed `Id::unique` key.
     #[test]
     fn navigation_panel_state_and_resize_handle_use_the_salted_id() {
         let ctx = egui::Context::default();
@@ -1254,8 +1160,6 @@ mod tests {
         );
     }
 
-    /// Keyboard-only users have to reach the list somehow: without `Tab` the
-    /// arrow navigation would only be available to the mouse.
     #[test]
     fn the_conversation_list_is_reachable_with_tab() {
         let ctx = egui::Context::default();
@@ -1303,8 +1207,6 @@ mod tests {
         }
     }
 
-    /// Regression test: the hover background used to read the response of the
-    /// wrong id and therefore was never painted at all.
     #[test]
     fn hovering_a_row_paints_its_background() {
         let ctx = egui::Context::default();
@@ -1341,8 +1243,6 @@ mod tests {
         );
     }
 
-    /// Regression test: a row that is highlighted by the keyboard but is not the
-    /// open conversation must still react to a click.
     #[test]
     fn a_cursor_row_still_reports_a_click() {
         let ctx = egui::Context::default();
@@ -1406,8 +1306,6 @@ mod tests {
         assert_eq!(navigation_percent_after_drag(21.0, 400.0, 0.0, true), 21.0);
     }
 
-    /// Regression test: the conversation title must start at the left edge of
-    /// the row (like Telegram) while the timestamp stays on the right.
     #[test]
     fn conversation_title_starts_at_the_left_edge() {
         let ctx = egui::Context::default();
@@ -1454,8 +1352,6 @@ mod tests {
         );
     }
 
-    /// Regression test: the preview author must stand out in the row, and a read
-    /// conversation title must be lighter than egui's dim default dark text.
     #[test]
     fn preview_author_is_blue_and_the_dark_title_is_brighter() {
         let ctx = egui::Context::default();

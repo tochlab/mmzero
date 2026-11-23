@@ -13,6 +13,7 @@
 
 - `AGENTS.md` is tracked project documentation, not an immutable external file. Update it as rules, architecture, the code map, or known pitfalls change. Preserve such changes and include this file in the final diff when modified.
 - Follow the existing code style and structure. Do not add dependencies without justification.
+- Keep code comment-free: do not add comments or documentation comments, and remove existing comments from code and build configuration.
 - Before making major architectural changes, choosing an async runtime or storage system, or adding authentication methods, present the options and get the project owner's agreement.
 - Agreed decisions: GUI framework — egui/eframe; initial sign-in method — username/password; notifications in the first version — in-app only.
 - Agreed MVP scope: one Mattermost server per app run; the user enters the base URL and the client adds the API path; navigation among teams, channels the user belongs to, and direct messages (group DMs are out of scope for now); message history in pages of 50 with older-message pagination; unread status shown only through in-app indicators, with no banners or sounds; async networking with Tokio, HTTP with reqwest, and WebSockets with tokio-tungstenite.

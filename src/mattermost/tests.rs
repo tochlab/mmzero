@@ -122,7 +122,6 @@ fn post_payload_contains_uploaded_file_ids_and_thread_root_when_present() {
     assert_eq!(thread_post["root_id"], "root-id");
     assert_eq!(thread_post["file_ids"], channel_post["file_ids"]);
 
-    // A plain text post must not gain an `file_ids: []` field.
     let text_only = serde_json::to_value(CreatePost {
         channel_id: "channel-id",
         message: "just text",
@@ -260,9 +259,6 @@ fn older_thread_query_includes_post_id_and_create_timestamp() {
 }
 #[test]
 fn thread_read_path_advances_past_the_last_reply() {
-    // The endpoint recomputes unread mentions inclusively (`CreateAt >=
-    // last_viewed`), so the read mark must land strictly after the last
-    // reply or that reply stays counted as an unread mention.
     assert_eq!(
         thread_read_path("user-id", "team-id", "thread-id", 1_735_000_000_123),
         "users/user-id/teams/team-id/threads/thread-id/read/1735000000124"
@@ -926,17 +922,13 @@ fn ignores_other_websocket_events() {
     assert!(parse_realtime_event(r#"{"event":"typing","data":{}}"#).is_none());
     assert!(parse_realtime_event(r#"{"event":"hello","data":{}}"#).is_none());
 }
-/// Minimal scripted HTTP/1.1 server for exercising the client's transport
-/// behaviour (timeouts, retries, size caps) without a real Mattermost.
+
 mod test_server {
     use super::*;
     use crate::mattermost::models::SharedString;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    /// A single scripted response. Body chunks are written `chunk_size`
-    /// bytes at a time, optionally sleeping `chunk_delay` before each. When
-    /// `stall_after` is set, only that many body bytes are sent and the
-    /// connection then goes silent without closing.
+
     #[derive(Clone)]
     pub struct Response {
         pub status: &'static str,
@@ -975,12 +967,11 @@ mod test_server {
             self
         }
     }
-    /// Serves `n` requests (one response per connection) and returns the
-    /// `http://127.0.0.1:<port>` base the client should connect to.
+
     pub async fn serve(responses: impl IntoIterator<Item = Response>, n: usize) -> String {
         spawn_server(responses, n, None).await
     }
-    /// Like [`serve`], but also captures every raw request (headers and body).
+
     pub async fn serve_capturing(
         responses: impl IntoIterator<Item = Response>,
         n: usize,
@@ -1016,9 +1007,7 @@ mod test_server {
                         }
                     }
                 }
-                // Drain the request body so the client can finish writing it
-                // before the scripted response arrives. Uploads need this;
-                // JSON requests are small and harmless to read too.
+
                 if let Some(header_end) = request
                     .windows(4)
                     .position(|window| window == b"\r\n\r\n")
@@ -1080,15 +1069,13 @@ mod test_server {
                     written = end;
                 }
                 if response.stall_after.is_some() {
-                    // Simulate a dead connection: stop sending without closing.
                     tokio::time::sleep(Duration::from_secs(3600)).await;
                 }
             }
         });
         format!("http://{addr}")
     }
-    /// A test client with short timeouts, pointed at `base`, with a dummy
-    /// user id and token so authorized requests can run.
+
     fn test_client(base: &str, timeouts: Timeouts) -> ApiClient {
         let url = Url::parse(&format!("{base}/api/v4/")).unwrap();
         ApiClient::for_test(url, timeouts)
@@ -1108,8 +1095,6 @@ mod test_server {
     }
     #[tokio::test]
     async fn download_file_streams_longer_than_the_json_request_timeout() {
-        // Eight 50 ms chunks take ~400 ms; the JSON request bound is 200 ms,
-        // so the transfer only succeeds if it is not subject to that bound.
         let body = vec![b'x'; 8];
         let base = serve(
             [Response::ok(body.clone()).chunked(1, Duration::from_millis(50))],
@@ -1244,8 +1229,7 @@ mod test_server {
         assert!(request.starts_with("POST /api/v4/channels/direct "));
         let body = request.split_once("\r\n\r\n").unwrap().1;
         let user_ids: Vec<String> = serde_json::from_str(body).unwrap();
-        // The current user id ("me") must sort after the peer, so this
-        // assertion fails unless the client normalizes the order.
+
         assert_eq!(user_ids, ["aaa", "me"]);
     }
 
@@ -1300,8 +1284,6 @@ mod test_server {
     }
     #[tokio::test]
     async fn download_file_fails_when_the_server_stalls() {
-        // Send 2 of 4 bytes, then the connection goes silent: the read
-        // timeout fires even though the overall request has no deadline.
         let base = serve(
             [Response::ok(vec![b'y'; 4])
                 .chunked(2, Duration::ZERO)
@@ -1375,7 +1357,7 @@ mod test_server {
     async fn downloads_do_not_consume_json_request_permits() {
         let base = serve([Response::ok(vec![9, 9])], 1).await;
         let client = test_client(&base, fast_timeouts());
-        // Exhaust the shared JSON request pool: a download must still run.
+
         let rate_limit = client.rate_limit.clone();
         let held = rate_limit
             .acquire_many(MAX_CONCURRENT_REQUESTS as u32)
@@ -1414,8 +1396,6 @@ mod test_server {
     }
     #[tokio::test]
     async fn oversized_json_body_is_rejected_without_reading() {
-        // The declared length exceeds the JSON cap, so `decode` rejects the
-        // response before reading a byte.
         let base = serve(
             [Response::ok(Vec::new()).with_header("Content-Length", "40000000")],
             1,
@@ -1440,7 +1420,7 @@ mod test_server {
         .to_string();
         let base = serve([Response::ok(user_json.into_bytes())], 1).await;
         let client = test_client(&base, fast_timeouts());
-        // A stale cached name must be re-resolved.
+
         client.user_names.lock().unwrap().insert(
             "u1".to_owned(),
             (
@@ -1459,8 +1439,7 @@ mod test_server {
                 Some("New Name")
             );
         }
-        // A fresh entry is used without another request: the mock server has
-        // no more responses, so a network error here would prove a refetch.
+
         client
             .resolve_users(&HashSet::from(["u1".to_owned()]))
             .await
@@ -1672,7 +1651,7 @@ mod test_server {
         use std::collections::HashMap;
 
         let mut names: HashMap<String, (SharedString, Instant)> = HashMap::new();
-        // An expired entry is dropped even though the map is under the cap.
+
         names.insert(
             "expired".to_owned(),
             (
@@ -1683,7 +1662,6 @@ mod test_server {
         trim_user_names(&mut names);
         assert!(names.is_empty());
 
-        // Fill past the cap with distinct past timestamps; the newest survive.
         let base = Instant::now() - Duration::from_secs(60);
         for index in 0..(MAX_CACHED_USER_NAMES + 5) {
             names.insert(
@@ -1696,7 +1674,7 @@ mod test_server {
         }
         trim_user_names(&mut names);
         assert_eq!(names.len(), MAX_CACHED_USER_NAMES);
-        // The five oldest (u0..u4) were evicted; the newest is kept.
+
         assert!(!names.contains_key("u0"));
         assert!(names.contains_key(&format!("u{}", MAX_CACHED_USER_NAMES + 4)));
     }
@@ -1766,7 +1744,6 @@ mod test_server {
             .await;
         assert!(matches!(result, Err(ApiError::InvalidUploadResponse)));
 
-        // A directory is rejected locally, before any request is sent.
         let result = client
             .upload_files("channel-id", std::slice::from_ref(&dir))
             .await;

@@ -1,10 +1,3 @@
-//! Image loading and the full-screen image viewer.
-//!
-//! Downloads run on the Tokio runtime under a small dedicated semaphore so a
-//! channel full of photos cannot occupy every HTTP slot or decode slot. The UI
-//! only ever receives decoded RGBA data and uploads a texture on its own
-//! thread.
-
 use eframe::egui;
 
 use crate::images::{
@@ -16,8 +9,6 @@ use crate::state::{Action, SESSION_EXPIRED_MESSAGE, UiEvent};
 
 use super::App;
 
-/// State of the original file shown in the overlay. The preview is visible
-/// immediately; the original is requested in the background.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OriginalState {
     Loading,
@@ -53,9 +44,7 @@ impl App {
             };
             let api = api.clone();
             let events = self.sender();
-            // Build the permit guard before spawning so even a task canceled
-            // before its first poll still wakes the UI when it releases the
-            // permit.
+
             let permit = ImagePermit::new(permit, self.events.ctx.clone());
             let handle = self.runtime.spawn(async move {
                 let result = load_image(&api, &task_key, permit, max_side).await;
@@ -124,11 +113,9 @@ impl App {
 
     pub(super) fn open_image_viewer(&mut self, file: FileAttachment) {
         self.close_image_viewer();
-        // The modal covers the conversation. Queued card previews are no
-        // longer visible, and leaving them ahead of the original in the queue
-        // only delays what the user is actually waiting for.
+
         self.images.cancel_queued();
-        // Do not let typing continue in the composer hidden behind the modal.
+
         self.events
             .ctx
             .memory_mut(|memory| memory.stop_text_input());
@@ -169,10 +156,6 @@ impl App {
                 return;
             };
 
-            // Channel and thread switches discard queued work. The overlay
-            // owns its requests, so put them back if that happened while it
-            // is open; otherwise it would wait forever for an image nobody is
-            // loading anymore.
             if viewer.original_state == OriginalState::Loading {
                 images.request(viewer.original.clone());
             }
@@ -191,14 +174,10 @@ impl App {
                 (false, OriginalState::Loading) => Some("Loading original…"),
                 (false, OriginalState::Failed) => Some("Original unavailable; showing preview"),
             };
-            // Fit the image to the screen once, before the modal lays out its
-            // contents. The width is needed both for the image widget and for
-            // centering it inside the dialog.
+
             let image = texture.map(|texture| {
                 let natural = texture.size_vec2() / ctx.pixels_per_point().max(1.0);
-                // Leave room for the modal frame, the header and the status
-                // line; the image must never force the modal outside the
-                // window.
+
                 let available = screen.size() - egui::vec2(160.0, 220.0);
                 let available = egui::vec2(available.x.max(160.0), available.y.max(120.0));
                 let scale = (available.x / natural.x)
@@ -210,9 +189,6 @@ impl App {
             let response = egui::Modal::new(egui::Id::unique("image-viewer"))
                 .backdrop_color(egui::Color32::from_black_alpha(200))
                 .show(&ctx, |ui| {
-                    // A modal Area is not width-constrained by default. Without
-                    // this bound a long filename would widen the dialog past the
-                    // screen and push the close button out of reach.
                     ui.set_max_width((screen.width() - 80.0).max(200.0));
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -264,9 +240,6 @@ impl App {
     }
 }
 
-/// Draws the image centered relative to the widest part of the dialog
-/// (usually the header). Equal spacers on both sides keep the modal itself
-/// symmetric.
 fn center_image(
     ui: &mut egui::Ui,
     texture_id: egui::TextureId,
@@ -293,32 +266,21 @@ async fn load_image(
     permit: ImagePermit,
     max_side: u32,
 ) -> Result<DecodedImage, ApiError> {
-    // The permit is released by a guard that also wakes the UI. An aborted
-    // task can drop its future on a runtime worker after the current frame has
-    // finished, so without the repaint queued images would wait for unrelated
-    // input before starting.
     let bytes = match key.variant {
-        FileVariant::Preview => {
-            match api.file_bytes(&key.file_id, FileVariant::Preview).await {
-                Ok(bytes) => bytes,
-                // Some files (SVG, very old uploads) have no generated preview.
-                // The original may still be a decodable raster image.
-                Err(error) if error.is_preview_unavailable() => {
-                    api.file_bytes(&key.file_id, FileVariant::Original).await?
-                }
-                Err(error) => return Err(error),
+        FileVariant::Preview => match api.file_bytes(&key.file_id, FileVariant::Preview).await {
+            Ok(bytes) => bytes,
+
+            Err(error) if error.is_preview_unavailable() => {
+                api.file_bytes(&key.file_id, FileVariant::Original).await?
             }
-        }
+            Err(error) => return Err(error),
+        },
         FileVariant::Original => api.file_bytes(&key.file_id, FileVariant::Original).await?,
     };
-    // Aborting the async wrapper cannot stop `spawn_blocking`. Keeping the
-    // permit inside the blocking task bounds the number of decoders that keep
-    // running after the viewer or channel was closed; otherwise rapid
-    // open/close cycles could pile up large decodes beyond the semaphore.
+
     tokio::task::spawn_blocking(move || {
         let result = decode_image(&bytes, max_side);
-        // Dropping the guard releases the permit and requests a repaint even
-        // when the wrapper was aborted while the decode was still running.
+
         drop(permit);
         result
     })
@@ -326,12 +288,6 @@ async fn load_image(
     .map_err(|error| ApiError::Decode(format!("image decoding task failed: {error}")))?
 }
 
-/// Owns an image semaphore permit and wakes the UI when it is released.
-///
-/// The async image task may be aborted while waiting for HTTP or while a
-/// blocking decode is still running. In both cases the permit can be dropped
-/// after the current frame, so an explicit repaint is required to let the
-/// queue start the next image.
 struct ImagePermit {
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ctx: egui::Context,
@@ -353,8 +309,6 @@ impl Drop for ImagePermit {
     }
 }
 
-/// Sizing helper shared with message cards. Kept here so the attachment widget
-/// and the image viewer use the same DPI rules.
 pub(super) fn attachment_size(
     file: &FileAttachment,
     available_width: f32,
@@ -437,8 +391,6 @@ mod tests {
 
     #[test]
     fn releasing_an_image_permit_wakes_the_ui() {
-        // A task can be aborted after the current frame; the repaint is what
-        // lets the next queued image start without waiting for user input.
         let ctx = egui::Context::default();
         let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
         let permit = permits.clone().try_acquire_owned().unwrap();

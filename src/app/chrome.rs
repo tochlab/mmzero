@@ -1,8 +1,3 @@
-//! Application chrome: header, login form, theme, fonts and window geometry.
-//!
-//! These are the parts that exist regardless of which conversation is open, and
-//! they are the only places that touch `egui` style/visuals globally.
-
 use eframe::egui;
 
 use crate::settings::{DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, Theme, WindowGeometry};
@@ -177,7 +172,7 @@ impl App {
         match self.settings_store.save(&self.settings) {
             Ok(_) => {
                 self.settings_save_error = None;
-                // A malformed-file warning is resolved by a successful save.
+
                 self.settings_warning = None;
             }
             Err(error) => self.settings_save_error = Some(error),
@@ -248,10 +243,7 @@ pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
     } else {
         egui::Color32::from_rgb(38, 130, 190)
     };
-    // eframe reports the operating-system theme to egui. Selecting only the
-    // visuals changes the current palette temporarily, but the next egui pass
-    // can switch back to the system-selected style. Store the user's explicit
-    // preference as well, and customize the style for that theme directly.
+
     ctx.set_theme(egui_theme);
     ctx.set_visuals_of(egui_theme, visuals);
 }
@@ -287,7 +279,7 @@ pub(super) fn apply_font_size(ctx: &egui::Context, size: f32) {
 
 fn has_unsupported_scheme(url: &str) -> bool {
     let normalized = crate::mattermost::normalize_server_url(url).to_ascii_lowercase();
-    // An empty input has no scheme yet: do not nag before the user has typed.
+
     let Some(scheme) = normalized.split_once("://").map(|(scheme, _)| scheme) else {
         return false;
     };

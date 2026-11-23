@@ -2,16 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::mattermost::Post;
 
-/// Maximum number of characters kept in a [`CachedPreview`]. The navigation
-/// list renders a single truncated line, so storing the full body would only
-/// duplicate a potentially very large message in memory.
 const MAX_PREVIEW_CHARS: usize = 256;
 
-/// Cache of the "last message" preview shown under each conversation title.
-///
-/// Only root posts (no thread root) qualify, and an incoming post replaces the
-/// cached one only when it is not older than it. `channel_id` is not part of a
-/// preview itself; it is the map key.
 #[derive(Clone)]
 pub struct CachedPreview {
     pub post_id: String,
@@ -22,8 +14,6 @@ pub struct CachedPreview {
 }
 
 impl CachedPreview {
-    /// True when `post` may replace an existing preview in the cache for the
-    /// same channel. Thread roots and strictly older posts never replace it.
     pub fn replaces(&self, incoming: &Self) -> bool {
         incoming.create_at >= self.create_at
     }
@@ -45,9 +35,6 @@ impl PreviewCache {
         }
     }
 
-    /// Record the preview carried by `post` for `channel_id`, skipping thread
-    /// replies and system posts (join/leave and other presence-like notices),
-    /// which are never shown as a conversation summary.
     pub fn record(&mut self, channel_id: &str, post: &Post) {
         if post.root_id.is_empty() && !post.is_system_post() {
             self.insert(
@@ -67,7 +54,6 @@ impl PreviewCache {
         self.by_channel.get(channel_id)
     }
 
-    /// Remove the preview whose post was deleted.
     pub fn remove_post(&mut self, channel_id: &str, post_id: &str) {
         if self
             .by_channel
@@ -78,7 +64,6 @@ impl PreviewCache {
         }
     }
 
-    /// Drop previews for channels that are no longer part of the session.
     pub fn retain_channels<'a>(&mut self, known: impl IntoIterator<Item = &'a str>) {
         let known: HashSet<&str> = known.into_iter().collect();
         self.by_channel
@@ -90,9 +75,6 @@ impl PreviewCache {
     }
 }
 
-/// Truncates a message body to the preview budget, on a character boundary.
-/// The list renders a single line, so the tail beyond [`MAX_PREVIEW_CHARS`] is
-/// never shown and keeping it would only waste memory.
 fn truncate_preview(message: &str) -> String {
     if message.chars().count() <= MAX_PREVIEW_CHARS {
         return message.to_owned();
@@ -100,10 +82,6 @@ fn truncate_preview(message: &str) -> String {
     message.chars().take(MAX_PREVIEW_CHARS).collect()
 }
 
-/// A conversation summary for posts without text. Image-only messages are very
-/// common and would otherwise leave the navigation row without a preview.
-/// Returns a borrowed message for text posts so per-frame navigation rows do
-/// not clone potentially large message bodies.
 pub(crate) fn summary(post: &Post) -> &str {
     if !post.message.trim().is_empty() {
         return &post.message;
@@ -264,8 +242,6 @@ mod tests {
 
     #[test]
     fn unresolved_file_ids_still_mark_the_post_as_an_attachment() {
-        // Older servers and realtime payloads may only carry `file_ids` until
-        // the metadata is hydrated. The row must not look empty meanwhile.
         let mut post = regular_post("post", 10);
         post.message = "".into();
         post.file_ids.push("file-id".into());
@@ -293,7 +269,7 @@ mod tests {
     fn preview_truncates_on_a_character_boundary() {
         let mut cache = PreviewCache::default();
         let mut post = regular_post("post", 10);
-        // 'ё' is two UTF-8 bytes, so a byte-slice truncation would panic here.
+
         post.message = "ё".repeat(MAX_PREVIEW_CHARS + 1).into();
         cache.record("c", &post);
         let message = &cache.get("c").unwrap().message;

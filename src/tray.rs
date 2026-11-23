@@ -56,8 +56,6 @@ impl SystemTray {
             .with_tooltip("mmzero")
             .with_icon(app_icon(TrayIconState::Normal))
             .with_menu(Box::new(menu))
-            // On Windows, left clicks should restore the window rather than
-            // opening the menu; the context menu remains available on right click.
             .with_menu_on_left_click(false)
             .build()
             .expect("failed to create system tray icon");
@@ -204,10 +202,7 @@ impl SystemTray {
     pub fn new(ctx: egui::Context, runtime: &tokio::runtime::Handle) -> Self {
         let show_requested = Arc::new(AtomicBool::new(false));
         let quit_requested = Arc::new(AtomicBool::new(false));
-        // The tray is requested unconditionally, so treat it as available until
-        // registration proves otherwise. Starting optimistic avoids a race in
-        // which closing the window in the first frames (before the async
-        // spawn finishes) would exit instead of hiding to the tray.
+
         let available = Arc::new(AtomicBool::new(true));
         let (icon_state_tx, mut icon_state_rx) = tokio::sync::watch::channel(TrayIconState::Normal);
         let tray = LinuxTray {
@@ -272,9 +267,6 @@ impl SystemTray {
     }
 }
 
-/// Platforms without a tray implementation (currently macOS and anything that
-/// is neither Linux nor Windows). No tray is created, so `is_available` reports
-/// false and the close button quits instead of hiding to a tray.
 #[cfg(not(any(windows, target_os = "linux")))]
 pub struct SystemTray {
     _private: (),
@@ -306,8 +298,6 @@ fn icon_rgba(state: TrayIconState) -> Vec<u8> {
     let mut rgba = vec![0; SIZE * SIZE * 4];
     for y in 0..SIZE {
         for x in 0..SIZE {
-            // A simple high-contrast chat bubble, drawn without image assets or
-            // an additional image-decoding dependency.
             let inside = (5..27).contains(&x)
                 && (4..25).contains(&y)
                 && !(!(9..=22).contains(&x) && !(8..=21).contains(&y));

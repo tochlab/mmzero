@@ -1,19 +1,3 @@
-//! The eframe application shell.
-//!
-//! `App` is split by responsibility into sibling modules:
-//!
-//! - [`events`] — the `UiEvent` pump, task registry and action dispatch.
-//! - [`session`] — login/logout and every outbound request task.
-//! - [`realtime`] — the WebSocket loop and reconnect backoff.
-//! - [`navigation`] — the conversation list, filters, keyboard cursor and
-//!   panel width math.
-//! - [`chat`] — channel history, thread view, composer and message widgets.
-//! - [`chrome`] — header, login form, theme, fonts and window geometry.
-//!
-//! This file owns the struct and the frame loop only; each module has an
-//! `impl App` block with the methods it needs. Keeping the frame loop here makes
-//! the order in which panels are drawn explicit.
-
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
 
@@ -42,9 +26,6 @@ use events::{EventSender, Tasks};
 use images::ImageViewer;
 use navigation::NavigationFilter;
 
-/// Concurrent image downloads/decodes. This is intentionally separate from the
-/// shared HTTP semaphore: images are decoration and must not starve message or
-/// read-state requests.
 const IMAGE_PARALLELISM: usize = 3;
 
 pub struct App {
@@ -68,13 +49,13 @@ pub struct App {
     attachment_picker: Option<(u64, String)>,
     image_permits: Arc<tokio::sync::Semaphore>,
     downloads_in_flight: HashMap<String, tokio::task::AbortHandle>,
-    /// Selected attachment paths keyed by channel or channel/thread composer.
+
     attachments: HashMap<String, Vec<std::path::PathBuf>>,
-    /// Click-open profile cards for message authors.
+
     profiles: profiles::ProfileCache,
     profile_card: Option<chat::ProfileCardState>,
     direct_chat_request_id: u64,
-    /// Profiles of users who can be mentioned in the current conversation.
+
     mention_channel: Option<String>,
     mention_users: Option<Vec<crate::mattermost::MentionUser>>,
     mention_loading: bool,
@@ -171,15 +152,11 @@ impl App {
         }
     }
 
-    /// An event sender tagged with the current session generation.
     fn sender(&self) -> EventSender {
         self.events.at_generation(self.state.login_generation)
     }
 }
 
-/// Whether the process is running as a native Wayland client. Mirrors winit's
-/// backend selection: Wayland is chosen when `WAYLAND_DISPLAY` or
-/// `WAYLAND_SOCKET` is set (empty values count as unset), otherwise X11.
 fn running_on_wayland() -> bool {
     if !cfg!(target_os = "linux") {
         return false;
@@ -188,9 +165,6 @@ fn running_on_wayland() -> bool {
     set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")
 }
 
-/// The viewport command that takes the window off screen when hiding to the
-/// tray. Wayland has no way to hide a client window (`Visible(false)` is a
-/// no-op there), so it minimizes instead.
 fn hide_to_tray_command(wayland: bool) -> egui::ViewportCommand {
     if wayland {
         egui::ViewportCommand::Minimized(true)
@@ -203,10 +177,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.tray.take_quit_request() {
             self.shutting_down = true;
-            // A tray exit can be requested while the root viewport is hidden.
-            // Restore it before closing so Windows runs the normal viewport
-            // teardown (including `on_exit`) instead of leaving the hidden
-            // application event loop alive.
+
             self.window_hidden = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -222,17 +193,9 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(hide_to_tray_command(running_on_wayland()));
             self.window_hidden = true;
-            // NOTE: while the window is hidden the event pump (`drain_events`,
-            // `tray.set_unread`) keeps running because eframe 0.37 repaints
-            // invisible windows directly instead of waiting for
-            // `RedrawRequested` (which Windows never delivers to a hidden
-            // window). See `check_redraw_requests` in eframe's `run.rs`.
         }
         self.update_window_geometry(ctx);
-        // A Wayland window hidden by minimizing cannot be restored from the
-        // tray icon (the protocol has no unminimize), so the user brings it
-        // back from the taskbar. Clear the hidden flag as soon as the window
-        // regains focus, so read-marking resumes without a tray click.
+
         if self.window_hidden && ctx.input(|input| input.viewport().focused == Some(true)) {
             self.window_hidden = false;
         }
@@ -260,9 +223,6 @@ impl eframe::App for App {
             return;
         }
 
-        // The image overlay sits above the thread screen, so it owns Escape
-        // while it is open. Consuming the key here prevents the same press
-        // from also closing the thread underneath.
         if self.image_viewer.is_some()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
@@ -276,7 +236,7 @@ impl eframe::App for App {
             self.show_composer(ui);
             self.show_channel(ui);
         }
-        // Drawn last so the popup sits above the panels it was opened from.
+
         self.show_thread_context_menu(&ctx);
         chat::show_profile_card(self, &ctx);
         if self.image_viewer.is_some() {
@@ -320,8 +280,6 @@ impl eframe::App for App {
     }
 }
 
-/// A fresh attachment picker. Recreated on logout/team switch so an abandoned
-/// dialog cannot reappear in the next session.
 fn new_file_dialog() -> egui_file_dialog::FileDialog {
     egui_file_dialog::FileDialog::new()
         .default_size([760.0, 520.0])

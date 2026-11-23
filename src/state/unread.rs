@@ -1,9 +1,6 @@
 use super::*;
 
 impl AppState {
-    /// Returns `(direct_message_unread, other_unread)` for the tray icon.
-    /// Direct-message unread takes visual priority over channels, group chats,
-    /// and followed threads.
     pub fn tray_unread_state(&self) -> (bool, bool) {
         let channel_unread = self.channels.iter().any(|channel| {
             self.unread
@@ -44,11 +41,6 @@ impl AppState {
         direct_unread || other_unread
     }
 
-    /// Counts of unread conversations split by navigation tab: `(channels,
-    /// direct messages, threads)`. Channels use the per-server unread snapshot
-    /// mirrored in `self.unread`; threads use the locally loaded list since the
-    /// server only gives us a boolean signal (`TraySignal`), not a count. The
-    /// thread count is therefore best-effort against the loaded pages.
     pub fn unread_counts(&self) -> (usize, usize, usize) {
         let channels = self
             .channels
@@ -118,15 +110,12 @@ impl AppState {
             return None;
         }
         let thread_id = self.thread.selected_thread.clone()?;
-        // A thread without a known channel cannot be opened, let alone read.
+
         self.thread.thread_channel_id.as_ref()?;
         if !self.thread.thread_viewing_latest {
             return None;
         }
-        // Marking a thread read requires a server-side membership (following
-        // or participating). A thread opened from a channel may have none, and
-        // the server answers 404. Skip it when the followed-threads list is
-        // fully known and does not contain this thread.
+
         let maybe_followed = !self.threads.threads_loaded
             || self.threads.threads_load_failed
             || self.threads.threads_has_more
@@ -200,8 +189,7 @@ impl AppState {
                 self.unread.unread.insert(channel_id, state);
             }
         }
-        // Keep the last known state for channels whose endpoint failed instead
-        // of wiping their indicator because of a transient error.
+
         for channel_id in snapshot.failed {
             if let Some(state) = previous.get(&channel_id) {
                 self.unread.unread.insert(channel_id, *state);
@@ -264,8 +252,7 @@ pub(crate) fn merge_navigation_times(existing: &[Channel], incoming: &mut [Chann
             continue;
         };
         channel.latest_post_at = channel.latest_post_at.max(previous.latest_post_at);
-        // Navigation refreshes can race with locally received posts; do not
-        // let an older server snapshot move the "All" ordering backwards.
+
         channel.last_post_at = channel.last_post_at.max(previous.last_post_at);
     }
 }

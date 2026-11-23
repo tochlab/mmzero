@@ -1,34 +1,25 @@
 use eframe::egui;
 
-/// Height of the multiline draft field inside [`composer_row`].
 const COMPOSER_INPUT_HEIGHT: f32 = 54.0;
-/// Padding needed by the panel frame and the send button row.
+
 const COMPOSER_PANEL_EXTRA: f32 = 12.0;
-/// Height reserved for the realtime status row drawn above [`composer_row`].
+
 const COMPOSER_STATUS_ROW_HEIGHT: f32 = 18.0;
-/// Shared egui state ID for channel and thread composers.
+
 pub const COMPOSER_PANEL_ID: &str = "message-composer";
-/// Egui state ID of the composer's text field. Only one composer is visible at
-/// a time, so the channel and thread composers share it.
+
 pub const COMPOSER_INPUT_ID: &str = "message-composer-input";
 
 fn composer_input_id() -> egui::Id {
     egui::Id::unique(COMPOSER_INPUT_ID)
 }
 
-/// Egui state ID of the login password field. Its state is reset after a
-/// successful login so the text editor's undo history does not keep copies of
-/// the password.
 pub const LOGIN_PASSWORD_ID: &str = "login-password";
 
-/// True when the composer text field holds keyboard focus.
 pub fn composer_input_has_focus(ctx: &egui::Context) -> bool {
     ctx.memory(|memory| memory.has_focus(composer_input_id()))
 }
 
-/// Removes and returns the first image paste (Ctrl+V with an image on the
-/// clipboard) from this frame's input, if any. Text pastes arrive as
-/// [`egui::Event::Paste`] and are not returned here.
 pub fn take_pasted_image(ctx: &egui::Context) -> Option<egui::ColorImage> {
     ctx.input_mut(|input| {
         let index = input
@@ -59,24 +50,16 @@ impl TestContextExt for egui::Context {
         run: impl FnMut(&mut egui::Ui),
     ) -> egui::FullOutput {
         let mut output = self.run_ui(input, run);
-        // Unit tests inspect shape/platform output, but there is no renderer to
-        // consume texture uploads. Discard only those deltas before returning.
+
         output.textures_delta.clear();
         output
     }
 }
 
-/// Resets a text editor's undo state (cursor and undoer) so a secret typed
-/// into it is not retained in egui's temporary memory.
 pub fn clear_text_edit_state(ctx: &egui::Context, id: egui::Id) {
     egui::TextEdit::store_state(ctx, id, egui::widgets::text_edit::TextEditState::default());
 }
 
-/// Initial height for a bottom panel that holds [`composer_row`].
-///
-/// Panels remember their measured height, but the very first frame uses this
-/// value. Making it large enough prevents the draft field from being clipped
-/// until the next repaint.
 pub fn composer_panel_height(ctx: &egui::Context) -> f32 {
     let style = ctx.global_style();
     let text_height =
@@ -85,8 +68,6 @@ pub fn composer_panel_height(ctx: &egui::Context) -> f32 {
     button_height.max(COMPOSER_INPUT_HEIGHT) + COMPOSER_PANEL_EXTRA + COMPOSER_STATUS_ROW_HEIGHT
 }
 
-/// Forget the measured height of the composer panel so it returns to its
-/// [`composer_panel_height`] after the draft is cleared.
 pub fn reset_composer_panel_height(ctx: &egui::Context) {
     let height = composer_panel_height(ctx);
     let width = ctx.content_rect().width();
@@ -101,32 +82,17 @@ pub fn reset_composer_panel_height(ctx: &egui::Context) {
     });
 }
 
-/// The persisted [`egui::containers::panel::PanelState`] id of the composer
-/// panel. It must match the id `egui::Panel::bottom(COMPOSER_PANEL_ID)` stores
-/// under: the root Ui scope id salted with the panel's `&str` source (not with
-/// a pre-hashed [`egui::Id`], which would salt a different value).
 fn composer_panel_id(ctx: &egui::Context) -> egui::Id {
     ctx.viewport_id()
         .root_ui_id()
         .with_salt(egui::IdSalt::new(COMPOSER_PANEL_ID))
 }
 
-/// True when keyboard shortcuts on this layer are not blocked by a modal.
-///
-/// egui blocks pointer input behind a [`egui::Modal`], but key presses are
-/// shared global state: a background panel that calls `consume_key` would
-/// still react to arrows or Enter through the backdrop. Widgets on the modal
-/// layer itself (and layers above it) stay interactive.
 pub fn keyboard_available(ui: &egui::Ui) -> bool {
     ui.ctx()
         .memory(|memory| memory.is_above_modal_layer(ui.layer_id()))
 }
 
-/// Consumes arrow/PageUp/PageDown presses and queues a scroll delta for the
-/// next [`egui::ScrollArea`] shown after this call.
-///
-/// Returns `true` when keys were handled, so the caller can disable smooth
-/// scrolling for this frame and apply the step immediately.
 pub fn keyboard_scroll(ui: &egui::Ui, page_height: f32) -> bool {
     if !keyboard_available(ui) {
         return false;
@@ -136,7 +102,6 @@ pub fn keyboard_scroll(ui: &egui::Ui, page_height: f32) -> bool {
     let typing = ui.ctx().egui_wants_keyboard_input();
     let mut delta = 0.0;
     ui.ctx().input_mut(|input| {
-        // Arrow keys belong to the focused text field while the user edits.
         if !typing {
             if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
                 delta += line;
@@ -159,7 +124,6 @@ pub fn keyboard_scroll(ui: &egui::Ui, page_height: f32) -> bool {
     true
 }
 
-/// Like [`keyboard_scroll`], but only when the pointer is over `area`.
 pub fn keyboard_scroll_in(ui: &egui::Ui, area: egui::Rect, page_height: f32) -> bool {
     if !ui.rect_contains_pointer(area) {
         return false;
@@ -167,12 +131,6 @@ pub fn keyboard_scroll_in(ui: &egui::Ui, area: egui::Rect, page_height: f32) -> 
     keyboard_scroll(ui, page_height)
 }
 
-/// Message composer with the send button pinned to the right and the text
-/// field filling the remaining width.
-///
-/// Measuring the field from the button's real width (instead of subtracting a
-/// hard-coded button width from `available_width`) keeps a resizable panel from
-/// growing a little on every repaint when the UI font is scaled up.
 #[cfg(test)]
 pub fn composer_row(
     ui: &mut egui::Ui,
@@ -185,7 +143,6 @@ pub fn composer_row(
     composer_row_with_attach(ui, draft, hint, send_label, send_enabled, false, ctrl_enter).0
 }
 
-/// Composer row with a file-picker button immediately beside the send button.
 #[cfg(test)]
 pub fn composer_row_with_attach(
     ui: &mut egui::Ui,
@@ -219,9 +176,7 @@ pub struct MentionInputState {
     dismissed: Option<String>,
 }
 
-/// Returns whether the composer requested mention data, plus the ordinary
-/// send/attach result. Data loading remains owned by the application layer.
-#[allow(clippy::too_many_arguments)] // The options are the composer controls and mention data/state.
+#[allow(clippy::too_many_arguments)]
 pub fn composer_row_with_mentions(
     ui: &mut egui::Ui,
     draft: &mut String,
@@ -249,10 +204,7 @@ pub fn composer_row_with_mentions(
         handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
         let focused =
             ui.ctx().memory(|memory| memory.has_focus(editor_id)) && keyboard_available(ui);
-        // The query is read twice per frame. This first read (before the editor
-        // is laid out) uses the previous frame's cursor so Arrow/Enter can be
-        // intercepted here, before the TextEdit below consumes them. The popup
-        // re-reads the query after the editor to draw against the fresh cursor.
+
         let query = focused
             .then(|| mention_query(ui.ctx(), editor_id, draft))
             .flatten();
@@ -512,9 +464,6 @@ enum ComposerWordShortcut {
     Right { shift: bool },
 }
 
-/// egui 0.31 treats only ASCII letters and digits as word characters. Handle
-/// word shortcuts for the message editors here so Unicode letters (including
-/// Cyrillic) have the same behavior as ASCII text.
 fn handle_composer_word_shortcuts(ctx: &egui::Context, id: egui::Id, text: &mut String) {
     if !ctx.memory(|memory| memory.has_focus(id)) {
         return;
@@ -626,7 +575,6 @@ fn is_word_char(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
-/// Move to the start of the previous word, skipping separators before it.
 fn previous_word_boundary(text: &str, cursor: usize) -> usize {
     let characters: Vec<char> = text.chars().collect();
     let mut boundary = cursor.min(characters.len());
@@ -641,7 +589,6 @@ fn previous_word_boundary(text: &str, cursor: usize) -> usize {
     boundary
 }
 
-/// Move to the end of this word, or (when on a separator) the next word.
 fn next_word_boundary(text: &str, cursor: usize) -> usize {
     let characters: Vec<char> = text.chars().collect();
     let mut boundary = cursor.min(characters.len());
@@ -733,8 +680,6 @@ mod tests {
             };
             let mut panel_height = 0.0;
             let _ = ctx.run_test_ui(input, |ui| {
-                // Uses the same `&str` source as the production composer, so the
-                // reset below targets the exact id egui persists under.
                 let response = egui::Panel::bottom(COMPOSER_PANEL_ID)
                     .default_size(composer_panel_height(ui.ctx()))
                     .show(ui, |ui| {
@@ -913,7 +858,7 @@ mod tests {
                 egui::text::CCursor::new(draft.chars().count()),
             )));
         state.store(&ctx, editor_id);
-        // Ctrl+Left moves from the end of "мир" to its start.
+
         draw(
             vec![egui::Event::Key {
                 key: egui::Key::ArrowLeft,
@@ -928,7 +873,6 @@ mod tests {
         let range = state.cursor.char_range().unwrap();
         assert_eq!(range.primary.index.0, 8);
 
-        // Ctrl+Right returns to the end of the next word.
         draw(
             vec![egui::Event::Key {
                 key: egui::Key::ArrowRight,
@@ -1001,7 +945,7 @@ mod tests {
                 screen_rect: Some(screen),
                 ..Default::default()
             };
-            // Pointer stays over the navigation panel on the left.
+
             input
                 .events
                 .push(egui::Event::PointerMoved(egui::pos2(100.0, 300.0)));
@@ -1084,9 +1028,6 @@ mod tests {
         );
     }
 
-    /// The image viewer is opened by the same click that the backdrop sees.
-    /// egui must not count that release as a backdrop click, otherwise every
-    /// image would close immediately after opening.
     #[test]
     fn the_click_that_opens_a_modal_does_not_close_it() {
         let ctx = egui::Context::default();
@@ -1134,10 +1075,6 @@ mod tests {
         assert!(!closed, "the opening click also closed the modal");
     }
 
-    /// The image viewer is an [`egui::Modal`]. Its backdrop blocks the mouse,
-    /// but key presses are global: without an explicit check the history
-    /// behind the viewer would still scroll, and the conversation list would
-    /// still react to Enter and to the search shortcut.
     #[test]
     fn a_modal_blocks_keyboard_scrolling_of_the_screen_behind_it() {
         let ctx = egui::Context::default();
@@ -1178,14 +1115,11 @@ mod tests {
             (offset, available)
         };
 
-        // The modal layer is published at the end of the pass, so the first
-        // frame only opens it; the key arrives on the next one.
         run(Vec::new(), true);
         let (offset, available) = run(vec![key_event(egui::Key::PageDown)], true);
         assert!(!available, "the background layer was not blocked");
         assert_eq!(offset, 0.0, "PageDown scrolled the screen behind a modal");
 
-        // One frame without the modal lets egui clear the published layer.
         run(Vec::new(), false);
         let (offset, available) = run(vec![key_event(egui::Key::PageDown)], false);
         assert!(available, "the background layer stayed blocked");

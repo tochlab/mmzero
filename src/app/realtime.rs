@@ -1,8 +1,3 @@
-//! WebSocket realtime loop: connect, fan out events, reconnect with backoff.
-//!
-//! Author lookups for incoming posts are hydrated in parallel under a semaphore
-//! so a burst of realtime events cannot spawn an unbounded number of requests.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,10 +12,9 @@ use super::App;
 use super::events::EventSender;
 
 const MAX_REALTIME_BACKOFF: Duration = Duration::from_secs(30);
-/// A connection that survived this long is considered stable, so the next
-/// reconnect starts from the shortest delay again.
+
 const REALTIME_STABLE_CONNECTION: Duration = Duration::from_secs(30);
-/// Mattermost sends periodic pings; a silent socket for this long is dead.
+
 const WEBSOCKET_READ_TIMEOUT: Duration = Duration::from_secs(90);
 const HYDRATION_PARALLELISM: usize = 4;
 
@@ -170,9 +164,6 @@ fn hydrate_post(
     edited: bool,
 ) {
     tokio::spawn(async move {
-        // Acquire the permit inside the spawned task so the WebSocket read loop
-        // never blocks: a burst of posts whose author lookups are slow must not
-        // starve the server's pings and drop the connection.
         let permit = match hydration.acquire_owned().await {
             Ok(permit) => permit,
             Err(_) => return,
@@ -187,9 +178,6 @@ fn hydrate_post(
                 });
             }
             Err(error) => {
-                // The post itself is valid; only the author lookup failed.
-                // Dropping it would lose the message from the channel, so show
-                // it with the neutral fallback name and keep the warning.
                 if post.username.is_empty() {
                     post.username = crate::mattermost::UNKNOWN_USER.into();
                 }

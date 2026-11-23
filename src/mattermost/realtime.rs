@@ -11,9 +11,6 @@ pub enum RealtimeEvent {
     ThreadsChanged,
 }
 
-/// Parses the Mattermost WebSocket messages that affect the visible state.
-/// Unknown events are ignored deliberately: the client keeps a small
-/// subscription instead of trying to mirror the whole protocol.
 pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
     let event: serde_json::Value = serde_json::from_str(text).ok()?;
     let event_name = event.get("event")?.as_str()?;
@@ -57,9 +54,6 @@ pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
     }
 }
 
-/// Trims a post message to [`MAX_POST_MESSAGE_CHARS`]. Applied to REST responses
-/// and WebSocket payloads alike so a pathological message cannot exhaust memory
-/// or CPU during rendering regardless of how it arrived.
 pub(crate) fn clamp_post_message(message: &mut crate::mattermost::models::SharedString) {
     message.truncate_chars(MAX_POST_MESSAGE_CHARS);
 }

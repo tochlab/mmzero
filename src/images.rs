@@ -1,31 +1,18 @@
-//! Bounded in-memory image cache.
-//!
-//! Images are decoded off the UI thread and uploaded as egui textures only
-//! after they arrive. The cache is deliberately memory-only: nothing is written
-//! to disk, and both queued loads and textures are dropped when the session
-//! ends. The texture LRU keeps long channels from growing the GPU footprint
-//! without bound.
-
 use std::collections::{HashMap, VecDeque};
 
 use eframe::egui;
 
 use crate::mattermost::{ApiError, FileVariant};
 
-/// Ceiling on the longest side of a decoded preview texture, in physical
-/// pixels. Previews are drawn at most [`ATTACHMENT_MAX_WIDTH`] points wide, so
-/// [`preview_decode_side`] sizes the decode to the display; this bound only
-/// guards very high pixel ratios and keeps a single texture bounded.
 pub const MAX_PREVIEW_TEXTURE_SIDE: u32 = 1024;
-/// Longest side of an original image opened in the viewer.
+
 pub const MAX_ORIGINAL_TEXTURE_SIDE: u32 = 2048;
-/// Texture budget for previews shown in message cards.
+
 pub const MAX_PREVIEW_TEXTURE_BYTES: usize = 48 * 1024 * 1024;
 pub const MAX_PREVIEW_TEXTURES: usize = 32;
-/// Upper bound on queued/in-flight previews. Only visible images are enqueued,
-/// so this mainly protects against a very tall window with many attachments.
+
 pub const MAX_PENDING_IMAGES: usize = 16;
-/// Upper bound on cache entries, including failed ones.
+
 const MAX_IMAGE_ENTRIES: usize = 256;
 
 const ATTACHMENT_MAX_WIDTH: f32 = 480.0;
@@ -82,7 +69,6 @@ struct ImageEntry {
     last_used: u64,
 }
 
-/// What the message card should draw for a key.
 pub enum ImageSlot<'a> {
     Ready(&'a egui::TextureHandle),
     Loading,
@@ -100,7 +86,6 @@ pub struct ImageCache {
 }
 
 impl ImageCache {
-    /// Looks up an image and refreshes its LRU timestamp.
     pub fn slot(&mut self, key: &ImageKey) -> ImageSlot<'_> {
         self.tick = self.tick.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(key) {
@@ -109,11 +94,6 @@ impl ImageCache {
         self.peek(key)
     }
 
-    /// Looks up an image without refreshing its LRU timestamp.
-    ///
-    /// ScrollArea lays out every card, including cards far outside the
-    /// viewport. Touching those entries would let offscreen images compete
-    /// with visible ones for the texture budget, so clipped cards use `peek`.
     pub fn peek(&self, key: &ImageKey) -> ImageSlot<'_> {
         let Some(entry) = self.entries.get(key) else {
             return ImageSlot::Missing;
@@ -125,14 +105,11 @@ impl ImageCache {
         }
     }
 
-    /// Marks an image for loading if it is not already known. Returns true when
-    /// a new request was queued.
     pub fn request(&mut self, key: ImageKey) -> bool {
         if self.entries.contains_key(&key) {
             return false;
         }
-        // The viewer's original is a single high-priority request and must not
-        // be starved by a queue full of message previews.
+
         if key.variant == FileVariant::Preview && self.pending() >= MAX_PENDING_IMAGES {
             return false;
         }
@@ -143,8 +120,7 @@ impl ImageCache {
                 last_used: 0,
             },
         );
-        // The viewer's original is a single request the user is actively
-        // waiting for; previews in the same queue are decoration.
+
         if key.variant == FileVariant::Original {
             self.queued.push_front(key);
         } else {
@@ -154,7 +130,6 @@ impl ImageCache {
         true
     }
 
-    /// Forgets a failed image so the next [`Self::request`] can retry it.
     pub fn retry(&mut self, key: &ImageKey) {
         if matches!(
             self.entries.get(key).map(|entry| &entry.state),
@@ -164,7 +139,6 @@ impl ImageCache {
         }
     }
 
-    /// Takes the next queued key and moves it to the loading state.
     pub fn pop_queued(&mut self) -> Option<ImageKey> {
         while let Some(key) = self.queued.pop_front() {
             if let Some(entry) = self.entries.get_mut(&key)
@@ -224,8 +198,6 @@ impl ImageCache {
         self.trim_entries();
     }
 
-    /// Removes an entry and aborts a load that is still in flight. Used for the
-    /// viewer's original, which is not kept in the shared cache.
     pub fn forget(&mut self, key: &ImageKey) {
         if let Some(handle) = self.loading.remove(key) {
             handle.abort();
@@ -238,8 +210,6 @@ impl ImageCache {
         }
     }
 
-    /// Drops queued work that has not started yet. In-flight requests are left
-    /// alone and will either populate the cache or report their failure.
     pub fn cancel_queued(&mut self) {
         self.queued.clear();
         self.entries
@@ -307,11 +277,6 @@ impl ImageCache {
     }
 }
 
-/// Decode size (longest side, physical pixels) for a preview texture. The card
-/// never draws a preview wider than [`ATTACHMENT_MAX_WIDTH`] points, so the
-/// decode is sized to that width on the current display rather than a fixed
-/// size; this keeps the GPU and CPU footprint small on 1x displays while
-/// staying sharp on HiDPI. Invalid pixel ratios fall back to 1.0.
 pub fn preview_decode_side(pixels_per_point: f32) -> u32 {
     let ppp = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
         pixels_per_point
@@ -322,10 +287,6 @@ pub fn preview_decode_side(pixels_per_point: f32) -> u32 {
     side.clamp(64, MAX_PREVIEW_TEXTURE_SIDE)
 }
 
-/// Sizes an attachment inside a message card. The result never exceeds the
-/// available width nor the attachment maxima, and small images are not
-/// upscaled. Image dimensions are in physical pixels and are converted to
-/// points so HiDPI screens do not show unexpectedly large pictures.
 pub fn fit_attachment_size(
     natural: (u32, u32),
     available_width: f32,
@@ -347,9 +308,6 @@ pub fn fit_attachment_size(
     egui::vec2(natural.x * scale, natural.y * scale)
 }
 
-/// Decodes an image and downsamples it so its longest side is at most
-/// `max_side`. Callers pick the side from the target use: previews use
-/// [`preview_decode_side`], originals use [`MAX_ORIGINAL_TEXTURE_SIDE`].
 pub fn decode_image(bytes: &[u8], max_side: u32) -> Result<DecodedImage, ApiError> {
     use image::ImageDecoder as _;
 
@@ -364,8 +322,7 @@ pub fn decode_image(bytes: &[u8], max_side: u32) -> Result<DecodedImage, ApiErro
     let mut decoder = reader
         .into_decoder()
         .map_err(|error| ApiError::Decode(format!("could not start image decoder: {error}")))?;
-    // Phone photos commonly store orientation in EXIF rather than rotating
-    // pixels. The server preview is already upright, but the original is not.
+
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
@@ -388,8 +345,7 @@ pub fn decode_image(bytes: &[u8], max_side: u32) -> Result<DecodedImage, ApiErro
     } else {
         image
     };
-    // `into_rgba8` moves the buffer for RGBA inputs; `to_rgba8` would clone
-    // up to the full decode allocation just before the texture is uploaded.
+
     let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
     Ok(DecodedImage {
@@ -513,7 +469,7 @@ mod tests {
         let mut cache = ImageCache::default();
         for index in 0..(MAX_PREVIEW_TEXTURES + 2) {
             let key = ImageKey::preview(format!("file-{index}"));
-            // Touch the key so each insertion gets a distinct LRU timestamp.
+
             let _ = cache.slot(&key);
             let texture = ctx.load_texture(
                 format!("test-{index}"),
@@ -572,10 +528,10 @@ mod tests {
     fn preview_decode_side_tracks_the_display_pixel_ratio() {
         assert_eq!(preview_decode_side(1.0), 480);
         assert_eq!(preview_decode_side(2.0), 960);
-        // Invalid or absent pixel ratios fall back to 1.0.
+
         assert_eq!(preview_decode_side(0.0), 480);
         assert_eq!(preview_decode_side(f32::NAN), 480);
-        // Very high ratios are still capped by the absolute ceiling.
+
         assert_eq!(preview_decode_side(4.0), MAX_PREVIEW_TEXTURE_SIDE);
     }
 }

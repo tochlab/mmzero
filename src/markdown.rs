@@ -5,31 +5,23 @@ use std::rc::Rc;
 
 use eframe::egui;
 
-/// Maximum number of parsed messages kept in the render cache.
 const MAX_MARKDOWN_CACHE_ENTRIES: usize = 4096;
-/// Approximate memory budget for cached parsed messages. This tracks source
-/// text bytes plus estimated parsed blocks, not allocator/GPU overhead.
+
 const MAX_MARKDOWN_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
-/// A parsed message, ready to be drawn without re-parsing the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     Blank,
     Rule,
-    Heading {
-        level: usize,
-        text: String,
-    },
+    Heading { level: usize, text: String },
     Quote(Vec<Inline>),
     ListItem(Vec<Inline>),
     Paragraph(Vec<Inline>),
-    /// A single over-long line rendered verbatim without inline parsing.
+
     Plain(String),
     Code(String),
 }
 
-/// Parses a message into blocks once, so the UI can draw it every frame
-/// without re-running the inline parser.
 pub fn parse_message(text: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut code_block = String::new();
@@ -83,7 +75,6 @@ fn parse_line_block(line: &str) -> Block {
     Block::Paragraph(parse_inline(line))
 }
 
-/// Draws an already-parsed message.
 pub fn render_blocks(
     ui: &mut egui::Ui,
     blocks: &[Block],
@@ -158,8 +149,6 @@ struct MarkdownEntry {
     estimated_bytes: usize,
 }
 
-/// Bounded LRU cache of parsed messages keyed by a hash of their text. `Rc`
-/// keeps the blocks cheap to share while the UI holds a borrow across a frame.
 #[derive(Default)]
 pub struct MarkdownCache {
     entries: HashMap<u64, MarkdownEntry>,
@@ -244,17 +233,12 @@ fn estimate_markdown_bytes(text: &str, blocks: &[Block]) -> usize {
             .sum::<usize>()
 }
 
-/// Stable hash of a message text, shared by the markdown cache and the UI
-/// height cache so both can detect edits cheaply.
 pub(crate) fn message_hash(text: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     hasher.finish()
 }
 
-/// A deliberately small Markdown subset: the constructs that appear most often
-/// in chat messages. Nested inline formatting is not supported; unmatched
-/// markers are rendered literally.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Inline {
     Text(String),
@@ -265,15 +249,10 @@ pub enum Inline {
     Link { text: String, url: String },
 }
 
-/// Longest inline span the parser will match. A closer searched beyond this
-/// many bytes is treated as absent, so a pathological message (a wall of `[` or
-/// `_`) cannot trigger repeated scans to the end of the line.
 const MAX_INLINE_SPAN: usize = 2048;
-/// Lines longer than this are rendered without inline parsing.
+
 const MAX_INLINE_LINE: usize = 20_000;
 
-/// Finds `needle` in the first `limit` bytes of `haystack`, cutting at a char
-/// boundary so the slice is always valid UTF-8.
 fn find_within(haystack: &str, needle: &str, limit: usize) -> Option<usize> {
     let mut end = haystack.len().min(limit);
     while !haystack.is_char_boundary(end) {
@@ -290,7 +269,6 @@ pub fn parse_inline(input: &str) -> Vec<Inline> {
         let rest = &input[index..];
         let prev = input[..index].chars().next_back();
 
-        // Bold: content must be non-empty so `****` renders literally.
         if let Some(stripped) = rest.strip_prefix("**")
             && let Some(end) = find_within(stripped, "**", MAX_INLINE_SPAN)
             && !stripped[..end].is_empty()
@@ -338,8 +316,7 @@ pub fn parse_inline(input: &str) -> Vec<Inline> {
                 continue;
             }
         }
-        // Italic with `*`: the opener must not precede whitespace and the closer
-        // must not follow it, so `2 * 3 * 4` stays literal.
+
         if rest.starts_with('*')
             && !rest.starts_with("**")
             && let Some(stripped) = rest.strip_prefix('*')
@@ -355,8 +332,7 @@ pub fn parse_inline(input: &str) -> Vec<Inline> {
                 continue;
             }
         }
-        // Italic with `_`: only at word boundaries, so `my_file_name` and
-        // `snake_case_word` stay single text spans.
+
         if rest.starts_with('_')
             && !rest.starts_with("__")
             && let Some(stripped) = rest.strip_prefix('_')
@@ -378,7 +354,6 @@ pub fn parse_inline(input: &str) -> Vec<Inline> {
             }
         }
 
-        // Unmatched or ordinary text: copy one character and keep scanning.
         let Some(character) = rest.chars().next() else {
             break;
         };
@@ -697,9 +672,6 @@ mod tests {
 
     #[test]
     fn oversized_lines_are_not_inline_parsed() {
-        // The guard in `render_line` relies on the byte-length check; verify
-        // the bound is sane and that `find_within` caps its search window so a
-        // long line cannot trigger a full scan per marker.
         let line = "x".repeat(MAX_INLINE_LINE + 1);
         assert!(line.len() > MAX_INLINE_LINE);
         assert_eq!(find_within("abcdef", "f", 4), None);
@@ -761,7 +733,7 @@ mod tests {
         for text in &texts {
             cache.get_or_parse(text);
         }
-        // Touch the oldest so the second one becomes least recently used.
+
         cache.get_or_parse(&texts[0]);
         cache.get_or_parse("overflow");
         assert!(cache.entries.contains_key(&oldest_key));

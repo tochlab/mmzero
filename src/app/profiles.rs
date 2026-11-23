@@ -1,34 +1,19 @@
-//! Bounded cache for user profile cards.
-//!
-//! Clicking an author name opens the card and starts a request when the profile
-//! is not already cached. Profiles are decoration: the cache keeps a small
-//! number of recently opened cards in insertion order, limits concurrent
-//! requests so a fast sweep across authors cannot flood the server, and
-//! remembers a failed lookup briefly so a broken profile does not retry on
-//! every frame.
-
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::mattermost::UserProfile;
 
-/// Upper bound on cached profiles. Older cards are evicted first.
 const MAX_CACHED_PROFILES: usize = 256;
-/// Concurrent profile requests. The shared HTTP semaphore is the hard limit;
-/// this keeps a sweep across many authors from filling its queue with lookups.
+
 const MAX_CONCURRENT_PROFILE_LOADS: usize = 4;
-/// A failed profile lookup is retried only after this interval.
+
 const PROFILE_RETRY_COOLDOWN: Duration = Duration::from_secs(10);
 
-/// State of one cached profile card.
 pub(super) enum ProfileEntry {
     Loading,
-    /// Boxed so an idle cache entry is small; most entries are `Loading` or a
-    /// short failure while the user moves across message authors.
+
     Loaded(Box<UserProfile>),
-    Failed {
-        at: Instant,
-    },
+    Failed { at: Instant },
 }
 
 #[derive(Default)]
@@ -43,9 +28,6 @@ impl ProfileCache {
         self.entries.get(user_id)
     }
 
-    /// Reserves a request slot for `user_id`. Returns `false` when the profile
-    /// is already cached or loading, a recent failure is still cooling down,
-    /// or the concurrent request limit has been reached.
     pub(super) fn begin_load(&mut self, user_id: &str) -> bool {
         if user_id.is_empty() {
             return false;
@@ -104,8 +86,7 @@ impl ProfileCache {
         if self.entries.len() < MAX_CACHED_PROFILES {
             return true;
         }
-        // Never evict an in-flight entry: otherwise its late response could be
-        // mistaken for a newer request for the same user ID.
+
         let Some(index) = self
             .order
             .iter()

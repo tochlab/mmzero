@@ -6,15 +6,8 @@ use serde::{Deserialize, Deserializer};
 
 use crate::mattermost::PAGE_SIZE;
 
-/// Maximum length of a post message accepted over the WebSocket. Trimming
-/// pathological messages at parse time bounds the cost of later rendering and
-/// prevents an abusive message from exhausting memory or CPU. Mattermost's own
-/// default post limit is 16 383 characters, so 32 000 leaves a comfortable
-/// margin while capping a single message at roughly 128 KiB of UTF-8.
 pub(crate) const MAX_POST_MESSAGE_CHARS: usize = 32_000;
 
-/// Mattermost serializes nil Go slices as `null` even when the field itself is
-/// not omitted. Treat null exactly like a missing collection.
 fn deserialize_default_on_null<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -43,9 +36,7 @@ pub struct Channel {
     pub channel_type: String,
     #[serde(default)]
     pub last_post_at: i64,
-    /// Newest post timestamp observed locally, used by the official client's
-    /// recent-activity ordering when it is newer than the server's
-    /// `last_post_at`. Unlike `last_post_at`, this is not serialized.
+
     #[serde(skip)]
     pub latest_post_at: i64,
     #[serde(default)]
@@ -66,13 +57,10 @@ pub struct ChannelUnread {
     pub mention_count: i64,
     #[serde(default)]
     pub last_viewed_at: i64,
-    /// Unread messages including thread replies. The navigation badge uses
-    /// [`Self::msg_count`] (root posts only), while the tray icon counts every
-    /// message in a direct conversation.
+
     #[serde(default)]
     pub all_msg_count: i64,
-    /// Whether membership system posts were already excluded from
-    /// [`Self::msg_count`] for this snapshot.
+
     #[serde(default)]
     pub membership_filtered: bool,
 }
@@ -87,8 +75,6 @@ impl ChannelUnread {
     }
 }
 
-/// Counts real top-level messages newer than the read marker. Membership
-/// system posts and the user's own posts do not count.
 pub(crate) fn count_unread_root_posts(posts: &[Post], since: i64, current_user_id: &str) -> i64 {
     posts
         .iter()
@@ -105,9 +91,7 @@ pub(crate) fn count_unread_root_posts(posts: &[Post], since: i64, current_user_i
 pub struct UnreadSnapshot {
     pub states: HashMap<String, ChannelUnread>,
     pub failed: HashSet<String>,
-    /// Server answer for "any followed thread is unread" across all teams.
-    /// `true`/`false` are authoritative; `None` means every team request failed,
-    /// so the previous tray signal is kept.
+
     pub thread_unread: Option<bool>,
 }
 
@@ -137,9 +121,6 @@ pub(crate) struct ChannelMember {
     pub(crate) notify_props: ChannelNotifyProps,
 }
 
-/// Response of `GET /users/{id}/channels/{channel_id}/unread`. Unlike the
-/// memberships endpoint this already reports unread counts, so only the root
-/// counter is used here when the server provides it.
 #[derive(Deserialize)]
 pub(crate) struct ChannelUnreadResponse {
     #[serde(default)]
@@ -153,8 +134,6 @@ pub(crate) struct ChannelUnreadResponse {
 }
 
 impl ChannelUnreadResponse {
-    /// Root mentions are the channel-badge counter under collapsed threads.
-    /// Servers that do not report root counters fall back to all mentions.
     pub(crate) fn channel_mention_count(&self) -> i64 {
         if self.msg_count_root.is_some() {
             self.mention_count_root
@@ -165,13 +144,10 @@ impl ChannelUnreadResponse {
 }
 
 impl Channel {
-    /// Server timestamp used by mmzero's combined "All" tab.
     pub fn sort_timestamp(&self) -> i64 {
         self.last_post_at
     }
 
-    /// Timestamp used by the official client's "Recent Activity" sorting:
-    /// use the latest locally known post if it is newer than the server value.
     pub fn recent_activity_timestamp(&self) -> i64 {
         self.last_post_at.max(self.latest_post_at)
     }
@@ -193,14 +169,6 @@ impl Channel {
     }
 }
 
-/// The memberships endpoint reports `msg_count` as the channel's total message
-/// count at the time of the last view (a watermark), not as the number of
-/// unread messages. The real unread count is the difference between the
-/// channel's current total and that watermark. Only root posts are counted:
-/// replies live in threads and are surfaced separately, so a reply in a thread
-/// the user does not follow must not mark the whole channel unread. Channels
-/// configured to mark unread only on mentions report no message unread count,
-/// like the server's unread endpoint does.
 pub(crate) fn unread_count(total_msg_count: i64, viewed_msg_count: i64, mark_unread: &str) -> i64 {
     if mark_unread == "mention" {
         return 0;
@@ -208,8 +176,6 @@ pub(crate) fn unread_count(total_msg_count: i64, viewed_msg_count: i64, mark_unr
     total_msg_count.saturating_sub(viewed_msg_count).max(0)
 }
 
-/// File metadata attached to a post. Only the fields needed to render
-/// attachments are kept; the server may send many more.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct FileAttachment {
     pub id: String,
@@ -230,8 +196,6 @@ pub struct FileAttachment {
 }
 
 impl FileAttachment {
-    /// Whether the client knows how to decode this file. SVG and documents are
-    /// deliberately excluded: they are shown as ordinary attachments.
     pub fn is_displayable_image(&self) -> bool {
         let mime = self
             .mime_type
@@ -254,8 +218,7 @@ impl FileAttachment {
         ) {
             return true;
         }
-        // Some old servers leave `mime_type` empty. The extension is a safe
-        // fallback because the decoder still validates the actual contents.
+
         matches!(
             self.extension.trim().to_ascii_lowercase().as_str(),
             "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp"
@@ -290,18 +253,14 @@ pub struct Post {
     pub file_ids: Vec<SharedString>,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub metadata: PostMetadata,
-    /// Mattermost post `type`. System join/leave messages carry a special
-    /// type (for example `system_join_channel`).
+
     #[serde(default, rename = "type")]
     pub post_type: String,
-    /// Display names are shared with the ApiClient's bounded name cache, so
-    /// retaining them on posts does not duplicate the underlying name bytes.
+
     #[serde(default)]
     pub username: SharedString,
 }
 
-/// A serde-compatible reference-counted string used by post data. The wrapper
-/// preserves ergonomic comparisons and `as_str()` at existing call sites.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(transparent)]
 pub struct SharedString(Arc<str>);
@@ -403,10 +362,6 @@ impl PartialEq<SharedString> for &str {
     }
 }
 
-/// Shares equal post identifiers within one decoded batch (a REST page of
-/// history, or the thread-list roots). The pool is intentionally local to the
-/// batch: it releases all identifiers with that batch, unlike a session-wide
-/// interner that could grow indefinitely.
 pub(crate) fn intern_posts<'a>(posts: impl IntoIterator<Item = &'a mut Post>) {
     let mut pool: HashMap<SharedString, SharedString> = HashMap::new();
     fn intern(value: &mut SharedString, pool: &mut HashMap<SharedString, SharedString>) {
@@ -428,17 +383,10 @@ pub(crate) fn intern_posts<'a>(posts: impl IntoIterator<Item = &'a mut Post>) {
 }
 
 impl Post {
-    /// Any Mattermost system post. These are generated by the server (join and
-    /// leave notices, presence-like membership events, channel metadata
-    /// changes, ...) and must not reorder conversations.
     pub fn is_system_post(&self) -> bool {
         self.post_type.starts_with("system_")
     }
 
-    /// System messages about membership changes carry no actual content and
-    /// must not count as unread or light up the unread indicator. Mattermost
-    /// uses different types for a user joining/leaving and for being
-    /// added/removed by somebody else, including the legacy combined types.
     pub fn is_membership_system_post(&self) -> bool {
         matches!(
             self.post_type.as_str(),
@@ -461,7 +409,7 @@ impl Post {
 #[derive(Debug, Clone)]
 pub struct PostsPage {
     pub posts: Vec<Post>,
-    /// Whether the server returned a full page, meaning older posts may exist.
+
     pub has_older: bool,
 }
 
@@ -548,7 +496,7 @@ pub(crate) struct User {
     delete_at: i64,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     timezone: Timezone,
-    /// Mattermost stores custom statuses as a JSON string in `props.customStatus`.
+
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     props: HashMap<String, serde_json::Value>,
 }
@@ -605,15 +553,11 @@ pub struct MentionUser {
     pub nickname: String,
 }
 
-/// Everything the client knows about a user's profile. Fields that the server
-/// hides (for example, an email address when privacy settings forbid sharing
-/// it) arrive empty and are omitted by the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserProfile {
     pub id: String,
     pub username: String,
-    /// Preferred author label for message rows (full name, then username, then
-    /// nickname), kept identical to how the message row renders the author.
+
     pub author_name: String,
     pub first_name: String,
     pub last_name: String,
@@ -639,7 +583,6 @@ pub struct UserPresence {
     pub dnd_end_time: i64,
 }
 
-/// A custom status stored in the user's `props.customStatus` JSON value.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct CustomStatus {
     #[serde(default)]
@@ -651,8 +594,6 @@ pub struct CustomStatus {
 }
 
 impl User {
-    /// Preferred author label for message rows: use the actual full name first,
-    /// then the login username, and only use a nickname when both are missing.
     pub(crate) fn message_author_name(&self) -> String {
         let full_name = [self.first_name.trim(), self.last_name.trim()]
             .into_iter()

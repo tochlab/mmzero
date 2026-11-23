@@ -1,10 +1,3 @@
-//! Event pump and task registry.
-//!
-//! Worker tasks report back through an [`EventSender`]; the UI thread drains
-//! those events once per frame in [`App::drain_events`] and turns the returned
-//! actions into new tasks. This module also owns the bookkeeping that makes
-//! cancellation and operation counters agree with each other.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::mpsc;
@@ -19,11 +12,6 @@ use crate::ui;
 
 use super::{App, chat};
 
-/// Sends a [`UiEvent`] to the UI thread.
-///
-/// Events carry the login generation they belong to, so a response that arrives
-/// after the session ended (logout, expiry, a new login) can be discarded
-/// instead of leaking into the next session.
 #[derive(Clone)]
 pub(super) struct EventSender {
     pub(super) tx: mpsc::Sender<(u64, UiEvent)>,
@@ -33,7 +21,6 @@ pub(super) struct EventSender {
 
 impl EventSender {
     pub(super) fn send(&self, event: UiEvent) {
-        // A closed receiver only means the window is shutting down.
         let _ = self.tx.send((self.generation, event));
         self.ctx.request_repaint();
     }
@@ -51,8 +38,6 @@ impl EventSender {
     }
 }
 
-/// One slot per kind of in-flight request. Starting a new task of the same kind
-/// aborts the previous one, so a slow response can never overwrite fresh data.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) enum TaskKind {
     Login,
@@ -120,9 +105,7 @@ impl App {
         let handle = self.runtime.spawn(future);
         if let Some(previous) = self.tasks.handles.insert(kind, handle.abort_handle()) {
             previous.abort();
-            // The previous task will never report completion, so its operation
-            // slot has to be released here. Counts are aggregated per kind, so
-            // this also correctly releases the slot of a replaced task.
+
             if let Some(operation) = kind.operation() {
                 self.state.finish_operation(operation);
             }
@@ -137,9 +120,6 @@ impl App {
         }
     }
 
-    /// Releases operation slots of tasks that have completed on their own.
-    /// An aborted task never sends a completion event, which is why completion
-    /// is derived from the task handle instead of from a message on the wire.
     pub(super) fn settle_tasks(&mut self) {
         let finished = self
             .tasks
@@ -158,8 +138,6 @@ impl App {
 
     pub(super) fn drain_events(&mut self) {
         while let Ok((generation, event)) = self.rx.try_recv() {
-            // Events from a previous login (or a session that expired while the
-            // request was in flight) must not affect the new session.
             if generation != self.state.login_generation {
                 continue;
             }
@@ -192,9 +170,7 @@ impl App {
                 match result {
                     Ok(mut channel) => {
                         let channel_id = channel.id.clone();
-                        // The freshly returned channel has no peer label; set it
-                        // so the direct-chat header shows the full name at once,
-                        // not a fallback until the next navigation refresh.
+
                         channel.peer_name = Some(author_name.clone());
                         if !self
                             .state
@@ -363,7 +339,6 @@ impl App {
                     .set_status("File picker closed without selecting files");
             }
             if let UiEvent::PostSent(Ok(_), _, composer_key, sent_files) = &event {
-                // Remove the sent files from the composer's attachment list.
                 if let Some(selected) = self.attachments.get_mut(composer_key) {
                     for sent in sent_files {
                         if let Some(index) = selected.iter().position(|path| path == sent) {
@@ -374,14 +349,12 @@ impl App {
                         self.attachments.remove(composer_key);
                     }
                 }
-                // Pasted images are our own temporary files; delete them now
-                // that they have been uploaded. User-selected files are kept.
+
                 for sent in sent_files {
                     chat::delete_pasted_image(sent);
                 }
             }
-            // `PostSent(Err(..))` is reported by `AppState::apply_event` via
-            // `handle_api_error`, so no extra error status is needed here.
+
             let actions = self.state.apply_event(event);
             if reset_composer {
                 ui::reset_composer_panel_height(&self.events.ctx);
@@ -407,8 +380,6 @@ impl App {
             if let Some(generation) = starting_login
                 && generation == self.state.login_generation
             {
-                // Drop the password editor's undo history, which may hold
-                // copies of the secret.
                 ui::clear_text_edit_state(
                     &self.events.ctx,
                     egui::Id::unique(ui::LOGIN_PASSWORD_ID),
@@ -482,8 +453,6 @@ impl App {
     }
 }
 
-/// Login-related events are the only ones that make sense before a session
-/// exists; everything else belongs to a server connection and is dropped.
 fn retains_without_session(event: &UiEvent) -> bool {
     matches!(
         event,

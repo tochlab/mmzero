@@ -58,8 +58,7 @@ fn state_with_channels() -> AppState {
     state.set_direct_channels(vec![direct_channel("dm", 5)]);
     state
 }
-/// A combined unread poll carrying the thread indicator. Generation 0
-/// matches the freshly constructed state, so `apply_event` accepts it.
+
 fn unread_with_thread(thread_unread: bool) -> UiEvent {
     UiEvent::UnreadRefreshed(Ok((
         0,
@@ -207,12 +206,11 @@ fn history_text_budget_keeps_the_newest_posts() {
     let mut posts: Vec<Post> = (0..5)
         .map(|index| {
             let mut post = post(&format!("p{index}"), "a", index);
-            post.message = "x".repeat(4 * 1024 * 1024).into(); // 4 MiB each
+            post.message = "x".repeat(4 * 1024 * 1024).into();
             post
         })
         .collect();
-    // 5 * 4 MiB = 20 MiB exceeds the 16 MiB budget: the oldest is dropped
-    // until the combined text fits, keeping the newest messages visible.
+
     enforce_text_budget(&mut posts, MAX_HISTORY_TEXT_BYTES);
     assert_eq!(posts.len(), 4);
     assert_eq!(posts.first().unwrap().id, "p1");
@@ -324,18 +322,17 @@ fn tray_unread_state_separates_direct_from_channel_and_group_messages() {
 #[test]
 fn tray_counts_unread_followed_threads() {
     let mut state = state_with_channels();
-    // The server is the only source: a Read answer keeps the icon clean even
-    // if a local thread list still shows unread.
+
     state.apply_event(unread_with_thread(true));
     assert!(state.tray_has_unread());
     state.apply_event(unread_with_thread(false));
     assert!(!state.tray_has_unread());
-    // Before any server answer (`Unknown`), the visible list is a fallback.
+
     state.threads.tray_signal = TraySignal::Unknown;
     state.threads.threads = vec![user_thread("root", "a", 2)];
     state.threads.threads[0].unread_replies = 1;
     assert!(state.tray_has_unread());
-    // Once the server answers, the local list no longer lifts the icon.
+
     state.apply_event(unread_with_thread(false));
     assert!(!state.tray_has_unread());
 }
@@ -439,8 +436,7 @@ fn loaded_system_join_leave_is_dropped_from_unread_count() {
             ..ChannelUnread::default()
         },
     );
-    // Two join/leave messages fall after the read marker; a regular post
-    // and an older system message stay.
+
     state.posts.posts = vec![
         post("regular", "a", 11),
         system_post("join", "a", 12, "system_join_channel"),
@@ -486,10 +482,10 @@ fn realtime_reply_in_inactive_channel_does_not_mark_unread() {
 fn realtime_echo_of_an_existing_post_does_not_mark_unread() {
     let mut state = state_with_channels();
     state.selected_channel = Some("a".to_owned());
-    // `b` already has a post at 20: this is not a new message.
+
     state.apply_realtime_post(post("existing", "b", 20), false);
     assert!(state.unread_for("b").is_none());
-    // A genuinely newer root post still counts.
+
     state.apply_realtime_post(post("new", "b", 21), false);
     assert_eq!(state.unread_for("b").unwrap().msg_count, 1);
 }
@@ -909,7 +905,7 @@ fn membership_system_posts_update_activity_without_marking_unread() {
         .map(|channel| channel.id.as_str())
         .collect::<Vec<_>>();
     assert_eq!(order, vec!["a", "b"]);
-    // A real message still moves the conversation.
+
     state.apply_realtime_post(post("real", "a", 200), false);
     assert_eq!(last_post_at(&state, "a"), 200);
     let order = state
@@ -943,8 +939,7 @@ fn top_level_posts_move_recent_activity_but_thread_replies_do_not() {
         );
     }
     assert_eq!(order(&state), vec!["a", "b"]);
-    // A thread reply must not move a team channel's recent-activity
-    // ordering: it belongs to the thread, not the channel.
+
     state.apply_realtime_post(reply("reply", "root", 150), false);
     assert_eq!(order(&state), vec!["a", "b"]);
     let channel_a = state
@@ -953,7 +948,7 @@ fn top_level_posts_move_recent_activity_but_thread_replies_do_not() {
         .find(|channel| channel.id == "a")
         .unwrap();
     assert_eq!(channel_a.recent_activity_timestamp(), 102);
-    // A real top-level message still moves the conversation.
+
     state.apply_realtime_post(post("real", "a", 200), false);
     assert_eq!(order(&state), vec!["a", "b"]);
     let channel_a = state
@@ -968,8 +963,7 @@ fn direct_conversation_thread_reply_still_moves_recent_activity() {
     let mut state = state_with_channels();
     assert_eq!(state.direct_channels[0].id, "dm");
     assert_eq!(state.direct_channels[0].recent_activity_timestamp(), 5);
-    // In a direct conversation every reply is still a message in that chat,
-    // so it keeps moving the conversation's recent-activity ordering.
+
     let mut dm_reply = reply("dm-reply", "root", 60);
     dm_reply.channel_id = "dm".to_owned().into();
     state.apply_realtime_post(dm_reply, false);
@@ -1005,19 +999,19 @@ fn all_tab_timestamp_uses_server_last_post_at_after_refresh() {
             .unwrap()
             .sort_timestamp()
     };
-    // The "All" ordering uses the refreshed server timestamp directly.
+
     let mut refreshed = channel("a", 300);
     refreshed.total_msg_count = 0;
     refreshed.total_msg_count_root = Some(0);
     state.set_channels(vec![refreshed, channel("b", 20)]);
     assert_eq!(sort_time(&state), 300);
-    // A later server activity timestamp replaces the previous one.
+
     let mut reply_only = channel("a", 350);
     reply_only.total_msg_count = 1;
     reply_only.total_msg_count_root = Some(0);
     state.set_channels(vec![reply_only, channel("b", 20)]);
     assert_eq!(sort_time(&state), 350);
-    // The latest server timestamp is used even if counters are stale.
+
     let mut human_root = channel("a", 400);
     human_root.total_msg_count = 2;
     human_root.total_msg_count_root = Some(1);
@@ -1036,8 +1030,7 @@ fn all_tab_timestamp_uses_server_last_post_at_after_refresh() {
 fn navigation_refresh_preserves_newer_locally_observed_post_for_recent_sort() {
     let mut state = state_with_channels();
     state.apply_realtime_post(post("local", "a", 300), false);
-    // A stale navigation snapshot cannot roll back locally observed post
-    // timestamps used by Recent Activity ordering.
+
     state.set_channels(vec![channel("a", 100), channel("b", 200)]);
     let channel = state
         .channels
@@ -1364,7 +1357,7 @@ fn opening_a_thread_marks_it_read_only_once() {
 fn reopening_a_failed_thread_refreshes_the_read_attempt() {
     let mut state = state_with_channels();
     state.threads.threads = vec![user_thread("t1", "a", 20)];
-    // First open sends the read request, which the server rejects.
+
     state.select_thread(user_thread("t1", "a", 20));
     let action = state.mark_current_thread_read().unwrap();
     assert_eq!(
@@ -1382,11 +1375,9 @@ fn reopening_a_failed_thread_refreshes_the_read_attempt() {
             message: "temporary failure".to_owned(),
         },
     });
-    // The failed timestamp was remembered; a retry on the same open would
-    // be suppressed.
+
     assert!(state.mark_current_thread_read().is_none());
-    // Closing and reopening the thread must lift the stale read marker, so
-    // the read can be attempted (and complete) again.
+
     state.close_thread();
     state.select_thread(user_thread("t1", "a", 20));
     let action = state.mark_current_thread_read();
@@ -1424,8 +1415,7 @@ fn marking_the_only_unread_thread_read_then_server_confirms_clears_the_tray() {
         timestamp: 20,
     });
     assert!(!state.threads.threads[0].is_unread());
-    // The read mark alone does not clear the tray: only the follow-up
-    // combined server poll is authoritative.
+
     assert!(state.tray_has_unread());
     state.apply_event(unread_with_thread(false));
     assert!(
@@ -1436,16 +1426,14 @@ fn marking_the_only_unread_thread_read_then_server_confirms_clears_the_tray() {
 #[test]
 fn tray_signal_follows_the_server_and_is_not_moved_by_local_state() {
     let mut state = state_with_channels();
-    // The visible list is incomplete; once the server says Read the icon is
-    // clean regardless of any stale local unread.
+
     state.threads.threads = vec![user_thread("t1", "a", 20)];
     state.threads.threads_loaded = true;
     state.threads.threads_has_more = true;
     state.threads.tray_signal = TraySignal::Unread;
     state.apply_event(unread_with_thread(false));
     assert!(!state.tray_has_unread());
-    // A later server answer to the unread side flips it back, even if the
-    // local list itself did not change.
+
     state.apply_event(unread_with_thread(true));
     assert!(state.tray_has_unread());
 }
@@ -1466,8 +1454,7 @@ fn complete_threads_reload_does_not_clear_the_signal_without_a_server_answer() {
     ))));
     assert!(state.threads.threads_loaded);
     assert!(!state.threads.threads_has_more);
-    // A forwarded list is not the tray source: the server still has to
-    // confirm whether anything is unread before the signal moves.
+
     assert!(
         state.tray_has_unread(),
         "the tray signal must stay put until the server poll answers"
@@ -1488,8 +1475,7 @@ fn incomplete_threads_reload_leaves_the_tray_signal_with_the_server() {
             total: 5,
         },
     ))));
-    // The list is pageable but that never lifts or clears the signal by
-    // itself; only the server does.
+
     state.threads.tray_signal = TraySignal::Read;
     assert!(!state.tray_has_unread());
     state.threads.tray_signal = TraySignal::Unknown;
@@ -1504,7 +1490,7 @@ fn stale_threads_snapshot_does_not_resurrect_a_read_thread() {
     state.threads.threads = vec![user_thread("t1", "a", 20)];
     state.threads.threads_loaded = true;
     state.threads.threads_has_more = false;
-    // Mark the thread read up to its last reply.
+
     state.select_thread(user_thread("t1", "a", 20));
     let action = state.mark_current_thread_read().unwrap();
     state.apply_event(UiEvent::ThreadMarkedRead {
@@ -1514,9 +1500,7 @@ fn stale_threads_snapshot_does_not_resurrect_a_read_thread() {
             _ => panic!("expected a read-mark action"),
         },
     });
-    // A server refresh that still reports the thread unread races with the
-    // read commit. The local watermark must keep the row read; the `@N`
-    // badge must not flicker back.
+
     let (generation, _) = state.begin_threads_load(true).unwrap();
     state.apply_event(UiEvent::ThreadsLoaded(Ok((
         generation,
@@ -1563,7 +1547,7 @@ fn thread_events_never_request_a_full_unread_poll() {
 fn tray_poll_answer_sets_the_signal_and_stale_answers_are_dropped() {
     let mut state = state_with_channels();
     state.threads.tray_signal = TraySignal::Unread;
-    // Bump the generation so a stale (generation 0) answer is ignored.
+
     let generation = state.begin_tray_threads_refresh();
     assert_eq!(generation, 1);
     let actions = state.apply_event(UiEvent::TrayThreadsUnread(Ok((0, false))));
@@ -1588,7 +1572,7 @@ fn tray_poll_failure_keeps_the_previous_signal_but_unauthorized_expires() {
     let actions = state.apply_event(UiEvent::TrayThreadsUnread(Ok((generation, false))));
     assert!(actions.is_empty());
     assert_eq!(state.threads.tray_signal, TraySignal::Read);
-    // An unauthorized answer expires the session even for the light poll.
+
     let actions = state.apply_event(UiEvent::TrayThreadsUnread(Err(ApiError::Unauthorized)));
     assert_eq!(actions, vec![Action::ExpireSession]);
 }
@@ -1619,11 +1603,10 @@ fn a_refresh_does_not_invalidate_an_older_page_result() {
         state.finish_operation(OperationKind::OlderPosts);
         generation.0
     };
-    // A refresh begins while the older page is in flight: only
-    // `refresh_generation` moves, `data_generation` stays put.
+
     state.begin_refresh_posts();
     assert_eq!(state.data_generation, data_generation);
-    // The older-page result still applies because it matches data_generation.
+
     let actions = state.apply_event(UiEvent::OlderPostsLoaded(Ok((
         data_generation,
         vec![post("older", "a", 10)],
@@ -1644,7 +1627,7 @@ fn a_refresh_result_is_dropped_after_a_channel_switch() {
     let mut state = state_with_channels();
     state.prepare_load_posts("a".to_owned());
     let (data_generation, refresh_generation) = state.begin_refresh_posts();
-    // Switching the channel bumps data_generation, invalidating the refresh.
+
     state.prepare_load_posts("b".to_owned());
     let actions = state.apply_event(UiEvent::PostsRefreshed(Ok((
         data_generation,
@@ -1665,7 +1648,7 @@ fn older_page_availability_gates_history_length() {
     state.posts.can_load_older = true;
     state.posts.posts = vec![post("only", "a", 1)];
     assert!(state.older_posts_available());
-    // A full local history offers no older page.
+
     state.posts.posts = (0..MAX_HISTORY_POSTS)
         .map(|index| post(&format!("p{index}"), "a", index as i64))
         .collect();

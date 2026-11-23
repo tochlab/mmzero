@@ -1,6 +1,3 @@
-//! Attachment downloads: starting the background task and reporting its
-//! result through the header status slot.
-
 use std::path::PathBuf;
 
 use crate::download::DownloadError;
@@ -11,8 +8,6 @@ use super::App;
 
 impl App {
     pub(super) fn start_download(&mut self, file: FileAttachment) {
-        // A second click on the same attachment while it is being saved would
-        // only create a duplicate request and another copy on disk.
         if self.downloads_in_flight.contains_key(&file.id) {
             return;
         }

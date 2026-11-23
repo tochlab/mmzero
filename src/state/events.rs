@@ -61,9 +61,7 @@ pub enum UiEvent {
     ChannelsChanged,
     ThreadsChanged,
     UnreadRefreshed(Result<(u64, UnreadSnapshot), ApiError>),
-    /// Result of the light "any followed thread is unread" poll. Carries the
-    /// `tray_generation` it belongs to so a stale answer cannot clear a fresher
-    /// one (see [`Self::apply_event`]).
+
     TrayThreadsUnread(Result<(u64, bool), ApiError>),
     ReadMarkSucceeded {
         channel_id: String,
@@ -227,8 +225,7 @@ impl AppState {
                 Err(error) => actions.extend(self.handle_api_error(&error)),
             },
             UiEvent::MentionUsersLoaded { .. } => {}
-            // Profiles are cached by the app shell before the event reaches the
-            // state machine; they do not affect the session state.
+
             UiEvent::UserProfileLoaded { .. } => {}
             UiEvent::DirectChatOpened { .. } => {}
             UiEvent::PostsLoaded(result) => match result {
@@ -263,13 +260,8 @@ impl AppState {
             },
             UiEvent::PostSent(result, sent_message, ..) => match result {
                 Ok(post) => {
-                    // Clear only the text that was actually submitted. The user
-                    // may have typed more while the request was in flight, and
-                    // that new text must survive the response.
                     let submitted = |draft: &str| draft.trim() == sent_message;
-                    // The draft belongs to the channel it was typed in. Clear
-                    // that channel's saved draft even when the user switched
-                    // away before the server answered.
+
                     if post.root_id.is_empty()
                         && self
                             .drafts
@@ -340,11 +332,6 @@ impl AppState {
             UiEvent::WebSocketConnected { reconnect } => {
                 self.ws_connected = true;
                 if reconnect {
-                    // Channel totals are only refreshed together with the
-                    // navigation list. Re-reading unread counters from the old
-                    // totals would hide messages that arrived while the socket
-                    // was down, so reload the list first; it requests a fresh
-                    // unread snapshot with the new totals.
                     if self.selected_team.is_some() {
                         actions.push(Action::RefreshNavigation);
                     } else {
@@ -393,11 +380,7 @@ impl AppState {
             UiEvent::UnreadRefreshed(result) => match result {
                 Ok((generation, snapshot)) if generation == self.unread_generation => {
                     let failed_count = snapshot.failed.len();
-                    // The combined unread poll also returns the server's answer
-                    // for "any followed thread is unread". Both it and the light
-                    // tray poll (see `TrayThreadsUnread`) are server answers, so
-                    // the last one to arrive wins. `None` means the thread
-                    // requests all failed, so keep the previous signal.
+
                     let thread_unread = snapshot.thread_unread;
                     self.apply_unread_snapshot(snapshot);
                     self.unread.unread_initialized = true;
@@ -430,8 +413,7 @@ impl AppState {
                 Err(error) if error.is_unauthorized() => {
                     actions.extend(self.handle_api_error(&error));
                 }
-                // A transient failure keeps the previous signal; do not clear a
-                // lit icon because one poll failed.
+
                 Err(_) => {}
             },
             UiEvent::ReadMarkSucceeded {
@@ -478,8 +460,7 @@ impl AppState {
                 error,
             } => {
                 self.unread.pending_read_channels.remove(&channel_id);
-                // Do not retry the same post on every frame if the server
-                // rejects the read mark; a newer message will try again.
+
                 self.unread
                     .last_read_post_by_channel
                     .insert(channel_id, post_id);
@@ -489,12 +470,7 @@ impl AppState {
                 Ok((generation, reset, page)) if generation == self.threads.threads_generation => {
                     let page_len = page.threads.len();
                     let mut incoming = page.threads;
-                    // A read-marked thread may still arrive as unread in a
-                    // server snapshot that predates the read commit (the list
-                    // refresh races with the PUT). Re-apply the local watermark:
-                    // once we have marked a thread read up to its last reply,
-                    // the authoritative state is read even if this page reports
-                    // it as unread.
+
                     for thread in &mut incoming {
                         if let Some(read_at) = self.threads.thread_last_read_at.get(&thread.id)
                             && *read_at >= thread.last_reply_at
@@ -527,10 +503,6 @@ impl AppState {
                     };
                     self.threads.threads_loaded = true;
                     self.threads.threads_load_failed = false;
-                    // The visible list is not the tray signal source: it covers
-                    // only the current team's first page, while the icon comes
-                    // from the combined unread poll across all teams. Local read
-                    // marks never lift the signal; a fresh server poll does.
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -582,11 +554,7 @@ impl AppState {
                         }
                     }
                 }
-                // Marking a thread read does not flip the tray signal itself:
-                // only a fresh server poll (the light tray poll, which the
-                // server answers after this PUT committed) can move
-                // `tray_signal`. The list entries are cleared here so badges
-                // stop showing a count while the server confirms.
+
                 actions.push(Action::RefreshTrayThreads);
             }
             UiEvent::ThreadMarkFailed {
@@ -603,17 +571,15 @@ impl AppState {
                 {
                     unread.all_msg_count = unread.all_msg_count.saturating_add(read.replies);
                 }
-                // Do not retry the same timestamp on every frame.
+
                 self.threads
                     .thread_last_read_at
                     .insert(thread_id, timestamp);
                 actions.extend(self.handle_api_error(&error));
             }
-            // Image cache updates are handled by the app shell before the event
-            // reaches the state machine.
+
             UiEvent::ImageLoaded { .. } => {}
-            // The app handles downloads: it needs the destination path and
-            // may have to expire the session on an unauthorized response.
+
             UiEvent::FileDownloaded { .. } => {}
         }
         actions
@@ -631,9 +597,6 @@ impl AppState {
         self.rebuild_labels_and_sort();
     }
 
-    /// Record the newest post from a freshly loaded latest-history page. The
-    /// official client uses this only as a correction when it exceeds the
-    /// server's `last_post_at`.
     pub(crate) fn set_channel_latest_post_time(
         &mut self,
         channel_id: &str,

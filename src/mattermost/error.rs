@@ -4,12 +4,10 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 use thiserror::Error;
 
-/// Maximum number of retries for idempotent requests.
 pub(crate) const MAX_RETRIES: usize = 2;
-/// Cap on a decoded JSON response body. A hostile or misconfigured server must
-/// not make the client allocate an unbounded buffer for a single response.
+
 pub(crate) const JSON_BODY_LIMIT: usize = 32 * 1024 * 1024;
-/// Cap on an error response body read for the status message.
+
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug, Error)]
@@ -54,9 +52,6 @@ impl ApiError {
         matches!(self, Self::Server { status, .. } if *status == StatusCode::NOT_FOUND)
     }
 
-    /// Mattermost answers with 400/404/501 when a file has no generated
-    /// preview (for example an SVG or a file uploaded before previews were
-    /// generated). In that case the caller can retry with the original file.
     pub fn is_preview_unavailable(&self) -> bool {
         matches!(
             self,
@@ -132,9 +127,6 @@ pub(crate) async fn read_limited(
     .await
 }
 
-/// Reads at most [`ERROR_BODY_LIMIT`] bytes of an error body; an oversized or
-/// unreadable body falls back to the status text (the caller already has the
-/// canonical reason).
 async fn read_error_body(mut response: reqwest::Response) -> String {
     let mut bytes = Vec::new();
     while let Ok(Some(chunk)) = response.chunk().await {

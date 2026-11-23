@@ -1,7 +1,5 @@
 use crate::mattermost::{Channel, Team};
 
-/// Emoji and wording used by the navigation list. Kept free of egui so the
-/// state machine can compute labels once and tests do not need a UI context.
 pub fn team_label(team: &Team) -> &str {
     if team.display_name.is_empty() {
         &team.name
@@ -38,7 +36,6 @@ pub fn channel_display_label(channel: &Channel) -> String {
     }
 }
 
-/// Plural form for "reply" with the number attached (English: "N replies").
 pub fn reply_count_label(count: i64) -> String {
     if count == 1 {
         "1 reply".to_owned()
@@ -47,8 +44,6 @@ pub fn reply_count_label(count: i64) -> String {
     }
 }
 
-/// Human-readable attachment size. Empty string is returned for unknown sizes
-/// so callers can omit the separator entirely.
 pub fn format_file_size(bytes: i64) -> String {
     if bytes <= 0 {
         return String::new();

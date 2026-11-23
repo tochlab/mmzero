@@ -1,9 +1,3 @@
-//! Session lifecycle and outbound requests.
-//!
-//! Everything here either starts a request task (login, channel/history/thread
-//! loads, read receipts, sending a post) or tears the session down. The results
-//! come back as [`UiEvent`]s handled by [`super::events`].
-
 use std::time::Duration;
 
 use crate::mattermost::{ApiClient, ApiError, THREADS_PAGE_SIZE, UserThread};
@@ -12,13 +6,10 @@ use crate::state::{LoginData, OperationKind, UiEvent};
 use super::App;
 use super::events::TaskKind;
 
-/// Several server events can arrive in one burst; refresh the thread list once
-/// after the burst instead of starting a request per event.
 const THREADS_REFRESH_DEBOUNCE: Duration = Duration::from_millis(750);
-/// How long the client waits for the server to confirm logout on exit.
+
 const EXIT_LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
-/// Failed mention-member loads are retried at most once per interval while the
-/// autocomplete stays open, so a transient error does not stick forever.
+
 const MENTION_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
 
 impl App {
@@ -40,8 +31,7 @@ impl App {
         if self.mention_users.is_some() || self.mention_loading {
             return;
         }
-        // A failed load is retried only after a short cooldown, so a persistent
-        // error does not hammer the server while the autocomplete stays open.
+
         if self.mention_error.is_some()
             && self
                 .mention_error_at
@@ -76,10 +66,6 @@ impl App {
         });
     }
 
-    /// Starts a profile lookup for a clicked author. Requests are not registered
-    /// as a replaceable task: several authors can be clicked in quick
-    /// succession, and the bounded cache rejects duplicate lookups. A result
-    /// that arrives after logout is discarded by the session generation check.
     pub(super) fn load_user_profile(&mut self, user_id: String) {
         let Some(api) = self.state.api.clone() else {
             return;
@@ -97,9 +83,7 @@ impl App {
     pub(super) fn login(&mut self) {
         let url = self.state.server_url.clone();
         let username = self.state.username.clone();
-        // Keep the password in the field so a failed attempt can be corrected
-        // without retyping it; it is cleared once the session is established.
-        // The task's copy is zeroized when the future is dropped.
+
         let password = zeroize::Zeroizing::new(self.state.password.clone());
         self.cancel_task(TaskKind::Login);
         let generation = self.state.begin_login();
@@ -110,9 +94,7 @@ impl App {
                 client.login(&username, password.as_str()).await?;
                 events.send(UiEvent::CredentialsAccepted);
                 let teams = client.teams().await?;
-                // Direct conversations are secondary navigation. A failure
-                // there must not prevent a valid login; an expired session is
-                // the only error that has to abort it.
+
                 let direct_channels = match client.direct_channels().await {
                     Ok(channels) => channels,
                     Err(error) if error.is_unauthorized() => return Err(error),
@@ -141,9 +123,7 @@ impl App {
         ] {
             self.cancel_task(kind);
         }
-        // Conversations from the previous team are no longer visible. Let
-        // in-flight loads finish so their textures can be reused, but do not
-        // start queued previews for the old team.
+
         self.images.cancel_queued();
         self.clear_attachments();
         let generation = self.state.prepare_load_channels(team_id.clone());
@@ -169,9 +149,7 @@ impl App {
         if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
             self.focus_composer = true;
         }
-        // Images from the previous conversation that have not started yet are
-        // no longer visible. In-flight loads are allowed to finish so their
-        // textures can be reused when the user returns.
+
         self.images.cancel_queued();
         let generation = self.state.prepare_load_posts(channel_id.clone());
         let events = self.sender();
@@ -224,8 +202,7 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
-        // Check availability before cancelling: a rejected request must not
-        // abort a load that is still in flight.
+
         if !self.state.older_posts_available() {
             return;
         }
@@ -247,9 +224,7 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
-        // Check availability first; `spawn_task` replaces a same-kind task, so
-        // an in-flight thread load already makes `older_thread_available` false
-        // and there is nothing to cancel here.
+
         if !self.state.older_thread_available() {
             return;
         }
@@ -275,8 +250,7 @@ impl App {
         let mut channels = self.state.channels.clone();
         channels.extend(self.state.direct_channels.clone());
         let team_id = self.state.selected_team.clone();
-        // The combined poll covers the tray's thread indicator too: followed
-        // threads span every team, so pass them all.
+
         let all_team_ids = self
             .state
             .teams
@@ -295,12 +269,6 @@ impl App {
         });
     }
 
-    /// The visible threads list is limited to the selected team and one page.
-    /// The tray needs a server-side yes/no across all followed threads, so it
-    /// asks every team (the endpoint also covers DM/GM threads). This is the
-    /// light poll used for thread-related triggers; it must stay separate from
-    /// the full unread snapshot so thread activity does not re-request every
-    /// channel's unread state.
     pub(super) fn refresh_tray_threads(&mut self) {
         let Some(api) = self.state.api.clone() else {
             return;
@@ -366,7 +334,6 @@ impl App {
         });
     }
 
-    /// Coalesces a burst of thread-related realtime events into one refresh.
     pub(super) fn schedule_threads_refresh(&mut self) {
         let now = std::time::Instant::now();
         if self
@@ -379,8 +346,7 @@ impl App {
             self.last_threads_refresh = Some(now);
             self.threads_refresh_due = None;
             self.refresh_threads(true);
-            // The tray's thread indicator is refreshed by the light poll; the
-            // channel counters are untouched by thread activity.
+
             self.refresh_tray_threads();
         }
     }
@@ -405,18 +371,14 @@ impl App {
             return;
         };
         let events = self.sender();
-        // Spawned directly on the runtime, not via `spawn_task`: it is not
-        // registered in `Tasks`, so `tasks.abort_all()` on logout does not stop
-        // it. The task runs to completion, but its event is dropped by the
-        // session-generation check / `api.is_none()` once the session is gone.
+
         self.runtime.spawn(async move {
             match api.mark_thread_read(&team_id, &thread_id, timestamp).await {
                 Ok(()) => events.send(UiEvent::ThreadMarkedRead {
                     thread_id,
                     timestamp,
                 }),
-                // No membership means there is nothing to mark: the thread is
-                // neither followed nor participated in.
+
                 Err(error) if error.is_not_found() => events.send(UiEvent::ThreadMarkedRead {
                     thread_id,
                     timestamp,
@@ -430,8 +392,6 @@ impl App {
         });
     }
 
-    /// Opens a thread from the threads list: switches the central channel to
-    /// the one the thread belongs to, then shows the thread panel.
     pub(super) fn open_thread(&mut self, thread: UserThread) {
         self.profile_card = None;
         let root_id = thread.id.clone();
@@ -443,15 +403,10 @@ impl App {
         self.load_thread(root_id);
     }
 
-    /// Closes an open thread and returns to its owning channel. The navigation
-    /// filter and the search query are deliberately left untouched: opening a
-    /// thread from a filtered list must not discard the user's context.
     pub(super) fn close_thread_view(&mut self) {
         self.state.close_thread();
         self.thread_menu = None;
-        // Replies of the closed thread are no longer on screen. Queued
-        // previews for them would otherwise keep loading while the channel is
-        // shown instead.
+
         self.images.cancel_queued();
     }
 
@@ -466,9 +421,7 @@ impl App {
             return;
         };
         let events = self.sender();
-        // Spawned directly on the runtime, not via `spawn_task` (see
-        // `mark_thread_read`): not aborted on logout, and its completion event
-        // is discarded by the generation check after the session ends.
+
         self.runtime.spawn(async move {
             match api
                 .mark_channel_viewed(&channel_id, previous_channel_id.as_deref())
@@ -486,9 +439,7 @@ impl App {
                 }),
             }
         });
-        // A read request was throttled in state until the next second; repaint
-        // then so a message that arrived during the interval is not left
-        // unmarked while the user is already at the bottom.
+
         self.events.request_repaint_after(Duration::from_secs(1));
     }
 
@@ -529,8 +480,6 @@ impl App {
         });
     }
 
-    /// Drops view state that belongs to the previous account so it cannot leak
-    /// into a later session or leave a stale filter/search hiding the new data.
     pub(super) fn reset_session_ui(&mut self) {
         self.read_markers.clear();
         self.clear_attachments();
@@ -554,7 +503,7 @@ impl App {
             &self.events.ctx,
             eframe::egui::Id::unique(crate::ui::LOGIN_PASSWORD_ID),
         );
-        // Aborting drops the save task; its guard removes the partial file.
+
         for (_, handle) in self.downloads_in_flight.drain() {
             handle.abort();
         }
@@ -574,7 +523,6 @@ impl App {
         self.reset_session_ui();
         if let Some(api) = self.state.api.clone() {
             self.runtime.spawn(async move {
-                // Best effort: the local session is discarded either way.
                 let _ = api.logout().await;
             });
         }
@@ -582,8 +530,6 @@ impl App {
         self.state.set_status("Signed out of Mattermost");
     }
 
-    /// Best-effort session termination when the window is closed. The request
-    /// is given a short deadline so a slow server cannot delay exiting.
     pub(super) fn logout_on_exit(&mut self) {
         let _ = self.realtime_stop.send(true);
         self.tasks.abort_all();
@@ -591,9 +537,7 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
-        // `tokio::time::timeout` builds a timer eagerly, which panics without a
-        // running reactor. Wrap it in an async block so it is constructed lazily
-        // inside `block_on`'s runtime context.
+
         let _ = self
             .runtime
             .block_on(async { tokio::time::timeout(EXIT_LOGOUT_TIMEOUT, api.logout()).await });

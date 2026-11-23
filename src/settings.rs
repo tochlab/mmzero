@@ -29,9 +29,7 @@ pub const MAX_PANEL_PERCENT: f32 = 65.0;
 pub const DEFAULT_NAV_WIDTH_PERCENT: f32 = 21.0;
 const MIN_WINDOW_SIZE: f32 = 320.0;
 const MAX_WINDOW_SIZE: f32 = 20_000.0;
-/// Bounds on a saved window position. Values beyond this are not meaningful
-/// screen coordinates (a minimized window on Windows reports a large negative
-/// position) and are rejected.
+
 const MIN_POSITION: f32 = -16_000.0;
 const MAX_POSITION: f32 = 16_000.0;
 
@@ -88,12 +86,6 @@ impl WindowGeometry {
     }
 }
 
-/// Geometry to remember for the next launch, derived from the live viewport.
-///
-/// A minimized window reports bogus coordinates (a large negative position on
-/// Windows), so its state is skipped. While maximized, the previous
-/// non-maximized size and position are kept so restoring the window does not
-/// pin it to the maximized size.
 pub(crate) fn next_geometry(
     previous: Option<WindowGeometry>,
     current: WindowGeometry,
@@ -148,8 +140,7 @@ pub struct SettingsStore {
     path: Option<PathBuf>,
     ini: Ini,
     last_saved: Option<SettingsValues>,
-    /// Set when the file on disk was damaged; the next save backs it up to
-    /// `<path>.bak` before replacing it.
+
     backup_pending: bool,
 }
 
@@ -203,9 +194,7 @@ impl SettingsStore {
                         store: Self {
                             path: Some(path),
                             ini: Ini::new_cs(),
-                            // Keep the damaged file untouched unless the user
-                            // actually changes something (for example by
-                            // logging in or switching the theme).
+
                             last_saved: Some(SettingsValues::default()),
                             backup_pending: true,
                         },
@@ -306,8 +295,6 @@ impl SettingsStore {
         }
     }
 
-    /// Persists the complete known configuration, preserving unknown sections
-    /// and keys. Returns `true` when the file was actually rewritten.
     pub fn save(&mut self, values: &SettingsValues) -> Result<bool, String> {
         let path = self
             .path
@@ -378,8 +365,7 @@ impl SettingsStore {
             self.last_saved = Some(normalized);
             return Ok(false);
         }
-        // A damaged file is about to be replaced: keep a best-effort copy so
-        // the user can recover keys the parser could not read.
+
         if self.backup_pending {
             self.backup_pending = false;
             let backup = path.with_extension("ini.bak");
@@ -576,8 +562,6 @@ fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         replace_file(&temp_path, path)?;
         #[cfg(unix)]
         if let Ok(directory) = File::open(parent) {
-            // Make the rename durable across power loss. Ignore errors: some
-            // filesystems do not allow syncing a directory handle.
             let _ = directory.sync_all();
         }
         Ok(())
@@ -594,9 +578,6 @@ fn replace_file(source: &Path, target: &Path) -> std::io::Result<()> {
     match fs::rename(source, target) {
         Ok(()) => Ok(()),
         Err(error) => {
-            // std::fs::rename does not replace an existing file on Windows.
-            // Fall back to remove+rename; this is not atomic, so the window in
-            // which settings can be lost is kept as small as possible.
             if target.exists() {
                 fs::remove_file(target)?;
                 fs::rename(source, target)
@@ -913,7 +894,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "key=value\n");
 
         let mut store = loaded.store;
-        // An exit without user changes must not replace the damaged file.
+
         assert!(!store.save(&SettingsValues::default()).unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), "key=value\n");
 
@@ -953,8 +934,7 @@ mod tests {
             "key=value\n",
             "the damaged file must be preserved as a backup"
         );
-        // A healthy file is never backed up: remove the backup from above and
-        // confirm a no-op save does not recreate it.
+
         fs::remove_file(&backup).unwrap();
         let reloaded = SettingsStore::load_from_path(path.clone());
         let mut store = reloaded.store;
@@ -995,11 +975,9 @@ mod tests {
             maximized: true,
         };
 
-        // A minimized window keeps the previous geometry.
         assert_eq!(next_geometry(Some(normal), maximized, true), Some(normal));
         assert_eq!(next_geometry(None, maximized, true), None);
 
-        // While maximized, the non-maximized size and position are remembered.
         assert_eq!(
             next_geometry(Some(normal), maximized, false),
             Some(WindowGeometry {
@@ -1008,7 +986,6 @@ mod tests {
             })
         );
 
-        // A plain resize overwrites the previous geometry.
         assert_eq!(next_geometry(Some(normal), normal, false), Some(normal));
     }
 

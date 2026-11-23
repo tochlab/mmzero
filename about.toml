@@ -1,18 +1,3 @@
-# Configuration for `cargo about` (https://github.com/EmbarkStudios/cargo-about).
-#
-# This single file serves two purposes:
-#   1. CI policy: `cargo about generate --fail` fails when any dependency is
-#      licensed under something not accepted below (so a copyleft license such
-#      as GPL/AGPL cannot slip in unnoticed).
-#   2. Release compliance: the same command renders `THIRD-PARTY-NOTICES.txt`,
-#      which is bundled into the release archives alongside `LICENSE`.
-#
-# `accepted` is a priority list: for a dual-licensed crate such as
-# "MIT OR Apache-2.0" the first matching entry wins, so listing MIT first keeps
-# the redistributed license MIT (which carries no NOTICE obligation) and the
-# Apache-2.0 text below is only pulled in for the few Apache-2.0-only crates
-# (winit, glutin, ...).
-
 accepted = [
     "MIT",
     "Apache-2.0",
@@ -27,27 +12,16 @@ accepted = [
     "MPL-2.0",
     "Unicode-3.0",
     "OFL-1.1",
-    # Not an SPDX license: the Ubuntu Font Licence under which egui's embedded
-    # Ubuntu-Light font is distributed. See the clarification below.
     "Ubuntu-font-1.0",
 ]
 
-# Only the platforms mmzero ships on; crates pulled in solely by cfg() for
-# other platforms are excluded from the notices.
 targets = [
     "x86_64-unknown-linux-gnu",
     "x86_64-pc-windows-msvc",
 ]
 
-# Only what ends up in the shipped binary, not dev-only dependencies.
 ignore-dev-dependencies = true
 
-# egui's `default_fonts` feature embeds several fonts into the binary. The
-# crate's SPDX expression is `(MIT OR Apache-2.0) AND OFL-1.1 AND
-# Ubuntu-font-1.0`, but `Ubuntu-font-1.0` is not a registered SPDX identifier,
-# so we clarify the crate and pin the bundled license texts by checksum. If an
-# eframe upgrade changes any of these files, the checksum mismatch aborts
-# `cargo about generate --fail` and forces a review of the new font licenses.
 [epaint_default_fonts.clarify]
 license = "MIT AND OFL-1.1 AND Ubuntu-font-1.0"
 

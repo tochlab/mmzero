@@ -6,9 +6,7 @@ impl AppState {
             posts: refreshed,
             has_older,
         } = page;
-        // Only root posts count towards the channel's recent-activity time;
-        // thread replies live in threads and would otherwise reorder the
-        // channel around activity that is not part of it.
+
         let newest_post = newest_post_at(&refreshed).filter(|timestamp| {
             refreshed
                 .iter()
@@ -34,13 +32,7 @@ impl AppState {
                     None => (create_at, create_at),
                 })
             });
-        // The refresh contains the newest page. A post inside that page's time
-        // window which is no longer returned was deleted on the server, so drop
-        // it instead of keeping a phantom message until the channel is
-        // reopened. When the page was not full the server returned the whole
-        // history, so missing posts older than the window are gone too. Posts
-        // newer than the window may have arrived while the request was in
-        // flight and are never removed here.
+
         if let Some((oldest, newest)) = window {
             self.posts.posts.retain(|post| {
                 post.create_at > newest
@@ -59,8 +51,6 @@ impl AppState {
                 .iter_mut()
                 .find(|existing| existing.id == post.id)
             {
-                // The server view is newer, but keep the list position until
-                // the sort below runs. This also picks up reply counts.
                 existing.message = post.message;
                 existing.reply_count = post.reply_count;
                 existing.username = post.username;
@@ -139,12 +129,6 @@ impl AppState {
         }
     }
 
-    /// The server reports unread counts that include membership system
-    /// messages. Such messages carry no real content, so once the channel
-    /// history is loaded they are excluded from the local unread counters so
-    /// they neither show a badge nor light up the tray icon. Snapshot filtering
-    /// already did this for small unread windows; skip the subtraction then to
-    /// avoid counting the same system posts twice.
     pub(crate) fn drop_membership_system_posts_from_unread(&mut self, channel_id: &str) {
         let Some(unread) = self.unread.unread.get(channel_id).copied() else {
             return;
@@ -177,8 +161,7 @@ impl AppState {
         let is_own = self.current_user_id() == Some(post.user_id.as_str());
         let is_membership_system_post = post.is_membership_system_post();
         let active_channel = self.selected_channel.as_deref() == Some(channel_id.as_str());
-        // The thread screen keeps its own copy of the root post, so edits have
-        // to reach it even when the root is no longer in the channel history.
+
         if edited && is_root {
             if let Some(root) = self
                 .thread
@@ -246,21 +229,12 @@ impl AppState {
             .find(|channel| channel.id == channel_id)
             && !edited
         {
-            // A post that is not newer than the channel's last known post
-            // is an echo of an existing message (for example a reaction
-            // update), not a new message.
             is_new_post = create_at > channel.last_post_at.max(channel.latest_post_at);
-            // A thread reply does not belong to a team channel: it lives in
-            // the thread and must not move the channel's recent-activity
-            // ordering. Direct conversations are the exception, where every
-            // reply is still a message in that chat.
+
             if is_root || channel.channel_type == "D" {
                 let previous_sort_time = channel.recent_activity_timestamp();
                 channel.last_post_at = channel.last_post_at.max(create_at);
-                // The official client's recent-activity sort considers
-                // every top-level post, including system messages. Keep the
-                // locally observed maximum because channel.last_post_at
-                // from navigation refreshes can lag.
+
                 if create_at > channel.latest_post_at {
                     channel.latest_post_at = create_at;
                 }
@@ -269,12 +243,7 @@ impl AppState {
                 }
             }
         }
-        // Only new root posts mark a channel unread, and the server does not
-        // count the user's own posts as unread.
-        // Replies belong to threads and are surfaced in the threads list, so a
-        // reply in a thread the user does not follow must not light up the
-        // whole channel. Direct messages are the exception: every message in a
-        // DM, including a thread reply, is a message in that conversation.
+
         if !edited && !is_own && is_new_post && !is_membership_system_post {
             if is_root {
                 self.note_unread_post(&channel_id, active_channel);
@@ -285,9 +254,6 @@ impl AppState {
     }
 
     pub(crate) fn note_unread_post(&mut self, channel_id: &str, active_channel: bool) {
-        // An open thread replaces the channel view, so a root message in the
-        // selected channel is still unread even if the channel was scrolled to
-        // the bottom before the thread was opened.
         if active_channel
             && self.window_active
             && self.thread.selected_thread.is_none()
@@ -299,15 +265,11 @@ impl AppState {
             return;
         }
         let entry = self.unread.unread.entry(channel_id.to_owned()).or_default();
-        // The exact counters are reconciled by the next unread refresh. Until
-        // then a local increment is enough to show the indicator.
+
         entry.msg_count = entry.msg_count.saturating_add(1);
         entry.all_msg_count = entry.all_msg_count.saturating_add(1);
     }
 
-    /// A reply in a direct conversation is still a message in that chat. The
-    /// channel badge stays root-only, but the tray icon counts it. Viewing the
-    /// same thread at its latest reply means the message was already seen.
     pub(crate) fn note_direct_reply_unread(&mut self, channel_id: &str, root_id: &str) {
         if self.window_active
             && self.selected_channel.as_deref() == Some(channel_id)
@@ -389,17 +351,14 @@ impl AppState {
             .iter_mut()
             .chain(self.direct_channels.iter_mut())
             .find(|channel| channel.id == channel_id)
+            && (is_root || channel.channel_type == "D")
         {
-            // A thread reply does not move a team channel's recent-activity
-            // ordering; direct conversations still treat every reply as part.
-            if is_root || channel.channel_type == "D" {
-                let previous_sort_time = channel.recent_activity_timestamp();
-                channel.last_post_at = channel.last_post_at.max(create_at);
-                if create_at > channel.latest_post_at {
-                    channel.latest_post_at = create_at;
-                }
-                order_changed = previous_sort_time != channel.recent_activity_timestamp();
+            let previous_sort_time = channel.recent_activity_timestamp();
+            channel.last_post_at = channel.last_post_at.max(create_at);
+            if create_at > channel.latest_post_at {
+                channel.latest_post_at = create_at;
             }
+            order_changed = previous_sort_time != channel.recent_activity_timestamp();
         }
         if order_changed {
             self.rebuild_labels_and_sort();
@@ -415,8 +374,7 @@ impl AppState {
             .map(|post| post.root_id.clone());
         self.posts.posts.retain(|post| post.id != post_id);
         self.thread.thread_posts.retain(|post| post.id != post_id);
-        // A deleted root also deletes its thread; otherwise the list keeps a
-        // row that cannot be opened any more.
+
         let removed_thread = self
             .threads
             .threads
@@ -445,10 +403,6 @@ impl AppState {
     }
 }
 
-/// Drops the oldest posts until the combined `message` text fits `budget`.
-/// Posts are sorted oldest-first, so trimming from the front keeps the newest
-/// messages visible. Called after history grows so a handful of huge messages
-/// cannot make rendering or copying unpredictable.
 pub(crate) fn enforce_text_budget(posts: &mut Vec<Post>, budget: usize) {
     let mut total: usize = posts.iter().map(|post| post.message.len()).sum();
     while total > budget && !posts.is_empty() {

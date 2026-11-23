@@ -1,9 +1,3 @@
-//! Channel history, thread view, composer and message widgets.
-//!
-//! The two central screens share the message card and the scroll rules: history
-//! sticks to the bottom while the user is reading the latest messages, and an
-//! older page keeps the previously visible post in place.
-
 use std::collections::HashMap;
 
 use eframe::egui;
@@ -21,18 +15,15 @@ use super::images::attachment_size;
 use super::navigation::text_input_has_focus;
 use super::profiles::ProfileEntry;
 
-/// Upper bound on attachments in a single composer. The file dialog enforces
-/// the same limit so users learn about it before sending.
 pub(super) const MAX_ATTACHMENTS: usize = 10;
 
-/// What the user asked to do with a message card.
 #[derive(Debug, Clone, PartialEq, Default)]
 enum MessageAction {
     #[default]
     None,
-    /// Open the thread of the message.
+
     OpenThread,
-    /// Show the message context menu at the given pointer position.
+
     ShowThreadMenu {
         pos: egui::Pos2,
         copy_text: Option<String>,
@@ -40,11 +31,11 @@ enum MessageAction {
         message: String,
         can_open_thread: bool,
     },
-    /// Open the attached image in the full-screen viewer.
+
     OpenImage(FileAttachment),
-    /// Save the attached file to the downloads directory.
+
     DownloadFile(FileAttachment),
-    /// Open the profile card for the clicked author.
+
     OpenUserProfile {
         user_id: String,
         anchor: egui::Rect,
@@ -52,8 +43,6 @@ enum MessageAction {
     },
 }
 
-/// State needed to keep a clicked author's profile card open independently of
-/// the mouse position.
 pub(super) struct ProfileCardState {
     user_id: String,
     anchor: egui::Rect,
@@ -61,30 +50,24 @@ pub(super) struct ProfileCardState {
     opened_frame: u64,
 }
 
-/// Open message context menu: the post it belongs to, its channel and where it
-/// is drawn. `fresh` suppresses the outside-click check on the first frame,
-/// because the menu is created by the very click that would close it.
 #[derive(Debug, Clone)]
 pub(super) struct ThreadMenu {
     post_id: String,
     channel_id: String,
-    /// Thread screen where this menu was opened; `None` means channel view.
+
     view_thread_id: Option<String>,
-    /// Selected text to copy, if the message has an active text selection.
+
     copy_text: Option<String>,
-    /// URL under the pointer when the menu was opened on a hyperlink.
+
     copy_link: Option<String>,
-    /// Full message, used when there is no selected text or link.
+
     message: String,
-    /// Whether this message can open a thread from the current screen.
+
     can_open_thread: bool,
     pos: egui::Pos2,
     fresh: bool,
 }
 
-/// Captures egui's settled selectable-label text so it can be offered by the
-/// message context menu. egui exposes the selection text as an output command,
-/// rather than through `LabelSelectionState` itself.
 pub(super) struct SelectionCapture {
     selected_text: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     secondary_click: Option<egui::Pos2>,
@@ -120,10 +103,6 @@ impl egui::Plugin for SelectionCapture {
     }
 
     fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
-        // egui's selectable labels interpret any pointer press as a text
-        // selection gesture. Secondary-button events are removed here to keep
-        // right-clicks from changing selections; app context menus must use
-        // `secondary_click` below for both opening and outside-dismissal.
         self.secondary_click = None;
         for event in &input.events {
             if let egui::Event::PointerButton {
@@ -136,9 +115,7 @@ impl egui::Plugin for SelectionCapture {
                 self.secondary_click = Some(*pos);
             }
         }
-        // egui's label selection treats any pointer press as a possible text
-        // selection gesture. Keep right-click for the app's message menu, but
-        // don't let it move or clear the active text selection.
+
         input.events.retain(|event| {
             !matches!(
                 event,
@@ -179,9 +156,6 @@ fn menu_matches_view(
         && active_thread == menu.view_thread_id.as_deref()
 }
 
-/// Caches measured card heights per post so off-screen cards can be skipped
-/// without losing the scroll position. Cleared whenever the layout inputs
-/// (width, font size, pixel ratio) change.
 #[derive(Default)]
 pub(super) struct HeightCache {
     width_key: u32,
@@ -190,12 +164,9 @@ pub(super) struct HeightCache {
     heights: HashMap<String, (u64, f32)>,
 }
 
-/// Upper bound on cached heights; the map is cleared wholesale when exceeded.
 const MAX_HEIGHT_CACHE_ENTRIES: usize = 8_192;
 
 impl HeightCache {
-    /// Recomputes the layout keys and drops stale heights when any input
-    /// changed. Rounding keeps a sub-pixel resize from clearing the cache.
     fn prepare(&mut self, width: f32, font_size: f32, ppp: f32) {
         let width_key = width.round() as u32;
         let font_key = (font_size * 10.0).round() as u32;
@@ -226,10 +197,6 @@ impl HeightCache {
     }
 }
 
-/// Test-only counters so the culling optimisation can be asserted directly:
-/// egui clips off-screen text at tessellation time, so text-shape counts cannot
-/// distinguish a culled card from a drawn-but-clipped one. `thread_local!`
-/// keeps parallel tests from interfering with each other's counters.
 #[cfg(test)]
 mod cull_stats {
     use std::cell::Cell;
@@ -350,9 +317,6 @@ impl App {
         }
     }
 
-    /// Composer the user is currently looking at: the open thread or the
-    /// selected channel. It is the key both the UI and the file picker use, so
-    /// a selection cannot silently land in a composer that is no longer shown.
     pub(super) fn current_composer_key(&self) -> Option<String> {
         if let Some(root) = self.state.thread.selected_thread.as_deref() {
             let channel = self
@@ -430,8 +394,7 @@ impl App {
         let mut menu_request = None;
         let mut profile_request = None;
         let scroll_anchor = self.state.thread.thread_scroll_anchor_post_id.clone();
-        // Consume the key so nothing else reacts to the same press, and ignore it
-        // while a text field is focused: there `Esc` is left to the editor.
+
         let esc_pressed = !self.profile_card.is_some()
             && !text_input_has_focus(&ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -501,8 +464,7 @@ impl App {
                 .show(ui, |ui| {
                     if let Some(root) = root_post.as_ref() {
                         let own = current_user_id.as_deref() == Some(root.user_id.as_str());
-                        // Already inside the thread: no thread button, but the
-                        // context menu remains available for copying the root.
+
                         match message_card(ui, root, false, own, images, markdown, load_images) {
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
@@ -697,10 +659,6 @@ impl App {
         self.file_dialog.pick_multiple();
     }
 
-    /// Attach an image pasted from the clipboard (Ctrl+V) to the given
-    /// composer, mirroring the file picker path. The image is written to a
-    /// temporary PNG so the existing upload flow can send it like any other
-    /// attachment.
     fn attach_pasted_image(&mut self, ctx: &egui::Context, composer_key: Option<&str>) {
         let Some(key) = composer_key else {
             return;
@@ -727,9 +685,6 @@ impl App {
         }
     }
 
-    /// Drop every pending attachment, deleting pasted-image temporary files
-    /// while leaving the user's own files untouched. Also closes the file
-    /// dialog so a stale picker cannot survive a logout or a team switch.
     pub(super) fn clear_attachments(&mut self) {
         for paths in self.attachments.values() {
             for path in paths {
@@ -739,8 +694,7 @@ impl App {
         self.attachments.clear();
         self.attachment_picker = None;
         self.file_dialog = super::new_file_dialog();
-        // Removing an empty directory is best-effort: it may contain files from
-        // an upload that is still finishing on another thread.
+
         let _ = std::fs::remove_dir(pasted_image_dir());
         ui::reset_composer_panel_height(&self.events.ctx);
     }
@@ -939,9 +893,7 @@ impl App {
         if load_older {
             self.handle_action(Action::LoadOlderPosts);
         }
-        // The flag is consumed by the scroll area only when the history has
-        // been rendered; keep it while the posts are still loading so the
-        // first page also jumps to the latest message.
+
         if jump_to_latest {
             self.state.posts.jump_to_latest = true;
         } else if !posts_empty {
@@ -965,8 +917,7 @@ impl App {
             self.handle_action(Action::LoadThread(post_id));
             return;
         }
-        // Loading an older page keeps the user's current position instead of
-        // re-classifying the view as "at the latest message".
+
         if channel_id.is_some() && !load_older {
             self.state.posts.viewing_latest_messages = reached_latest;
             if reached_latest {
@@ -979,9 +930,6 @@ impl App {
         }
     }
 
-    /// Draws the message context menu and opens the chosen thread. The menu is
-    /// bound to both its channel and the exact screen (channel or thread) that
-    /// opened it, so stale menus disappear when that screen closes.
     pub(super) fn show_thread_context_menu(&mut self, ctx: &egui::Context) {
         if self.thread_menu.as_ref().is_some_and(|menu| {
             let active_channel = self
@@ -1006,8 +954,6 @@ impl App {
 }
 
 impl App {
-    /// Opens the profile card anchored to the clicked author and starts an
-    /// asynchronous lookup when the bounded cache does not already have it.
     pub(super) fn open_user_profile(
         &mut self,
         user_id: String,
@@ -1024,9 +970,6 @@ impl App {
     }
 
     pub(super) fn open_direct_chat(&mut self, user_id: String, author_name: String) {
-        // Bumping the id here also invalidates any create request still in
-        // flight, even on the local-channel fast path: opening an existing DM
-        // must never be undone by a late `channels/direct` response.
         self.direct_chat_request_id = self.direct_chat_request_id.wrapping_add(1);
         let request_id = self.direct_chat_request_id;
         if let Some(channel_id) = self
@@ -1069,12 +1012,6 @@ fn thread_composer_key(channel_id: &str, root_id: &str) -> String {
     format!("thread:{channel_id}:{root_id}")
 }
 
-/// Directory that holds pasted-image attachments for this process.
-///
-/// The name includes a random token so another local user cannot pre-create
-/// the directory and plant symlinks in it. The directory is created with
-/// owner-only permissions; pasted screenshots are private content and must not
-/// be readable by other users of the machine.
 fn pasted_image_dir() -> std::path::PathBuf {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
@@ -1087,11 +1024,6 @@ fn pasted_image_dir() -> std::path::PathBuf {
     .clone()
 }
 
-/// Random token for the pasted-image directory name.
-///
-/// [`std::collections::hash_map::RandomState`] is seeded from the OS, and the
-/// clock and process id make accidental collisions between processes even less
-/// likely.
 fn random_token() -> u64 {
     use std::hash::{BuildHasher as _, Hasher as _};
 
@@ -1106,7 +1038,6 @@ fn random_token() -> u64 {
     hasher.finish()
 }
 
-/// Creates [`pasted_image_dir`] with owner-only permissions.
 fn ensure_pasted_image_dir(dir: &std::path::Path) -> std::io::Result<()> {
     if let Ok(metadata) = std::fs::symlink_metadata(dir) {
         if metadata.file_type().is_dir() {
@@ -1126,16 +1057,12 @@ fn ensure_pasted_image_dir(dir: &std::path::Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-/// Best-effort delete of a pasted-image temporary file. User-selected files are
-/// never touched: only paths under [`pasted_image_dir`] are removed.
 pub(super) fn delete_pasted_image(path: &std::path::Path) {
     if path.starts_with(pasted_image_dir()) {
         let _ = std::fs::remove_file(path);
     }
 }
 
-/// Encode an egui image as PNG bytes. Pasted images are already in memory, so
-/// this is pure CPU work before the file is written.
 fn encode_pasted_image(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
     use image::ImageEncoder as _;
 
@@ -1156,7 +1083,6 @@ fn encode_pasted_image(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-/// Write a pasted image to a temporary PNG and return its path for upload.
 fn save_pasted_image(image: &egui::ColorImage) -> Result<std::path::PathBuf, String> {
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1206,12 +1132,6 @@ fn attachment_chips(ui: &mut egui::Ui, files: &[std::path::PathBuf]) -> Vec<std:
     remove
 }
 
-/// Merges file-picker results into a composer's attachment list.
-///
-/// Only regular files are accepted (the dialog can also return directories).
-/// Duplicates are ignored and [`MAX_ATTACHMENTS`] is enforced. Returns
-/// `(added, skipped)`, where `skipped` counts entries rejected because they
-/// are not files or would exceed the limit.
 pub(super) fn merge_attachments(
     selected: &mut Vec<std::path::PathBuf>,
     paths: &[std::path::PathBuf],
@@ -1236,9 +1156,6 @@ pub(super) fn merge_attachments(
     (added, skipped)
 }
 
-/// Removes the given paths from one composer and deletes its pasted-image
-/// temporary files. Returns `true` when the composer has no attachments left,
-/// so the caller can shrink the composer panel again.
 fn remove_selected_files(
     attachments: &mut HashMap<String, Vec<std::path::PathBuf>>,
     key: &str,
@@ -1268,8 +1185,6 @@ fn remove_selected_files(
 mod attachment_tests {
     use super::*;
 
-    /// Tests that create files in [`pasted_image_dir`] share one process-wide
-    /// directory, so they must not run concurrently.
     static PASTE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn paste_guard() -> std::sync::MutexGuard<'static, ()> {
@@ -1340,7 +1255,6 @@ mod attachment_tests {
         assert_eq!(added, MAX_ATTACHMENTS);
         assert_eq!(skipped, 2);
 
-        // A duplicate is ignored; a directory is reported as skipped.
         let (added, skipped) = merge_attachments(&mut selected, &[paths[0].clone(), dir.clone()]);
         assert_eq!(added, 0);
         assert_eq!(skipped, 1);
@@ -1411,8 +1325,6 @@ mod attachment_tests {
     }
 }
 
-/// Symbol, colour and tooltip of the realtime connection dot. Shared by the
-/// header and the composer so both always tell the same story.
 pub(super) fn connection_dot(
     ui: &egui::Ui,
     ws_connected: bool,
@@ -1437,9 +1349,6 @@ pub(super) fn connection_dot(
     }
 }
 
-/// Always-present status slot next to the composer. A fixed-size dot reserves
-/// space so the input does not jump when the realtime connection drops or
-/// resumes; an explanatory label appears only while disconnected.
 fn connection_indicator_row(ui: &mut egui::Ui, ws_connected: bool, unread_initialized: bool) {
     ui.horizontal(|ui| {
         let (symbol, color, tooltip) = connection_dot(ui, ws_connected, unread_initialized);
@@ -1458,8 +1367,7 @@ fn connection_indicator_row(ui: &mut egui::Ui, ws_connected: bool, unread_initia
     });
 }
 
-/// Renders one message and reports what the user asked to do with it.
-#[allow(clippy::too_many_arguments)] // Independent render caches plus widget flags.
+#[allow(clippy::too_many_arguments)]
 fn message_card(
     ui: &mut egui::Ui,
     post: &Post,
@@ -1470,9 +1378,7 @@ fn message_card(
     load_images: bool,
 ) -> MessageAction {
     let opens_thread = can_open_thread && post.root_id.is_empty();
-    // Message text is made of selectable labels, which sense clicks themselves
-    // and therefore consume a right click. The raw pointer is inspected instead:
-    // a secondary click anywhere on the card belongs to the message.
+
     let secondary_click = context_secondary_click(ui.ctx());
     let mut action = MessageAction::None;
     let mut profile_request = None;
@@ -1522,9 +1428,7 @@ fn message_card(
                         action = MessageAction::DownloadFile(file.clone());
                     }
                 }
-                // A thread that already has replies keeps a visible entry point
-                // with the reply count. An empty thread is opened from the
-                // context menu, so the extra button does not crowd the text.
+
                 if opens_thread
                     && post.reply_count > 0
                     && ui
@@ -1546,7 +1450,7 @@ fn message_card(
             };
         }
     });
-    // An explicit message action takes precedence over opening a profile.
+
     if matches!(action, MessageAction::None)
         && let Some((user_id, anchor, fallback_name)) = profile_request
     {
@@ -1567,9 +1471,6 @@ fn author_global_rect(response: &egui::Response) -> egui::Rect {
         .unwrap_or(response.rect)
 }
 
-/// Draws the click-open profile popup after the message cards have been laid
-/// out. Its state is separate from hover so it stays open while the pointer
-/// moves into the popup.
 pub(super) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
     if app.profile_card.is_none() {
         return;
@@ -1813,19 +1714,12 @@ fn custom_status_text(custom: &CustomStatus) -> String {
     }
 }
 
-/// Grouped mutable render caches passed to the card-drawing path, kept together
-/// so the culling helper does not grow an unwieldy argument list.
 struct CardCaches<'a> {
     images: &'a mut ImageCache,
     markdown: &'a mut MarkdownCache,
     heights: &'a mut HeightCache,
 }
 
-/// Draws a message card, or skips it when it is far outside the visible area
-/// and a cached height is available. The skipped card is replaced by an
-/// `allocate_space` of the same height so the scroll position is preserved.
-/// Posts with image attachments are never culled: their height depends on the
-/// image load state, which changes as textures arrive.
 fn draw_or_cull_card(
     ui: &mut egui::Ui,
     post: &Post,
@@ -1876,11 +1770,6 @@ fn draw_or_cull_card(
     rendered.inner
 }
 
-/// Draws one image attachment and returns true when the user clicked it.
-///
-/// `load_images` is false while the full-screen viewer covers the conversation.
-/// The cards are still laid out behind the modal, so they must not refresh the
-/// LRU or start new downloads until the viewer closes.
 fn image_attachment(
     ui: &mut egui::Ui,
     file: &FileAttachment,
@@ -1891,11 +1780,7 @@ fn image_attachment(
     let available_width = ui.available_width();
     let pixels_per_point = ui.ctx().pixels_per_point();
     let placeholder_size = attachment_size(file, available_width, pixels_per_point);
-    // ScrollArea lays out all cards, so most attachments are outside the
-    // viewport. Only visible cards may refresh the LRU or start downloads;
-    // otherwise a long channel would keep offscreen textures alive and evict
-    // the pictures the user is actually looking at. The full-screen viewer
-    // covers the whole conversation, so cards behind it are not visible either.
+
     let placeholder_rect = egui::Rect::from_min_size(ui.next_widget_position(), placeholder_size);
     let visible = load_images && ui.clip_rect().intersects(placeholder_rect.expand(160.0));
     let mut request = false;
@@ -1908,9 +1793,6 @@ fn image_attachment(
     };
     match slot {
         ImageSlot::Ready(texture) => {
-            // The server preview may be auto-oriented or otherwise differ from
-            // FileInfo dimensions. Sizing by the decoded texture keeps the
-            // aspect ratio correct instead of stretching the picture.
             let [width, height] = texture.size();
             let size = fit_attachment_size(
                 (width as u32, height as u32),
@@ -1927,18 +1809,12 @@ fn image_attachment(
                 .clicked();
         }
         ImageSlot::Failed => {
-            // A failed preview must not make the attachment unclickable: the
-            // original may still load in the viewer. Retry the preview as
-            // well, because the viewer falls back to it while the original is
-            // on the way.
             open = image_placeholder(ui, placeholder_size, "Failed to load image")
                 .on_hover_text(file.display_name())
                 .clicked();
             retry = open;
         }
         ImageSlot::Loading => {
-            // Clicking before the preview arrives should open the viewer
-            // instead of doing nothing while the network is slow.
             open = image_placeholder(ui, placeholder_size, "Loading image…")
                 .on_hover_text(file.display_name())
                 .clicked();
@@ -1962,8 +1838,6 @@ fn image_attachment(
 fn attachment_row(ui: &mut egui::Ui, file: &FileAttachment) -> bool {
     let mut download = false;
     ui.horizontal(|ui| {
-        // Pin the action to the right edge so a long file name is truncated
-        // instead of pushing the button outside the card.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             download = ui
                 .small_button("Download")
@@ -2017,8 +1891,6 @@ fn draw_image_placeholder(ui: &egui::Ui, rect: egui::Rect, text: &str) {
     );
 }
 
-/// Draws the message context menu and returns the post whose thread the user
-/// asked to open. Clears `menu` when the menu is dismissed.
 fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Option<String> {
     let current = menu.as_mut()?;
     let fresh = std::mem::replace(&mut current.fresh, false);
@@ -2079,7 +1951,6 @@ fn thread_context_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Op
 }
 
 fn ctrl_enter_pressed(input: &egui::InputState) -> bool {
-    // `command` is Ctrl on Linux/Windows and Cmd on macOS.
     input.key_pressed(egui::Key::Enter) && input.modifiers.command
 }
 
@@ -2156,7 +2027,6 @@ mod tests {
         assert!(has_text(&texts, "alice-login"));
     }
 
-    /// A rendered text shape: the text itself, its position and its size.
     type RenderedText = (String, egui::Pos2, egui::Vec2);
 
     fn raw_input(events: Vec<egui::Event>) -> egui::RawInput {
@@ -2234,8 +2104,6 @@ mod tests {
         }
     }
 
-    /// Renders one frame of a message card and returns the rendered texts, the
-    /// action the card asked for, and text the app copied to the clipboard.
     fn message_frame(
         ctx: &egui::Context,
         post: &Post,
@@ -2594,9 +2462,6 @@ mod tests {
 
     #[test]
     fn clicking_an_unloaded_image_placeholder_opens_the_viewer() {
-        // The preview may still be downloading, especially on slow links.
-        // Clicking the reserved area must not be a no-op: the viewer can show
-        // its loading state and fetch the original in the meantime.
         let ctx = egui::Context::default();
         let (post, file) = image_post();
         let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
@@ -2810,8 +2675,6 @@ mod tests {
         assert_eq!(action, MessageAction::None);
     }
 
-    /// Regression test: an empty thread has no visible "Open thread" button any
-    /// more, it is only reachable through the message context menu.
     #[test]
     fn an_empty_thread_has_no_open_thread_button() {
         let ctx = egui::Context::default();
@@ -2820,8 +2683,6 @@ mod tests {
         assert_eq!(action, MessageAction::None);
     }
 
-    /// A right click over the message text has to reach the card even though the
-    /// label itself senses clicks for text selection.
     #[test]
     fn right_clicking_the_message_text_requests_the_thread_menu() {
         let ctx = egui::Context::default();
@@ -2934,8 +2795,6 @@ mod tests {
         assert_eq!(copied.as_deref(), Some("Hello"));
     }
 
-    /// Message text stays selectable: dragging over it and pressing Ctrl+C copies
-    /// the selected text.
     #[test]
     fn dragging_over_the_message_text_copies_the_selection() {
         let ctx = egui::Context::default();
@@ -2952,7 +2811,6 @@ mod tests {
         assert_eq!(copied.as_deref(), Some("Hello"));
     }
 
-    /// The reply count button must keep receiving its own left clicks.
     #[test]
     fn the_reply_count_button_opens_the_thread() {
         let ctx = egui::Context::default();
@@ -2979,8 +2837,6 @@ mod tests {
         })
     }
 
-    /// Returns the rendered texts, the thread the menu opened and the text it
-    /// copied.
     fn menu_frame(
         ctx: &egui::Context,
         menu: &mut Option<ThreadMenu>,
@@ -2993,8 +2849,6 @@ mod tests {
         (rendered_texts(&output), opened, copied_text(&output))
     }
 
-    /// The first frame of an `Area` is a sizing pass that paints nothing, so the
-    /// menu has to be shown twice before its content appears.
     fn open_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Vec<RenderedText> {
         menu_frame(ctx, menu, Vec::new());
         menu_frame(ctx, menu, Vec::new()).0
@@ -3084,7 +2938,6 @@ mod tests {
         let texts = open_menu(&ctx, &mut menu);
         let outside = text_rect(&texts, "Open thread").left_top() - egui::vec2(40.0, 40.0);
 
-        // A plain frame must not close the menu.
         menu_frame(&ctx, &mut menu, Vec::new());
         assert!(menu.is_some());
 
@@ -3120,8 +2973,6 @@ mod tests {
             Some("thread-1")
         ));
 
-        // The thread closes, leaving the channel view active. This is the same
-        // screen-ownership check used before drawing the production menu.
         if menu
             .as_ref()
             .is_some_and(|menu| !menu_matches_view(menu, Some("channel-1"), None))
@@ -3151,8 +3002,6 @@ mod tests {
         assert!(menu.is_none(), "Escape must close the menu");
     }
 
-    // --- Off-screen card culling (render-cost optimisation). ---
-
     fn many_posts(count: usize) -> Vec<Post> {
         (0..count)
             .map(|i| {
@@ -3164,8 +3013,6 @@ mod tests {
             .collect()
     }
 
-    /// Renders `posts` once through the culling path and returns the rendered
-    /// texts plus the scroll content height.
     fn render_cull_frame(
         posts: &[Post],
         images: &mut ImageCache,
@@ -3221,7 +3068,6 @@ mod tests {
         let mut markdown = MarkdownCache::default();
         let mut heights = HeightCache::default();
 
-        // First frame: everything is drawn and measured.
         cull_stats::reset();
         let (_, first_height) =
             render_cull_frame(&posts, &mut images, &mut markdown, &mut heights, None);
@@ -3231,7 +3077,6 @@ mod tests {
             "the first frame draws every card, drawn={first_drawn}"
         );
 
-        // Second frame: off-screen cards are culled but the height is unchanged.
         cull_stats::reset();
         let (_, second_height) =
             render_cull_frame(&posts, &mut images, &mut markdown, &mut heights, None);
@@ -3254,10 +3099,8 @@ mod tests {
         let mut markdown = MarkdownCache::default();
         let mut heights = HeightCache::default();
 
-        // Warm the cache so every card has a measured height.
         render_cull_frame(&posts, &mut images, &mut markdown, &mut heights, None);
 
-        // The anchor is the last (far off-screen) card: it must still be drawn.
         cull_stats::reset();
         render_cull_frame(
             &posts,
@@ -3269,8 +3112,7 @@ mod tests {
         let culled = cull_stats::culled();
         let drawn = cull_stats::drawn();
         assert!(culled > 0, "other off-screen cards are still culled");
-        // The anchor card is far off-screen, but must be drawn rather than
-        // culled, so at least the anchor contributes to the drawn count.
+
         assert!(drawn >= 1, "the anchor card must be drawn, drawn={drawn}");
     }
 
@@ -3282,7 +3124,6 @@ mod tests {
         assert_eq!(heights.get("p", 1), Some(40.0));
         assert_eq!(heights.get("p", 2), None, "an edited message re-measures");
 
-        // A layout change (width, font size, or pixel ratio) clears the cache.
         heights.prepare(401.0, 12.0, 1.0);
         assert_eq!(heights.get("p", 1), None);
 

@@ -1,9 +1,3 @@
-//! Download destination and safe attachment file names.
-//!
-//! Downloads are streamed straight to disk. This module owns where they go and
-//! how names are made safe: a server-provided name must never escape the target
-//! directory or overwrite an existing file.
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -11,10 +5,8 @@ use thiserror::Error;
 
 use crate::mattermost::{ApiClient, ApiError, FileAttachment};
 
-/// Hard cap for a downloaded attachment. It is intentionally much larger than
-/// the image limits: documents and archives are ordinary files, not textures.
 pub const DOWNLOAD_BYTES_LIMIT: usize = 1024 * 1024 * 1024;
-/// Keep room for a collision suffix within the usual 255-byte file name limit.
+
 const MAX_FILE_NAME_BYTES: usize = 180;
 const MAX_EXTENSION_BYTES: usize = 32;
 const MAX_NAME_ATTEMPTS: usize = 1_000;
@@ -35,7 +27,6 @@ impl DownloadError {
     }
 }
 
-/// Directory where the OS keeps downloads. `MMZERO_DOWNLOADS` overrides it.
 pub fn downloads_dir() -> Result<PathBuf, DownloadError> {
     downloads_dir_from(
         std::env::var_os("MMZERO_DOWNLOADS").as_deref(),
@@ -71,9 +62,6 @@ fn downloads_dir_from(
     home.map(|home| home.join("Downloads"))
 }
 
-/// Expands a leading `~` and resolves a relative path against the home
-/// directory. An empty value is ignored, so an unset variable cannot silently
-/// turn into the current working directory.
 fn resolve_path(value: &OsStr, home: Option<&Path>) -> Option<PathBuf> {
     if value.is_empty() {
         return None;
@@ -92,8 +80,6 @@ fn resolve_path(value: &OsStr, home: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// Streams one attachment into `dir` and returns the file path. Existing files
-/// are never overwritten: a numeric suffix is added instead.
 pub async fn save_attachment(
     api: &ApiClient,
     file: &FileAttachment,
@@ -109,11 +95,9 @@ pub async fn save_attachment(
         options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            // Downloads are private to the user, like the settings file.
             options.mode(0o600);
         }
-        // The guard is declared before the file handle so the handle is closed
-        // first when an error or cancellation unwinds this future.
+
         let mut pending = PendingDownload::new(path.clone());
         let mut handle = match options.open(&path).await {
             Ok(handle) => handle,
@@ -131,9 +115,6 @@ pub async fn save_attachment(
     ))
 }
 
-/// Removes a partial file when the download errors out or is cancelled (for
-/// example by logout). The file handle is declared after this guard, so it is
-/// closed before the cleanup runs.
 struct PendingDownload {
     path: PathBuf,
     remove_on_drop: bool,
@@ -147,8 +128,6 @@ impl PendingDownload {
         }
     }
 
-    /// The file was created by `create_new`; from now on any drop that is not
-    /// a commit removes it.
     fn arm(&mut self) {
         self.remove_on_drop = true;
     }
@@ -179,10 +158,6 @@ fn attachment_file_name(file: &FileAttachment) -> String {
     }
 }
 
-/// Turns a server-provided name into one safe path component. Path separators,
-/// control characters and characters forbidden on Windows are replaced; the
-/// result is truncated to a filesystem-friendly byte length while keeping the
-/// extension.
 pub fn sanitize_file_name(name: &str) -> String {
     let mut cleaned = String::with_capacity(name.len());
     for ch in name.trim().chars() {
@@ -216,7 +191,6 @@ pub fn sanitize_file_name(name: &str) -> String {
     cleaned
 }
 
-/// Applies a collision suffix: `photo.jpg`, `photo (1).jpg`, ...
 fn candidate_file_name(name: &str, index: usize) -> String {
     if index == 0 {
         return name.to_owned();

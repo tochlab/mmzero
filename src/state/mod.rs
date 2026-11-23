@@ -22,20 +22,14 @@ pub(crate) use unread::{merge_navigation_times, sort_channel_list};
 
 pub const MAX_HISTORY_POSTS: usize = 2_000;
 pub const MAX_THREAD_POSTS: usize = 1_000;
-/// Message shown everywhere a Mattermost session has expired and the user must
-/// sign in again. Kept in one place so every path tells the same story.
+
 pub const SESSION_EXPIRED_MESSAGE: &str =
     "Your Mattermost session has expired. Please sign in again.";
-/// Ceiling on the combined text (bytes of `message`) kept for one channel.
-/// [`MAX_HISTORY_POSTS`] bounds the post count, but a server could still make
-/// individual messages very large; this caps the aggregate so rendering and
-/// copying stay predictable regardless.
+
 pub const MAX_HISTORY_TEXT_BYTES: usize = 16 * 1024 * 1024;
-/// Same idea as [`MAX_HISTORY_TEXT_BYTES`], for the replies of one thread.
+
 pub const MAX_THREAD_TEXT_BYTES: usize = 8 * 1024 * 1024;
-/// Minimum interval between "channel viewed" requests. Realtime messages can
-/// arrive in bursts; without this limit every new message would trigger a
-/// separate request while the user is reading the channel.
+
 const READ_REQUEST_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
@@ -54,18 +48,14 @@ pub struct LoginData {
     pub direct_channels: Vec<Channel>,
 }
 
-/// Channel history: loaded posts and the flags that drive older-page loading,
-/// sticking to the bottom and keeping the scroll anchor while older posts are
-/// prepended.
 pub struct PostsState {
     pub posts: Vec<Post>,
     pub can_load_older: bool,
     pub viewing_latest_messages: bool,
     pub jump_to_latest: bool,
-    /// Post that must stay at the top after older history has been prepended.
+
     pub scroll_anchor_post_id: Option<String>,
-    /// A refresh postponed because the client was busy when realtime
-    /// reconnected.
+
     pub pending_refresh_posts: Option<String>,
 }
 
@@ -82,8 +72,6 @@ impl Default for PostsState {
     }
 }
 
-/// The currently open thread view. It lives independently of the channel
-/// history, keeping its own root post and replies.
 pub struct ThreadState {
     pub selected_thread: Option<String>,
     pub thread_posts: Vec<Post>,
@@ -116,11 +104,6 @@ impl Default for ThreadState {
     }
 }
 
-/// Server-authoritative tray icon signal. Only server responses flip the
-/// states; local state (viewing a channel, marking a thread read) never moves
-/// the signal directly and merely schedules a fresh server poll. `Unknown`
-/// means no server answer has arrived yet this session and is shown with a
-/// local approximation so the icon is not wrong for the very first frames.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TraySignal {
     #[default]
@@ -129,30 +112,23 @@ pub enum TraySignal {
     Unread,
 }
 
-/// Followed threads in the selected team plus the global "any followed thread
-/// is unread" signal used for the tray icon.
 #[derive(Default)]
 pub struct ThreadsState {
     pub threads: Vec<UserThread>,
     pub threads_total: i64,
     pub threads_has_more: bool,
     pub threads_loaded: bool,
-    /// The global "any followed thread on the server is unread" signal, driven
-    /// only by the combined unread poll (`UnreadRefreshed`). Local read marks
-    /// and the visible list never set it directly.
+
     pub tray_signal: TraySignal,
-    /// The last followed-threads request failed, so the list may be incomplete.
+
     pub threads_load_failed: bool,
     pub threads_generation: u64,
-    /// Generation of the light "any followed thread is unread" poll. A stale
-    /// poll answer is dropped so it cannot overwrite a fresher one.
+
     pub tray_generation: u64,
     pub pending_thread_reads: HashSet<String>,
     pub thread_last_read_at: HashMap<String, i64>,
 }
 
-/// Server-derived unread counters and the local read markers that throttle
-/// "channel viewed" requests.
 #[derive(Default)]
 pub struct UnreadState {
     pub unread: HashMap<String, ChannelUnread>,
@@ -160,9 +136,7 @@ pub struct UnreadState {
     pub last_read_post_by_channel: HashMap<String, String>,
     pub pending_read_channels: HashSet<String>,
     pub last_read_request_at: HashMap<String, Instant>,
-    /// Thread replies locally acknowledged by the per-thread read endpoint,
-    /// but not yet covered by the channel's own read watermark. The channel
-    /// unread endpoint still counts these replies until the channel is viewed.
+
     pub thread_read_adjustments: HashMap<String, ThreadReadAdjustment>,
     pub pending_thread_read_adjustments: HashMap<String, ThreadReadAdjustment>,
 }
@@ -193,27 +167,24 @@ pub struct AppState {
     pub draft: String,
     pub drafts: HashMap<String, String>,
 
-    /// Channel history and its scroll/read state.
     pub posts: PostsState,
-    /// The currently open thread view.
+
     pub thread: ThreadState,
-    /// The followed-threads list and per-thread read tracking.
+
     pub threads: ThreadsState,
-    /// Server-derived unread counters and local read markers.
+
     pub unread: UnreadState,
 
     pub status: String,
     pub status_is_error: bool,
     pub busy: bool,
     pub ws_connected: bool,
-    /// Whether the native window is visible, focused, and not minimized. The
-    /// UI refreshes this before processing events each frame.
+
     pub window_active: bool,
 
     pub pending_operations: HashMap<OperationKind, usize>,
     pub data_generation: u64,
-    /// Generation of the latest-page refresh; separate from `data_generation`
-    /// so a refresh does not invalidate an in-flight older-page load.
+
     pub refresh_generation: u64,
     pub unread_generation: u64,
     pub navigation_generation: u64,
@@ -245,8 +216,7 @@ impl AppState {
             status_is_error: false,
             busy: false,
             ws_connected: false,
-            // Keep the state-only API's historical behavior; the UI overwrites
-            // this from viewport state before handling any events.
+
             window_active: true,
             pending_operations: HashMap::new(),
             data_generation: 0,
@@ -287,18 +257,12 @@ impl AppState {
         self.status_is_error = false;
     }
 
-    /// Time until a throttled read request for the current channel may be
-    /// retried. The UI uses it to repaint when a message arrived during the
-    /// throttle interval, so the channel does not stay unread while the user is
-    /// already looking at its latest message.
     pub fn channel_read_retry_delay(&self) -> Option<Duration> {
         let channel_id = self.selected_channel.as_deref()?;
         let elapsed = self.unread.last_read_request_at.get(channel_id)?.elapsed();
         (elapsed < READ_REQUEST_INTERVAL).then(|| READ_REQUEST_INTERVAL - elapsed)
     }
 
-    /// Returns a refresh postponed because the client was busy when realtime
-    /// reconnected. The channel must still be open, otherwise it is dropped.
     pub fn take_pending_refresh_posts(&mut self) -> Option<Action> {
         if self.busy {
             return None;
@@ -321,12 +285,6 @@ impl AppState {
             .any(|channel| channel.id == channel_id && channel.channel_type == "D")
     }
 
-    /// The tray icon distinguishes direct messages from other unread activity:
-    /// DMs include every message, while team channels, group conversations,
-    /// and followed threads share the lower-priority indicator. Channels use
-    /// the live per-server unread snapshot; the thread portion is the
-    /// server-authoritative `TraySignal`, with the locally loaded list as a
-    /// fallback only until the first server answer arrives (`Unknown`).
     pub fn begin_login(&mut self) -> u64 {
         self.login_generation = self.login_generation.wrapping_add(1);
         self.begin_operation(OperationKind::Login);
@@ -363,8 +321,6 @@ impl AppState {
         self.data_generation
     }
 
-    /// Starts a threads refresh; `reset` replaces the list, otherwise the next
-    /// page is appended. Returns the generation and the cursor for the page.
     pub fn begin_threads_load(&mut self, reset: bool) -> Option<(u64, Option<String>)> {
         if !reset && (!self.threads.threads_has_more || self.threads.threads.is_empty()) {
             return None;
@@ -409,7 +365,6 @@ impl AppState {
         self.thread.thread_generation
     }
 
-    /// Whether an older-posts page can be requested right now.
     pub fn older_posts_available(&self) -> bool {
         self.posts.can_load_older
             && self.posts.posts.len() < MAX_HISTORY_POSTS
@@ -429,7 +384,6 @@ impl AppState {
         Some((self.data_generation, channel_id, oldest))
     }
 
-    /// Whether an older-thread page can be requested right now.
     pub fn older_thread_available(&self) -> bool {
         self.thread.can_load_older_thread
             && self.thread.thread_posts.len() < MAX_THREAD_POSTS
@@ -461,8 +415,6 @@ impl AppState {
         ))
     }
 
-    /// Starts a latest-page refresh and returns the data and refresh
-    /// generations the response must match.
     pub fn begin_refresh_posts(&mut self) -> (u64, u64) {
         self.refresh_generation = self.refresh_generation.wrapping_add(1);
         (self.data_generation, self.refresh_generation)
@@ -479,7 +431,6 @@ impl AppState {
         self.unread_generation
     }
 
-    /// Starts a light tray poll and returns its generation.
     pub fn begin_tray_threads_refresh(&mut self) -> u64 {
         self.threads.tray_generation = self.threads.tray_generation.wrapping_add(1);
         self.threads.tray_generation
@@ -498,17 +449,13 @@ impl AppState {
         self.thread.thread_draft.clear();
     }
 
-    /// Opens a thread chosen in the threads list. The channel that owns the
-    /// thread is remembered so replies go to the right place.
     pub fn select_thread(&mut self, thread: UserThread) {
         self.thread.thread_generation = self.thread.thread_generation.wrapping_add(1);
         self.thread.selected_thread = Some(thread.id.clone());
         self.thread.thread_channel_id = Some(thread.post.channel_id.to_string());
         self.thread.thread_last_reply_at = thread.last_reply_at.max(thread.post.create_at);
         let mut root = thread.post;
-        // The thread list keeps the reply count next to the root post; the
-        // embedded post does not always repeat it, so the screen would show
-        // "0 ответов" until the first reply arrives.
+
         root.reply_count = root.reply_count.max(thread.reply_count);
         self.thread.thread_root_post = Some(root);
         self.thread.thread_posts.clear();
@@ -516,9 +463,7 @@ impl AppState {
         self.thread.thread_viewing_latest = true;
         self.thread.thread_jump_to_latest = true;
         self.thread.thread_draft.clear();
-        // Opening a thread again offers a fresh chance to mark it read. A
-        // previously failed read must not block the next attempt forever (the
-        // timestamp is recorded again after a successful mark).
+
         self.threads.thread_last_read_at.remove(&thread.id);
     }
 
@@ -541,9 +486,7 @@ impl AppState {
         self.thread.thread_viewing_latest = true;
         self.thread.thread_jump_to_latest = true;
         self.thread.thread_draft.clear();
-        // Opening a thread again offers a fresh chance to mark it read. A
-        // previously failed read must not block the next attempt forever (the
-        // timestamp is recorded again after a successful mark).
+
         self.threads.thread_last_read_at.remove(&root_id);
     }
 
