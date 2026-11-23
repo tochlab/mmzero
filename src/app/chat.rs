@@ -351,7 +351,7 @@ impl App {
             return;
         }
         let Some(channel_id) = self.state.selected_channel.clone() else {
-            self.state.close_pinned();
+            self.state.reset_pinned();
             return;
         };
         let width = pinned_panel_width(ui.ctx().content_rect().width());
@@ -496,8 +496,7 @@ impl App {
                 });
         }
         if close {
-            self.cancel_task(TaskKind::Pinned);
-            self.state.close_pinned();
+            self.state.hide_pinned();
             return;
         }
         if retry {
@@ -934,14 +933,14 @@ impl App {
         let latest_loaded = self.state.posts.latest_loaded;
         let viewing_latest = self.state.posts.viewing_latest_messages && latest_loaded;
         let focus_post_id = self.state.posts.focus_post_id.clone();
-        let pinned_open = self.state.pinned.open
+        let pinned_known = self.state.pinned.loaded
             && self.state.pinned.channel_id.as_deref() == channel_id.as_deref();
-        let pinned_count = if pinned_open {
+        let pinned_count = if pinned_known {
             self.state.pinned.posts.len()
         } else {
             0
         };
-        let pinned_loading = pinned_open && self.state.pinned.loading;
+        let show_pinned = pinned_known && pinned_count > 0;
         let current_user_id = self.state.current_user_id().map(str::to_owned);
         let posts = &self.state.posts.posts;
         let posts_empty = posts.is_empty();
@@ -965,18 +964,13 @@ impl App {
 
             ui.horizontal(|ui| {
                 ui.heading(&label);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let pinned_label = if pinned_loading {
-                        "📌 Pinned…".to_owned()
-                    } else if pinned_count > 0 {
-                        format!("📌 Pinned ({pinned_count})")
-                    } else {
-                        "📌 Pinned".to_owned()
-                    };
-                    if ui.button(pinned_label).clicked() {
-                        toggle_pinned = true;
-                    }
-                });
+                if show_pinned {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(format!("📌 Pinned ({pinned_count})")).clicked() {
+                            toggle_pinned = true;
+                        }
+                    });
+                }
             });
             ui.separator();
 

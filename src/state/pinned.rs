@@ -22,7 +22,11 @@ impl AppState {
                 posts.sort_by_key(|post| Reverse(post.create_at));
                 posts.truncate(MAX_PINNED_POSTS);
                 self.pinned.posts = posts;
+                self.pinned.loaded = true;
                 self.pinned.failed = false;
+                if self.pinned.posts.is_empty() {
+                    self.pinned.open = false;
+                }
                 Vec::new()
             }
             Err(error) => {

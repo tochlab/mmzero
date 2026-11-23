@@ -393,9 +393,7 @@ impl AppState {
                         actions.push(Action::RefreshUnread);
                     }
                     actions.push(Action::RefreshThreads);
-                    if self.pinned.open
-                        && let Some(channel_id) = self.pinned.channel_id.clone()
-                    {
+                    if let Some(channel_id) = self.pinned.channel_id.clone() {
                         actions.push(Action::LoadPinned { channel_id });
                     }
                 }
@@ -422,9 +420,10 @@ impl AppState {
                 self.set_status(format!("Realtime: {message}"));
             }
             UiEvent::WebSocketPost { post, edited } => {
+                let known_pinned = self.pinned.posts.iter().any(|pinned| pinned.id == post.id);
                 let refresh_pinned = edited
-                    && self.pinned.open
-                    && self.pinned.channel_id.as_deref() == Some(post.channel_id.as_str());
+                    && self.pinned.channel_id.as_deref() == Some(post.channel_id.as_str())
+                    && (self.pinned.open || post.is_pinned != known_pinned);
                 let channel_id = post.channel_id.to_string();
                 self.apply_realtime_post(post, edited);
                 if refresh_pinned {
@@ -435,7 +434,12 @@ impl AppState {
                 post_id,
                 channel_id,
             } => {
+                let refresh_pinned = self.pinned.channel_id.as_deref() == Some(channel_id.as_str())
+                    && self.pinned.posts.iter().any(|post| post.id == post_id);
                 self.remove_post(&post_id, &channel_id);
+                if refresh_pinned {
+                    actions.push(Action::LoadPinned { channel_id });
+                }
             }
             UiEvent::UserAdded { user_id } | UiEvent::UserRemoved { user_id } => {
                 if self.current_user_id() == Some(user_id.as_str()) {
@@ -490,9 +494,7 @@ impl AppState {
                         } else {
                             "Message unpinned"
                         });
-                        if self.pinned.open
-                            && self.pinned.channel_id.as_deref() == Some(channel_id.as_str())
-                        {
+                        if self.pinned.channel_id.as_deref() == Some(channel_id.as_str()) {
                             actions.push(Action::LoadPinned { channel_id });
                         }
                     }

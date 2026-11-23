@@ -148,6 +148,7 @@ pub struct PinnedState {
     pub channel_id: Option<String>,
     pub posts: Vec<Post>,
     pub loading: bool,
+    pub loaded: bool,
     pub failed: bool,
     pub generation: u64,
     pub pending: HashSet<String>,
@@ -283,8 +284,16 @@ impl AppState {
         self.is_known_channel(channel_id) && self.unread.pending_mute.insert(channel_id.to_owned())
     }
 
-    pub fn close_pinned(&mut self) {
+    pub fn reset_pinned(&mut self) {
         self.pinned = PinnedState::default();
+    }
+
+    pub fn hide_pinned(&mut self) {
+        self.pinned.open = false;
+    }
+
+    pub fn open_pinned(&mut self) {
+        self.pinned.open = true;
     }
 
     pub fn begin_pinned_load(&mut self, channel_id: &str) -> Option<u64> {
@@ -293,8 +302,8 @@ impl AppState {
         }
         if self.pinned.channel_id.as_deref() != Some(channel_id) {
             self.pinned.posts.clear();
+            self.pinned.loaded = false;
         }
-        self.pinned.open = true;
         self.pinned.channel_id = Some(channel_id.to_owned());
         self.pinned.loading = true;
         self.pinned.failed = false;
@@ -390,7 +399,7 @@ impl AppState {
         self.posts.latest_loaded = true;
         self.posts.focus_post_id = None;
         self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
-        self.close_pinned();
+        self.reset_pinned();
         self.channels.clear();
         self.unread.unread.clear();
         self.unread.unread_initialized = false;
@@ -435,15 +444,14 @@ impl AppState {
             self.previous_channel = previous;
         }
         self.close_thread();
-        if self.pinned.open {
-            if self.pinned.channel_id.as_deref() != Some(channel_id.as_str()) {
-                self.pinned.posts.clear();
-                self.pinned.loading = false;
-                self.pinned.failed = false;
-                self.pinned.generation = self.pinned.generation.wrapping_add(1);
-            }
-            self.pinned.channel_id = Some(channel_id.clone());
+        if self.pinned.channel_id.as_deref() != Some(channel_id.as_str()) {
+            self.pinned.posts.clear();
+            self.pinned.loaded = false;
+            self.pinned.loading = false;
+            self.pinned.failed = false;
+            self.pinned.generation = self.pinned.generation.wrapping_add(1);
         }
+        self.pinned.channel_id = Some(channel_id.clone());
         self.selected_channel = Some(channel_id);
         self.data_generation = self.data_generation.wrapping_add(1);
         self.posts.posts.clear();

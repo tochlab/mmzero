@@ -524,7 +524,8 @@ fn pinned_posts_are_sorted_newest_first() {
         Ok(vec![post("old", "a", 10), post("new", "a", 20)]),
     );
     assert!(actions.is_empty());
-    assert!(state.pinned.open);
+    assert!(!state.pinned.open);
+    assert!(state.pinned.loaded);
     assert_eq!(state.pinned.channel_id.as_deref(), Some("a"));
     assert_eq!(
         state
@@ -535,6 +536,44 @@ fn pinned_posts_are_sorted_newest_first() {
             .collect::<Vec<_>>(),
         vec!["new", "old"]
     );
+}
+#[test]
+fn empty_pinned_list_hides_the_panel_but_remembers_the_result() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.pinned.open = true;
+    let generation = state.begin_pinned_load("a").unwrap();
+    let actions = state.apply_pinned_posts(generation, "a", Ok(Vec::new()));
+    assert!(actions.is_empty());
+    assert!(!state.pinned.open);
+    assert!(state.pinned.loaded);
+    assert!(state.pinned.posts.is_empty());
+}
+#[test]
+fn hiding_pinned_keeps_loaded_metadata_for_the_header_button() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.pinned.open = true;
+    let generation = state.begin_pinned_load("a").unwrap();
+    state.apply_pinned_posts(generation, "a", Ok(vec![post("pinned", "a", 10)]));
+    state.hide_pinned();
+    assert!(!state.pinned.open);
+    assert!(state.pinned.loaded);
+    assert_eq!(state.pinned.posts.len(), 1);
+}
+#[test]
+fn switching_channels_clears_pinned_metadata_until_it_is_reloaded() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.pinned.open = true;
+    state.pinned.loaded = true;
+    state.pinned.channel_id = Some("a".to_owned());
+    state.pinned.posts = vec![post("pinned", "a", 10)];
+    state.prepare_load_posts("b".to_owned());
+    assert!(state.pinned.open);
+    assert!(!state.pinned.loaded);
+    assert!(state.pinned.posts.is_empty());
+    assert_eq!(state.pinned.channel_id.as_deref(), Some("b"));
 }
 #[test]
 fn unpinning_updates_loaded_posts_and_refreshes_the_pinned_list() {

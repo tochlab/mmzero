@@ -156,11 +156,8 @@ impl App {
         }
 
         self.images.cancel_queued();
-        let pinned_open = self.state.pinned.open;
         let generation = self.state.prepare_load_posts(channel_id.clone());
-        if pinned_open {
-            self.load_pinned(channel_id.clone());
-        }
+        self.load_pinned(channel_id.clone());
         let events = self.sender();
         self.spawn_task(TaskKind::Posts, async move {
             let result = api.posts(&channel_id).await.map(|page| (generation, page));
@@ -277,11 +274,15 @@ impl App {
         if self.state.pinned.open
             && self.state.pinned.channel_id.as_deref() == Some(channel_id.as_str())
         {
-            self.cancel_task(TaskKind::Pinned);
-            self.state.close_pinned();
+            self.state.hide_pinned();
             return;
         }
-        self.load_pinned(channel_id);
+        let known = self.state.pinned.channel_id.as_deref() == Some(channel_id.as_str())
+            && (self.state.pinned.loaded || self.state.pinned.loading);
+        self.state.open_pinned();
+        if !known {
+            self.load_pinned(channel_id);
+        }
     }
 
     pub(super) fn load_pinned(&mut self, channel_id: String) {
