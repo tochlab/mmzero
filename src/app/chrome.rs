@@ -222,9 +222,9 @@ impl App {
 }
 
 pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
-    let mut visuals = match theme {
-        Theme::Dark => egui::Visuals::dark(),
-        Theme::Light => egui::Visuals::light(),
+    let (egui_theme, mut visuals) = match theme {
+        Theme::Dark => (egui::Theme::Dark, egui::Visuals::dark()),
+        Theme::Light => (egui::Theme::Light, egui::Visuals::light()),
     };
     visuals.window_corner_radius = egui::CornerRadius::same(10);
     visuals.menu_corner_radius = egui::CornerRadius::same(8);
@@ -248,15 +248,20 @@ pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
     } else {
         egui::Color32::from_rgb(38, 130, 190)
     };
-    ctx.set_visuals(visuals);
+    // eframe reports the operating-system theme to egui. Selecting only the
+    // visuals changes the current palette temporarily, but the next egui pass
+    // can switch back to the system-selected style. Store the user's explicit
+    // preference as well, and customize the style for that theme directly.
+    ctx.set_theme(egui_theme);
+    ctx.set_visuals_of(egui_theme, visuals);
 }
 
 pub(super) fn install_navigation_fonts(ctx: &egui::Context) {
-    let mut style = (*ctx.global_style()).clone();
-    style.spacing.item_spacing = egui::vec2(6.0, 5.0);
-    style.spacing.button_padding = egui::vec2(8.0, 5.0);
-    style.spacing.interact_size.y = style.spacing.interact_size.y.max(30.0);
-    ctx.set_global_style(style);
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(6.0, 5.0);
+        style.spacing.button_padding = egui::vec2(8.0, 5.0);
+        style.spacing.interact_size.y = style.spacing.interact_size.y.max(30.0);
+    });
 }
 
 pub(super) fn apply_font_size(ctx: &egui::Context, size: f32) {
@@ -264,19 +269,20 @@ pub(super) fn apply_font_size(ctx: &egui::Context, size: f32) {
         return;
     }
     let size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
-    let mut style = (*ctx.global_style()).clone();
-    let base_size = style
-        .text_styles
-        .get(&egui::TextStyle::Body)
-        .map(|font_id| font_id.size)
-        .unwrap_or(DEFAULT_FONT_SIZE);
-    if base_size <= 0.0 {
-        return;
-    }
-    for font_id in style.text_styles.values_mut() {
-        font_id.size = font_id.size * size / base_size;
-    }
-    ctx.set_global_style(style);
+    ctx.all_styles_mut(|style| {
+        let base_size = style
+            .text_styles
+            .get(&egui::TextStyle::Body)
+            .map(|font_id| font_id.size)
+            .unwrap_or(DEFAULT_FONT_SIZE);
+        if !base_size.is_finite() || base_size <= 0.0 {
+            return;
+        }
+        let scale = size / base_size;
+        for font_id in style.text_styles.values_mut() {
+            font_id.size *= scale;
+        }
+    });
 }
 
 fn has_unsupported_scheme(url: &str) -> bool {
@@ -291,6 +297,36 @@ fn has_unsupported_scheme(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apply_theme_overrides_system_theme_preference() {
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::Theme::Light);
+
+        apply_theme(&ctx, Theme::Dark);
+
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        assert!(ctx.global_style().visuals.dark_mode);
+
+        apply_theme(&ctx, Theme::Light);
+
+        assert_eq!(ctx.theme(), egui::Theme::Light);
+        assert!(!ctx.global_style().visuals.dark_mode);
+    }
+
+    #[test]
+    fn font_size_is_applied_to_both_theme_styles() {
+        let ctx = egui::Context::default();
+
+        apply_font_size(&ctx, 18.0);
+        apply_theme(&ctx, Theme::Light);
+        apply_font_size(&ctx, 20.0);
+
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let style = ctx.style_of(theme);
+            assert_eq!(style.text_styles[&egui::TextStyle::Body].size, 20.0);
+        }
+    }
 
     #[test]
     fn unsupported_schemes_are_flagged() {
