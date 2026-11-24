@@ -242,6 +242,27 @@ impl FileAttachment {
 pub struct PostMetadata {
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub files: Vec<FileAttachment>,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub reactions: Vec<Reaction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Reaction {
+    #[serde(default)]
+    pub user_id: SharedString,
+    #[serde(default)]
+    pub post_id: SharedString,
+    #[serde(default)]
+    pub emoji_name: String,
+    #[serde(default)]
+    pub create_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CustomEmoji {
+    pub id: SharedString,
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

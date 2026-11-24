@@ -1078,7 +1078,13 @@ fn login_opens_the_saved_team_when_the_user_still_belongs_to_it() {
         generation,
         result: Ok(data),
     });
-    assert_eq!(actions, vec![Action::LoadChannels("b".to_owned())]);
+    assert_eq!(
+        actions,
+        vec![
+            Action::LoadChannels("b".to_owned()),
+            Action::LoadCustomEmoji
+        ]
+    );
 }
 #[test]
 fn login_falls_back_to_the_first_team_when_the_saved_one_is_gone() {
@@ -1094,7 +1100,13 @@ fn login_falls_back_to_the_first_team_when_the_saved_one_is_gone() {
         generation,
         result: Ok(data),
     });
-    assert_eq!(actions, vec![Action::LoadChannels("a".to_owned())]);
+    assert_eq!(
+        actions,
+        vec![
+            Action::LoadChannels("a".to_owned()),
+            Action::LoadCustomEmoji
+        ]
+    );
 }
 #[test]
 fn unauthorized_error_resets_session_and_requests_stop() {
@@ -2065,4 +2077,196 @@ fn api_errors_set_the_explicit_error_status_flag() {
     })));
     assert!(state.status_is_error);
     assert!(state.status.contains("boom"));
+}
+
+fn with_current_user(state: &mut AppState, user_id: &str) {
+    state.api = Some(
+        ApiClient::for_test(
+            url::Url::parse("http://localhost/api/v4/").unwrap(),
+            crate::mattermost::Timeouts {
+                connect: Duration::from_secs(1),
+                read: Duration::from_secs(1),
+                request: Duration::from_secs(1),
+                preview_total: Duration::from_secs(1),
+                original_total: Duration::from_secs(1),
+                upload_total: Duration::from_secs(1),
+            },
+        )
+        .unwrap()
+        .with_user_id_for_test(user_id),
+    );
+}
+
+#[test]
+fn reactions_reach_every_loaded_copy_of_a_post_without_duplicates() {
+    let mut state = state_with_channels();
+    state.posts.posts = vec![post("p1", "a", 1)];
+    state.thread.thread_posts = vec![reply("r1", "p1", 2)];
+    state.thread.thread_root_post = Some(post("p1", "a", 1));
+    state.pinned.posts = vec![post("p1", "a", 1)];
+
+    let reaction = Reaction {
+        user_id: "u1".into(),
+        post_id: "p1".into(),
+        emoji_name: "+1".to_owned(),
+        create_at: 5,
+    };
+    assert!(state.apply_reaction(&reaction, true));
+    assert_eq!(state.posts.posts[0].metadata.reactions.len(), 1);
+    assert_eq!(
+        state
+            .thread
+            .thread_root_post
+            .as_ref()
+            .unwrap()
+            .metadata
+            .reactions
+            .len(),
+        1
+    );
+    assert_eq!(state.pinned.posts[0].metadata.reactions.len(), 1);
+    assert!(!state.apply_reaction(&reaction, true));
+
+    let reply_reaction = Reaction {
+        post_id: "r1".into(),
+        ..reaction.clone()
+    };
+    assert!(state.apply_reaction(&reply_reaction, true));
+    assert_eq!(state.thread.thread_posts[0].metadata.reactions.len(), 1);
+    assert_eq!(state.posts.posts[0].metadata.reactions.len(), 1);
+
+    assert!(state.apply_reaction(&reaction, false));
+    assert!(state.posts.posts[0].metadata.reactions.is_empty());
+    assert!(
+        state
+            .thread
+            .thread_root_post
+            .as_ref()
+            .unwrap()
+            .metadata
+            .reactions
+            .is_empty()
+    );
+    assert!(!state.apply_reaction(&reaction, false));
+}
+
+#[test]
+fn own_reactions_are_detected_across_views() {
+    let mut state = state_with_channels();
+    with_current_user(&mut state, "me");
+    state.posts.posts = vec![post("p1", "a", 1)];
+    state.pinned.posts = vec![post("p2", "a", 1)];
+
+    let mine = Reaction {
+        user_id: "me".into(),
+        post_id: "p1".into(),
+        emoji_name: "smile".to_owned(),
+        create_at: 1,
+    };
+    state.apply_reaction(&mine, true);
+    assert!(state.has_own_reaction("p1", "smile"));
+    assert!(!state.has_own_reaction("p1", "+1"));
+    assert!(!state.has_own_reaction("missing", "smile"));
+
+    let other = Reaction {
+        user_id: "someone".into(),
+        ..mine
+    };
+    state.apply_reaction(&other, true);
+    assert!(state.has_own_reaction("p1", "smile"));
+}
+
+#[test]
+fn reaction_toggles_are_pending_until_their_request_finishes() {
+    let mut state = state_with_channels();
+    assert!(state.begin_reaction_toggle("p1", "smile"));
+    assert!(!state.begin_reaction_toggle("p1", "smile"));
+    assert!(state.begin_reaction_toggle("p1", "+1"));
+    state.finish_reaction_toggle("p1", "smile");
+    assert!(state.begin_reaction_toggle("p1", "smile"));
+}
+
+#[test]
+fn custom_emoji_loads_replace_the_list_and_sort_names() {
+    let mut state = state_with_channels();
+    let generation = state.custom_emoji.begin_load().unwrap();
+    let emojis = vec![
+        CustomEmoji {
+            id: "z".into(),
+            name: "zebra".to_owned(),
+        },
+        CustomEmoji {
+            id: "a".into(),
+            name: "alpha".to_owned(),
+        },
+    ];
+    let actions = state.apply_event(UiEvent::CustomEmojiLoaded {
+        generation,
+        result: Ok(emojis),
+    });
+    assert!(actions.is_empty());
+    assert!(state.custom_emoji.loaded);
+    assert!(!state.custom_emoji.loading);
+    assert_eq!(state.custom_emoji.names(), ["alpha", "zebra"]);
+    assert_eq!(state.custom_emoji.get("zebra").unwrap().id, "z");
+    assert_eq!(state.custom_emoji.search("ze").len(), 1);
+}
+
+#[test]
+fn stale_custom_emoji_responses_are_ignored() {
+    let mut state = state_with_channels();
+    let first = state.custom_emoji.begin_load().unwrap();
+    state.custom_emoji.loaded(
+        first,
+        vec![CustomEmoji {
+            id: "one".into(),
+            name: "one".to_owned(),
+        }],
+    );
+    let second = state.custom_emoji.begin_load().unwrap();
+    assert!(!state.custom_emoji.loaded(
+        first,
+        vec![CustomEmoji {
+            id: "stale".into(),
+            name: "stale".to_owned(),
+        }],
+    ));
+    assert!(state.custom_emoji.loaded(
+        second,
+        vec![CustomEmoji {
+            id: "two".into(),
+            name: "two".to_owned(),
+        }],
+    ));
+    assert!(state.custom_emoji.get("stale").is_none());
+    assert!(state.custom_emoji.get("one").is_none());
+    assert!(state.custom_emoji.get("two").is_some());
+}
+
+#[test]
+fn realtime_custom_emoji_additions_become_available() {
+    let mut state = state_with_channels();
+    state.apply_event(UiEvent::CustomEmojiAdded(CustomEmoji {
+        id: "emoji-id".into(),
+        name: "parrot".to_owned(),
+    }));
+    assert_eq!(state.custom_emoji.get("parrot").unwrap().id, "emoji-id");
+    assert_eq!(state.custom_emoji.names(), ["parrot"]);
+}
+
+#[test]
+fn custom_emoji_failures_keep_the_previous_list() {
+    let mut state = state_with_channels();
+    let generation = state.custom_emoji.begin_load().unwrap();
+    state.custom_emoji.loaded(
+        generation,
+        vec![CustomEmoji {
+            id: "one".into(),
+            name: "one".to_owned(),
+        }],
+    );
+    let generation = state.custom_emoji.begin_load().unwrap();
+    assert!(state.custom_emoji.failed(generation));
+    assert!(state.custom_emoji.loaded);
+    assert!(state.custom_emoji.get("one").is_some());
 }

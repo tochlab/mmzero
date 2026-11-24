@@ -58,6 +58,21 @@ pub enum UiEvent {
         post: Post,
         edited: bool,
     },
+    ReactionChanged {
+        reaction: Reaction,
+        added: bool,
+    },
+    ReactionToggled {
+        post_id: String,
+        emoji_name: String,
+        added: bool,
+        result: Result<(), ApiError>,
+    },
+    CustomEmojiLoaded {
+        generation: u64,
+        result: Result<Vec<CustomEmoji>, ApiError>,
+    },
+    CustomEmojiAdded(CustomEmoji),
     PostDeleted {
         post_id: String,
         channel_id: String,
@@ -138,6 +153,7 @@ pub enum Action {
     RefreshUnread,
     RefreshTrayThreads,
     RefreshNavigation,
+    LoadCustomEmoji,
     MarkChannelRead {
         channel_id: String,
         previous_channel_id: Option<String>,
@@ -184,6 +200,11 @@ pub enum Action {
         post_id: String,
         pinned: bool,
     },
+    ToggleReaction {
+        post_id: String,
+        emoji_name: String,
+        own: bool,
+    },
     MarkThreadRead {
         thread_id: String,
         timestamp: i64,
@@ -228,6 +249,7 @@ impl AppState {
                         self.unread.muted.clear();
                         self.unread.pending_mute.clear();
                         self.pinned = PinnedState::default();
+                        self.custom_emoji = CustomEmojiState::default();
                         self.unread.thread_read_adjustments.clear();
                         self.unread.pending_thread_read_adjustments.clear();
                         self.unread.thread_read_adjustments.clear();
@@ -253,6 +275,7 @@ impl AppState {
                         } else {
                             self.set_error_status("The account is not a member of any team");
                         }
+                        actions.push(Action::LoadCustomEmoji);
                     }
                     Err(ApiError::InvalidCredentials) => {
                         self.set_error_status("Invalid username or password");
@@ -417,6 +440,7 @@ impl AppState {
                         actions.push(Action::RefreshUnread);
                     }
                     actions.push(Action::RefreshThreads);
+                    actions.push(Action::LoadCustomEmoji);
                     if let Some(channel_id) = self.pinned.channel_id.clone() {
                         actions.push(Action::LoadPinned { channel_id });
                     }
@@ -452,6 +476,46 @@ impl AppState {
                 self.apply_realtime_post(post, edited);
                 if refresh_pinned {
                     actions.push(Action::LoadPinned { channel_id });
+                }
+            }
+            UiEvent::ReactionChanged { reaction, added } => {
+                self.apply_reaction(&reaction, added);
+            }
+            UiEvent::CustomEmojiLoaded { generation, result } => match result {
+                Ok(emojis) => {
+                    self.custom_emoji.loaded(generation, emojis);
+                }
+                Err(error) => {
+                    if self.custom_emoji.failed(generation) && !error.is_unauthorized() {
+                        self.set_status(format!("Could not load custom emoji: {error}"));
+                    }
+                    if error.is_unauthorized() {
+                        actions.extend(self.expire_session());
+                    }
+                }
+            },
+            UiEvent::CustomEmojiAdded(emoji) => {
+                self.custom_emoji.add(emoji);
+            }
+            UiEvent::ReactionToggled {
+                post_id,
+                emoji_name,
+                added,
+                result,
+            } => {
+                self.finish_reaction_toggle(&post_id, &emoji_name);
+                if let Err(error) = result {
+                    let user_id = self.current_user_id().unwrap_or_default().to_owned();
+                    self.apply_reaction(
+                        &Reaction {
+                            user_id: user_id.into(),
+                            post_id: post_id.clone().into(),
+                            emoji_name: emoji_name.clone(),
+                            create_at: 0,
+                        },
+                        !added,
+                    );
+                    actions.extend(self.handle_api_error(&error));
                 }
             }
             UiEvent::PostDeleted {

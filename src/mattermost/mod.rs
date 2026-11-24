@@ -11,8 +11,8 @@ mod realtime;
 pub use client::{ApiClient, FileVariant, normalize_server_url};
 pub use error::ApiError;
 pub use models::{
-    Channel, ChannelUnread, CustomStatus, FileAttachment, MentionUser, Post, PostsPage, Team,
-    ThreadPage, ThreadsPage, UnreadSnapshot, UserProfile, UserThread,
+    Channel, ChannelUnread, CustomEmoji, CustomStatus, FileAttachment, MentionUser, Post,
+    PostsPage, Reaction, Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserProfile, UserThread,
 };
 pub use realtime::{RealtimeEvent, parse_realtime_event};
 

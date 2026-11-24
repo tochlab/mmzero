@@ -8,15 +8,18 @@ use crate::display;
 use crate::download::DownloadError;
 use crate::images::{DecodedImage, ImageKey};
 use crate::mattermost::{
-    ApiClient, ApiError, Channel, ChannelUnread, MentionUser, PAGE_SIZE, Post, PostsPage,
-    THREADS_PAGE_SIZE, Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserProfile, UserThread,
+    ApiClient, ApiError, Channel, ChannelUnread, CustomEmoji, MentionUser, PAGE_SIZE, Post,
+    PostsPage, Reaction, THREADS_PAGE_SIZE, Team, ThreadPage, ThreadsPage, UnreadSnapshot,
+    UserProfile, UserThread,
 };
 
+mod custom_emoji;
 mod events;
 mod pinned;
 mod posts;
 mod unread;
 
+pub use custom_emoji::CustomEmojiState;
 pub use events::{Action, UiEvent};
 pub(crate) use posts::{enforce_text_budget, normalize_thread_page};
 pub(crate) use unread::{merge_navigation_times, sort_channel_list};
@@ -202,6 +205,8 @@ pub struct AppState {
 
     pub pinned: PinnedState,
 
+    pub custom_emoji: CustomEmojiState,
+
     pub unread: UnreadState,
 
     pub status: String,
@@ -212,6 +217,7 @@ pub struct AppState {
     pub window_active: bool,
 
     pub pending_operations: HashMap<OperationKind, usize>,
+    pub pending_reactions: HashSet<(String, String)>,
     pub data_generation: u64,
 
     pub refresh_generation: u64,
@@ -241,6 +247,7 @@ impl AppState {
             thread: ThreadState::default(),
             threads: ThreadsState::default(),
             pinned: PinnedState::default(),
+            custom_emoji: CustomEmojiState::default(),
             unread: UnreadState::default(),
             status: String::new(),
             status_is_error: false,
@@ -249,6 +256,7 @@ impl AppState {
 
             window_active: true,
             pending_operations: HashMap::new(),
+            pending_reactions: HashSet::new(),
             data_generation: 0,
             refresh_generation: 0,
             unread_generation: 0,
@@ -282,6 +290,16 @@ impl AppState {
 
     pub fn begin_channel_mute(&mut self, channel_id: &str) -> bool {
         self.is_known_channel(channel_id) && self.unread.pending_mute.insert(channel_id.to_owned())
+    }
+
+    pub fn begin_reaction_toggle(&mut self, post_id: &str, emoji_name: &str) -> bool {
+        self.pending_reactions
+            .insert((post_id.to_owned(), emoji_name.to_owned()))
+    }
+
+    pub fn finish_reaction_toggle(&mut self, post_id: &str, emoji_name: &str) {
+        self.pending_reactions
+            .remove(&(post_id.to_owned(), emoji_name.to_owned()));
     }
 
     pub fn reset_pinned(&mut self) {
@@ -666,6 +684,7 @@ impl AppState {
         self.posts.focus_post_id = None;
         self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
         self.pinned = PinnedState::default();
+        self.custom_emoji = CustomEmojiState::default();
         self.thread.thread_viewing_latest = true;
         self.posts.jump_to_latest = false;
         self.thread.thread_jump_to_latest = false;
@@ -687,6 +706,7 @@ impl AppState {
         self.threads.thread_last_read_at.clear();
         self.ws_connected = false;
         self.pending_operations.clear();
+        self.pending_reactions.clear();
         self.busy = false;
         self.status_is_error = false;
     }

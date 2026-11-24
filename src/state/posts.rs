@@ -370,6 +370,64 @@ impl AppState {
         }
     }
 
+    pub(crate) fn has_own_reaction(&self, post_id: &str, emoji_name: &str) -> bool {
+        let Some(user_id) = self.current_user_id() else {
+            return false;
+        };
+        let reacted = |post: &Post| {
+            post.id == post_id
+                && post.metadata.reactions.iter().any(|reaction| {
+                    reaction.user_id == user_id && reaction.emoji_name == emoji_name
+                })
+        };
+        self.posts.posts.iter().any(reacted)
+            || self.thread.thread_posts.iter().any(reacted)
+            || self.thread.thread_root_post.as_ref().is_some_and(reacted)
+            || self.pinned.posts.iter().any(reacted)
+            || self
+                .threads
+                .threads
+                .iter()
+                .any(|thread| reacted(&thread.post))
+    }
+
+    pub(crate) fn apply_reaction(&mut self, reaction: &Reaction, added: bool) -> bool {
+        let mut changed = false;
+        let mut update = |post: &mut Post| {
+            if post.id != reaction.post_id {
+                return;
+            }
+            let existing = post.metadata.reactions.iter().position(|current| {
+                current.user_id == reaction.user_id && current.emoji_name == reaction.emoji_name
+            });
+            if added {
+                if existing.is_none() {
+                    post.metadata.reactions.push(reaction.clone());
+                    changed = true;
+                }
+            } else if let Some(index) = existing {
+                post.metadata.reactions.remove(index);
+                changed = true;
+            }
+        };
+        for post in &mut self.posts.posts {
+            update(post);
+        }
+        for post in &mut self.thread.thread_posts {
+            update(post);
+        }
+        if let Some(root) = self.thread.thread_root_post.as_mut() {
+            update(root);
+        }
+        for post in &mut self.pinned.posts {
+            update(post);
+        }
+        for thread in &mut self.threads.threads {
+            update(&mut thread.post);
+        }
+        changed
+    }
+
     pub(crate) fn remove_post(&mut self, post_id: &str, _channel_id: &str) {
         let root_id = self
             .thread

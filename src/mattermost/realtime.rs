@@ -1,10 +1,13 @@
-use crate::mattermost::models::{MAX_POST_MESSAGE_CHARS, Post};
+use crate::mattermost::models::{CustomEmoji, MAX_POST_MESSAGE_CHARS, Post, Reaction};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RealtimeEvent {
     Posted(Post),
     PostEdited(Post),
     PostDeleted { post_id: String, channel_id: String },
+    ReactionAdded(Reaction),
+    ReactionRemoved(Reaction),
+    CustomEmojiAdded(CustomEmoji),
     ChannelsChanged,
     UserAdded { user_id: String },
     UserRemoved { user_id: String },
@@ -18,6 +21,9 @@ pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
     match event_name {
         "posted" => parse_post_data(data).map(RealtimeEvent::Posted),
         "post_edited" => parse_post_data(data).map(RealtimeEvent::PostEdited),
+        "reaction_added" => parse_reaction_data(data).map(RealtimeEvent::ReactionAdded),
+        "reaction_removed" => parse_reaction_data(data).map(RealtimeEvent::ReactionRemoved),
+        "emoji_added" => parse_emoji_data(data).map(RealtimeEvent::CustomEmojiAdded),
         "post_deleted" => {
             if let Some(post) = parse_post_data(data) {
                 Some(RealtimeEvent::PostDeleted {
@@ -56,6 +62,24 @@ pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
 
 pub(crate) fn clamp_post_message(message: &mut crate::mattermost::models::SharedString) {
     message.truncate_chars(MAX_POST_MESSAGE_CHARS);
+}
+
+fn parse_reaction_data(data: Option<&serde_json::Value>) -> Option<Reaction> {
+    let reaction = data?.get("reaction")?;
+    if let Some(serialized) = reaction.as_str() {
+        serde_json::from_str(serialized).ok()
+    } else {
+        serde_json::from_value(reaction.clone()).ok()
+    }
+}
+
+fn parse_emoji_data(data: Option<&serde_json::Value>) -> Option<CustomEmoji> {
+    let emoji = data?.get("emoji")?;
+    if let Some(serialized) = emoji.as_str() {
+        serde_json::from_str(serialized).ok()
+    } else {
+        serde_json::from_value(emoji.clone()).ok()
+    }
 }
 
 fn parse_post_data(data: Option<&serde_json::Value>) -> Option<Post> {

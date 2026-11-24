@@ -115,6 +115,21 @@ impl App {
                             Some(RealtimeEvent::ChannelsChanged) => {
                                 events.send(UiEvent::ChannelsChanged);
                             }
+                            Some(RealtimeEvent::ReactionAdded(reaction)) => {
+                                events.send(UiEvent::ReactionChanged {
+                                    reaction,
+                                    added: true,
+                                });
+                            }
+                            Some(RealtimeEvent::ReactionRemoved(reaction)) => {
+                                events.send(UiEvent::ReactionChanged {
+                                    reaction,
+                                    added: false,
+                                });
+                            }
+                            Some(RealtimeEvent::CustomEmojiAdded(emoji)) => {
+                                events.send(UiEvent::CustomEmojiAdded(emoji));
+                            }
                             Some(RealtimeEvent::UserAdded { user_id }) => {
                                 events.send(UiEvent::UserAdded { user_id });
                             }

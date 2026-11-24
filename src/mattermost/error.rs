@@ -67,7 +67,12 @@ impl ApiError {
 
     pub(crate) fn is_retryable(&self) -> bool {
         matches!(self, Self::RateLimited { .. } | Self::Network(_))
-            || matches!(self, Self::Server { status, .. } if status.is_server_error())
+            || matches!(
+                self,
+                Self::Server { status, .. }
+                    if status.is_server_error()
+                        && *status != reqwest::StatusCode::NOT_IMPLEMENTED
+            )
     }
 
     pub(crate) fn retry_delay(&self) -> Option<Duration> {

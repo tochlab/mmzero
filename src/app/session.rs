@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::mattermost::{ApiClient, ApiError, THREADS_PAGE_SIZE, UserThread};
+use crate::mattermost::{ApiClient, ApiError, Reaction, THREADS_PAGE_SIZE, UserThread};
 use crate::state::{LoginData, OperationKind, PostWindow, UiEvent};
 
 use super::App;
@@ -324,6 +324,58 @@ impl App {
                 pinned,
                 result,
             });
+        });
+    }
+
+    pub(super) fn toggle_reaction(&mut self, post_id: String, emoji_name: String, own: bool) {
+        if !self.state.begin_reaction_toggle(&post_id, &emoji_name) {
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            self.state.finish_reaction_toggle(&post_id, &emoji_name);
+            return;
+        };
+        let Some(user_id) = self.state.current_user_id().map(str::to_owned) else {
+            self.state.finish_reaction_toggle(&post_id, &emoji_name);
+            return;
+        };
+        let added = !own;
+        self.state.apply_reaction(
+            &Reaction {
+                user_id: user_id.into(),
+                post_id: post_id.clone().into(),
+                emoji_name: emoji_name.clone(),
+                create_at: 0,
+            },
+            added,
+        );
+        let events = self.sender();
+        self.runtime.spawn(async move {
+            let result = if added {
+                api.add_reaction(&post_id, &emoji_name).await.map(|_| ())
+            } else {
+                api.remove_reaction(&post_id, &emoji_name).await
+            };
+            events.send(UiEvent::ReactionToggled {
+                post_id,
+                emoji_name,
+                added,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn load_custom_emoji(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let Some(generation) = self.state.custom_emoji.begin_load() else {
+            return;
+        };
+        let events = self.sender();
+        self.spawn_task(TaskKind::CustomEmoji, async move {
+            let result = api.custom_emoji_list().await;
+            events.send(UiEvent::CustomEmojiLoaded { generation, result });
         });
     }
 
@@ -699,6 +751,8 @@ impl App {
         self.conversation_menu = None;
         self.navigation_menu = None;
         self.create_chat = None;
+        self.emoji_picker = None;
+        self.emoji_textures.clear();
         self.create_chat_request_id = self.create_chat_request_id.wrapping_add(1);
         self.directory_request_id = self.directory_request_id.wrapping_add(1);
         self.threads_refresh_due = None;

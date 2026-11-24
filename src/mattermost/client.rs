@@ -11,10 +11,10 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::mattermost::PAGE_SIZE;
 use crate::mattermost::error::{ApiError, MAX_RETRIES, checked, decode, read_limited, retry_delay};
 use crate::mattermost::models::{
-    Channel, ChannelMember, ChannelUnread, ChannelUnreadResponse, FileAttachment, MentionUser,
-    Post, PostList, PostsPage, SharedString, Team, ThreadPage, ThreadsPage, ThreadsResponse,
-    UnreadSnapshot, User, UserProfile, UserStatus, UserThread, count_unread_root_posts,
-    intern_posts, thread_page, unread_count,
+    Channel, ChannelMember, ChannelUnread, ChannelUnreadResponse, CustomEmoji, FileAttachment,
+    MentionUser, Post, PostList, PostsPage, Reaction, SharedString, Team, ThreadPage, ThreadsPage,
+    ThreadsResponse, UnreadSnapshot, User, UserProfile, UserStatus, UserThread,
+    count_unread_root_posts, intern_posts, thread_page, unread_count,
 };
 use crate::mattermost::realtime::clamp_post_message;
 
@@ -32,6 +32,10 @@ const ORIGINAL_BYTES_LIMIT: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_CONCURRENT_REQUESTS: usize = 8;
 
 const MAX_CONCURRENT_TRANSFERS: usize = 4;
+
+const CUSTOM_EMOJI_PAGE_SIZE: usize = 200;
+
+const MAX_CUSTOM_EMOJI_PAGES: usize = 10;
 
 const API_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -59,12 +63,14 @@ pub enum FileVariant {
     Original,
 
     UserAvatar,
+
+    CustomEmoji,
 }
 
 impl FileVariant {
     pub(crate) fn byte_limit(self) -> usize {
         match self {
-            Self::Preview | Self::UserAvatar => PREVIEW_BYTES_LIMIT,
+            Self::Preview | Self::UserAvatar | Self::CustomEmoji => PREVIEW_BYTES_LIMIT,
             Self::Original => ORIGINAL_BYTES_LIMIT,
         }
     }
@@ -74,12 +80,13 @@ impl FileVariant {
             Self::Preview => format!("files/{id}/preview"),
             Self::Original => format!("files/{id}"),
             Self::UserAvatar => format!("users/{id}/image"),
+            Self::CustomEmoji => format!("emoji/{id}/image"),
         }
     }
 
     fn total_timeout(self, timeouts: &Timeouts) -> Duration {
         match self {
-            Self::Preview | Self::UserAvatar => timeouts.preview_total,
+            Self::Preview | Self::UserAvatar | Self::CustomEmoji => timeouts.preview_total,
             Self::Original => timeouts.original_total,
         }
     }
@@ -1155,6 +1162,69 @@ impl ApiClient {
         Ok(())
     }
 
+    pub async fn add_reaction(
+        &self,
+        post_id: &str,
+        emoji_name: &str,
+    ) -> Result<Reaction, ApiError> {
+        let user_id = self.current_user_id()?.to_owned();
+        self.post_json(
+            "reactions",
+            &serde_json::json!({
+                "user_id": user_id,
+                "post_id": post_id,
+                "emoji_name": emoji_name,
+            }),
+        )
+        .await
+    }
+
+    pub async fn remove_reaction(&self, post_id: &str, emoji_name: &str) -> Result<(), ApiError> {
+        let user_id = self.current_user_id()?.to_owned();
+        let path = format!(
+            "users/{}/posts/{}/reactions/{}",
+            path_segment(&user_id),
+            path_segment(post_id),
+            path_segment(emoji_name)
+        );
+        let response = {
+            let _permit = self.acquire_permit().await?;
+            self.authorized_json(self.http.delete(self.endpoint(&path)?))?
+                .send()
+                .await?
+        };
+        checked(response).await?;
+        Ok(())
+    }
+
+    pub async fn custom_emoji_list(&self) -> Result<Vec<CustomEmoji>, ApiError> {
+        let mut all = Vec::new();
+        for page in 0..MAX_CUSTOM_EMOJI_PAGES {
+            let page = page.to_string();
+            let per_page = CUSTOM_EMOJI_PAGE_SIZE.to_string();
+            let query = [
+                ("page", page.as_str()),
+                ("per_page", per_page.as_str()),
+                ("sort", "name"),
+            ];
+            let batch: Vec<CustomEmoji> = match self.get_json("emoji", &query).await {
+                Ok(batch) => batch,
+                Err(ApiError::Server { status, .. })
+                    if status == reqwest::StatusCode::NOT_IMPLEMENTED =>
+                {
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
+            let received = batch.len();
+            all.extend(batch);
+            if received < CUSTOM_EMOJI_PAGE_SIZE {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
     pub async fn thread_posts(&self, post_id: &str) -> Result<ThreadPage, ApiError> {
         let query = thread_query(PAGE_SIZE + 2);
         let query = query
@@ -1715,6 +1785,18 @@ impl ApiClient {
 fn has_custom_avatar_etag(value: &str) -> bool {
     let value = value.trim().trim_start_matches("W/").trim_matches('"');
     !value.is_empty() && value != "0"
+}
+
+fn path_segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 pub(crate) fn threads_query(per_page: usize, before: Option<&str>) -> Vec<(&'static str, String)> {

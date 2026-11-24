@@ -57,6 +57,7 @@ pub(super) enum TaskKind {
     UserDirectory,
     Pinned,
     JumpPost,
+    CustomEmoji,
 }
 
 impl TaskKind {
@@ -79,6 +80,7 @@ impl TaskKind {
             | Self::Pinned
             | Self::JumpPost => None,
             Self::Mentions => None,
+            Self::CustomEmoji => None,
         }
     }
 }
@@ -389,7 +391,14 @@ impl App {
                 }
             }
 
+            let custom_emoji_changed = matches!(
+                &event,
+                UiEvent::CustomEmojiLoaded { .. } | UiEvent::CustomEmojiAdded(_)
+            );
             let actions = self.state.apply_event(event);
+            if custom_emoji_changed {
+                self.heights.clear();
+            }
             if reset_composer {
                 ui::reset_composer_panel_height(&self.events.ctx);
             }
@@ -459,6 +468,7 @@ impl App {
             Action::RefreshUnread => self.refresh_unread(),
             Action::RefreshTrayThreads => self.refresh_tray_threads(),
             Action::RefreshNavigation => self.refresh_navigation(),
+            Action::LoadCustomEmoji => self.load_custom_emoji(),
             Action::MarkChannelRead {
                 channel_id,
                 previous_channel_id,
@@ -500,6 +510,11 @@ impl App {
                 post_id,
                 pinned,
             } => self.set_post_pinned(channel_id, post_id, pinned),
+            Action::ToggleReaction {
+                post_id,
+                emoji_name,
+                own,
+            } => self.toggle_reaction(post_id, emoji_name, own),
             Action::MarkThreadRead {
                 thread_id,
                 timestamp,

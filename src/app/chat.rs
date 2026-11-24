@@ -4,10 +4,12 @@ use eframe::egui;
 
 use crate::avatar;
 use crate::display;
+use crate::emoji::{self, EmojiTextures};
 use crate::images::{ImageCache, ImageKey, ImageSlot, fit_attachment_size};
-use crate::markdown::{MarkdownCache, message_hash};
+use crate::markdown::MarkdownCache;
 use crate::mattermost::{CustomStatus, FileAttachment, Post, UserProfile};
-use crate::state::{Action, UiEvent};
+use crate::reactions;
+use crate::state::{Action, CustomEmojiState, UiEvent};
 use crate::ui;
 
 use super::App;
@@ -43,6 +45,16 @@ enum MessageAction {
         anchor: egui::Rect,
         fallback_name: String,
     },
+
+    ToggleReaction {
+        post_id: String,
+        emoji_name: String,
+        own: bool,
+    },
+
+    OpenReactionPicker {
+        post_id: String,
+    },
 }
 
 pub(super) struct ProfileCardState {
@@ -74,6 +86,7 @@ pub(super) struct ThreadMenu {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ThreadMenuAction {
     OpenThread(String),
+    AddReaction(String),
     SetPinned {
         channel_id: String,
         post_id: String,
@@ -578,6 +591,8 @@ impl App {
         let mut download_file = None;
         let mut menu_request = None;
         let mut profile_request = None;
+        let mut toggle_reaction = None;
+        let mut pick_reaction_for = None;
         let scroll_anchor = self.state.thread.thread_scroll_anchor_post_id.clone();
 
         let esc_pressed = !self.profile_card.is_some()
@@ -623,9 +638,11 @@ impl App {
         let current_user_id = self.state.current_user_id().map(str::to_owned);
         let busy = self.state.busy;
         let thread_posts = &self.state.thread.thread_posts;
+        let custom_emoji = &self.state.custom_emoji;
         let load_images = self.image_viewer.is_none();
         let images = &mut self.images;
         let markdown = &mut self.markdown;
+        let emoji_textures = &mut self.emoji_textures;
         let heights = &mut self.heights;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -650,7 +667,18 @@ impl App {
                     if let Some(root) = root_post.as_ref() {
                         let own = current_user_id.as_deref() == Some(root.user_id.as_str());
 
-                        match message_card(ui, root, false, own, images, markdown, load_images) {
+                        match message_card(
+                            ui,
+                            root,
+                            false,
+                            own,
+                            current_user_id.as_deref(),
+                            images,
+                            markdown,
+                            emoji_textures,
+                            custom_emoji,
+                            load_images,
+                        ) {
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
                             MessageAction::OpenUserProfile {
@@ -680,6 +708,14 @@ impl App {
                                         fresh: true,
                                     });
                                 }
+                            }
+                            MessageAction::ToggleReaction {
+                                post_id,
+                                emoji_name,
+                                own,
+                            } => toggle_reaction = Some((post_id, emoji_name, own)),
+                            MessageAction::OpenReactionPicker { post_id } => {
+                                pick_reaction_for = Some(post_id);
                             }
                             _ => {}
                         }
@@ -728,6 +764,8 @@ impl App {
                     let mut caches = CardCaches {
                         images,
                         markdown,
+                        emoji_textures,
+                        custom_emoji,
                         heights,
                     };
                     for post in thread_posts {
@@ -737,6 +775,7 @@ impl App {
                             post,
                             false,
                             own,
+                            current_user_id.as_deref(),
                             &mut caches,
                             load_images,
                             false,
@@ -750,6 +789,14 @@ impl App {
                                 anchor,
                                 fallback_name,
                             } => profile_request = Some((user_id, anchor, fallback_name)),
+                            MessageAction::ToggleReaction {
+                                post_id,
+                                emoji_name,
+                                own,
+                            } => toggle_reaction = Some((post_id, emoji_name, own)),
+                            MessageAction::OpenReactionPicker { post_id } => {
+                                pick_reaction_for = Some(post_id);
+                            }
                             MessageAction::ShowThreadMenu {
                                 pos,
                                 copy_text,
@@ -805,6 +852,16 @@ impl App {
         }
         if let Some(file) = download_file {
             self.start_download(file);
+        }
+        if let Some((post_id, emoji_name, own)) = toggle_reaction {
+            self.handle_action(Action::ToggleReaction {
+                post_id,
+                emoji_name,
+                own,
+            });
+        }
+        if let Some(post_id) = pick_reaction_for {
+            self.open_emoji_picker(post_id);
         }
         if jump_to_latest {
             self.state.thread.thread_viewing_latest = true;
@@ -901,6 +958,8 @@ impl App {
         let mut reload_latest = false;
         let mut toggle_pinned = false;
         let mut reached_latest = false;
+        let mut toggle_reaction = None;
+        let mut pick_reaction_for = None;
 
         let label = channel_id
             .as_deref()
@@ -944,9 +1003,11 @@ impl App {
         let posts = &self.state.posts.posts;
         let posts_empty = posts.is_empty();
         let scroll_anchor = self.state.posts.scroll_anchor_post_id.clone();
+        let custom_emoji = &self.state.custom_emoji;
         let load_images = self.image_viewer.is_none();
         let images = &mut self.images;
         let markdown = &mut self.markdown;
+        let emoji_textures = &mut self.emoji_textures;
         let heights = &mut self.heights;
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -1021,6 +1082,8 @@ impl App {
                     let mut caches = CardCaches {
                         images,
                         markdown,
+                        emoji_textures,
+                        custom_emoji,
                         heights,
                     };
                     for post in posts {
@@ -1056,6 +1119,7 @@ impl App {
                             post,
                             true,
                             own,
+                            current_user_id.as_deref(),
                             &mut caches,
                             load_images,
                             focus_post_id.as_deref() == Some(post.id.as_str()),
@@ -1091,6 +1155,14 @@ impl App {
                                 anchor,
                                 fallback_name,
                             } => profile_request = Some((user_id, anchor, fallback_name)),
+                            MessageAction::ToggleReaction {
+                                post_id,
+                                emoji_name,
+                                own,
+                            } => toggle_reaction = Some((post_id, emoji_name, own)),
+                            MessageAction::OpenReactionPicker { post_id } => {
+                                pick_reaction_for = Some(post_id);
+                            }
                             MessageAction::None => {}
                         }
                     }
@@ -1140,6 +1212,16 @@ impl App {
         if let Some(file) = download_file {
             self.start_download(file);
         }
+        if let Some((post_id, emoji_name, own)) = toggle_reaction {
+            self.handle_action(Action::ToggleReaction {
+                post_id,
+                emoji_name,
+                own,
+            });
+        }
+        if let Some(post_id) = pick_reaction_for {
+            self.open_emoji_picker(post_id);
+        }
         if let Some(post_id) = open_thread {
             self.profile_card = None;
             self.focus_composer = true;
@@ -1179,6 +1261,9 @@ impl App {
         match thread_context_menu(ctx, &mut self.thread_menu) {
             Some(ThreadMenuAction::OpenThread(post_id)) => {
                 self.handle_action(Action::LoadThread(post_id));
+            }
+            Some(ThreadMenuAction::AddReaction(post_id)) => {
+                self.open_emoji_picker(post_id);
             }
             Some(ThreadMenuAction::SetPinned {
                 channel_id,
@@ -1615,8 +1700,11 @@ fn message_card(
     post: &Post,
     can_open_thread: bool,
     is_own: bool,
+    current_user_id: Option<&str>,
     images: &mut ImageCache,
     markdown: &mut MarkdownCache,
+    emoji_textures: &mut EmojiTextures,
+    custom_emoji: &CustomEmojiState,
     load_images: bool,
 ) -> MessageAction {
     let opens_thread = can_open_thread && post.root_id.is_empty();
@@ -1683,6 +1771,17 @@ fn message_card(
                             }
                         }
 
+                        if let Some(reaction_action) = reaction_row(
+                            ui,
+                            post,
+                            current_user_id,
+                            images,
+                            emoji_textures,
+                            custom_emoji,
+                        ) {
+                            action = reaction_action;
+                        }
+
                         if opens_thread
                             && post.reply_count > 0
                             && ui
@@ -1718,6 +1817,148 @@ fn message_card(
         };
     }
     action
+}
+
+fn reaction_row(
+    ui: &mut egui::Ui,
+    post: &Post,
+    current_user_id: Option<&str>,
+    images: &mut ImageCache,
+    textures: &mut EmojiTextures,
+    custom_emoji: &CustomEmojiState,
+) -> Option<MessageAction> {
+    let groups = reactions::groups(&post.metadata.reactions, current_user_id);
+    if groups.is_empty() {
+        return None;
+    }
+    let mut action = None;
+    ui.add_space(3.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for group in groups {
+            let emoji_name = group.emoji_name.to_owned();
+            let count = if group.count > 1 {
+                group.count.to_string()
+            } else {
+                String::new()
+            };
+            let tooltip = format!(
+                ":{emoji_name}: {}",
+                if group.count == 1 {
+                    "reaction".to_owned()
+                } else {
+                    format!("{} reactions", group.count)
+                }
+            );
+            let chip = match emoji::find_display(&emoji_name) {
+                Some(entry) => textures
+                    .texture(ui.ctx(), entry)
+                    .map(|texture| reaction_chip(ui, &texture, &count, group.own)),
+                None => custom_emoji.get(&emoji_name).and_then(|custom| {
+                    let key = ImageKey::custom_emoji(custom.id.as_str());
+                    images
+                        .ready_or_request(&key)
+                        .map(|texture| reaction_chip(ui, &texture, &count, group.own))
+                }),
+            };
+            let response = match chip {
+                Some(response) => {
+                    let accessible = tooltip.clone();
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            ui.is_enabled(),
+                            accessible.clone(),
+                        )
+                    });
+                    response
+                }
+                None => {
+                    let label = if group.count > 1 {
+                        format!(":{emoji_name}: {}", group.count)
+                    } else {
+                        format!(":{emoji_name}:")
+                    };
+                    ui.small_button(label)
+                }
+            };
+            if response.on_hover_text(tooltip).clicked() {
+                action = Some(MessageAction::ToggleReaction {
+                    post_id: post.id.to_string(),
+                    emoji_name,
+                    own: group.own,
+                });
+            }
+            if action.is_some() {
+                break;
+            }
+        }
+        if action.is_none() && ui.small_button("+").on_hover_text("Add reaction").clicked() {
+            action = Some(MessageAction::OpenReactionPicker {
+                post_id: post.id.to_string(),
+            });
+        }
+    });
+    action
+}
+
+fn reaction_chip(
+    ui: &mut egui::Ui,
+    texture: &egui::TextureHandle,
+    count: &str,
+    own: bool,
+) -> egui::Response {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(count.to_owned(), font, color);
+    let size = egui::vec2(16.0 + 4.0 + galley.size().x + 12.0, 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let fill = if own {
+        ui.visuals().selection.bg_fill.gamma_multiply(0.6)
+    } else if response.hovered() {
+        ui.visuals().widgets.hovered.bg_fill
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(8), fill);
+    let natural = texture.size_vec2();
+    let scale = (16.0 / natural.x.max(1.0)).min(16.0 / natural.y.max(1.0));
+    let image_size = egui::vec2((natural.x * scale).max(1.0), (natural.y * scale).max(1.0));
+    let image_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 6.0 + 8.0, rect.center().y),
+        image_size,
+    );
+    painter.image(
+        texture.id(),
+        image_rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+    if !count.is_empty() {
+        let text_pos = egui::pos2(
+            rect.left() + 6.0 + 16.0 + 4.0,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        painter.galley(text_pos, galley, color);
+    }
+    if response.hovered() {
+        response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+fn layout_hash(post: &Post) -> u128 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    post.message.hash(&mut hasher);
+    post.metadata.reactions.len().hash(&mut hasher);
+    for reaction in &post.metadata.reactions {
+        reaction.user_id.as_str().hash(&mut hasher);
+        reaction.emoji_name.hash(&mut hasher);
+    }
+    u128::from(hasher.finish())
 }
 
 fn author_global_rect(response: &egui::Response) -> egui::Rect {
@@ -2028,6 +2269,8 @@ fn custom_status_text(custom: &CustomStatus) -> String {
 struct CardCaches<'a> {
     images: &'a mut ImageCache,
     markdown: &'a mut MarkdownCache,
+    emoji_textures: &'a mut EmojiTextures,
+    custom_emoji: &'a CustomEmojiState,
     heights: &'a mut HeightCache,
 }
 
@@ -2037,6 +2280,7 @@ fn draw_or_cull_card(
     post: &Post,
     can_open_thread: bool,
     own: bool,
+    current_user_id: Option<&str>,
     caches: &mut CardCaches<'_>,
     load_images: bool,
     focused: bool,
@@ -2047,7 +2291,7 @@ fn draw_or_cull_card(
         .files
         .iter()
         .any(FileAttachment::is_displayable_image);
-    let hash = message_hash(&post.message);
+    let hash = layout_hash(post);
     if !has_image
         && !scroll_anchor
         && let Some(height) = caches.heights.get(&post.id, hash)
@@ -2067,8 +2311,11 @@ fn draw_or_cull_card(
             post,
             can_open_thread,
             own,
+            current_user_id,
             caches.images,
             caches.markdown,
+            caches.emoji_textures,
+            caches.custom_emoji,
             load_images,
         )
     });
@@ -2219,6 +2466,7 @@ fn thread_context_menu(
     let current = menu.as_mut()?;
     let fresh = std::mem::replace(&mut current.fresh, false);
     let open_thread = std::cell::Cell::new(false);
+    let add_reaction = std::cell::Cell::new(false);
     let copy_text = std::cell::Cell::new(false);
     let pin = std::cell::Cell::new(false);
     let mut copy_link = None;
@@ -2233,6 +2481,9 @@ fn thread_context_menu(
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                     if current.can_open_thread && ui.button("Open thread").clicked() {
                         open_thread.set(true);
+                    }
+                    if ui.button("Add reaction").clicked() {
+                        add_reaction.set(true);
                     }
                     let copy_label = if current.copy_text.is_some() {
                         "Copy"
@@ -2287,6 +2538,11 @@ fn thread_context_menu(
         return menu
             .take()
             .map(|menu| ThreadMenuAction::OpenThread(menu.post_id));
+    }
+    if add_reaction.get() {
+        return menu
+            .take()
+            .map(|menu| ThreadMenuAction::AddReaction(menu.post_id));
     }
     if pin.get() {
         return menu.take().map(|menu| ThreadMenuAction::SetPinned {
@@ -2348,7 +2604,7 @@ fn pinned_preview(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mattermost::UserPresence;
+    use crate::mattermost::{CustomEmoji, Reaction, UserPresence};
     use crate::ui::TestContextExt;
 
     fn sample_post(reply_count: i64) -> Post {
@@ -2514,8 +2770,29 @@ mod tests {
         images: &mut ImageCache,
         load_images: bool,
     ) -> (Vec<RenderedText>, MessageAction, Option<String>) {
+        message_frame_with_custom(
+            ctx,
+            post,
+            can_open_thread,
+            events,
+            images,
+            load_images,
+            &CustomEmojiState::default(),
+        )
+    }
+
+    fn message_frame_with_custom(
+        ctx: &egui::Context,
+        post: &Post,
+        can_open_thread: bool,
+        events: Vec<egui::Event>,
+        images: &mut ImageCache,
+        load_images: bool,
+        custom_emoji: &CustomEmojiState,
+    ) -> (Vec<RenderedText>, MessageAction, Option<String>) {
         ctx.add_plugin(SelectionCapture::new());
         let mut markdown = MarkdownCache::default();
+        let mut emoji_textures = EmojiTextures::default();
         let action = std::cell::RefCell::new(MessageAction::None);
         let output = ctx.run_test_ui(raw_input(events), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -2524,8 +2801,11 @@ mod tests {
                     post,
                     can_open_thread,
                     false,
+                    Some("me"),
                     images,
                     &mut markdown,
+                    &mut emoji_textures,
+                    custom_emoji,
                     load_images,
                 ));
             });
@@ -3263,6 +3543,122 @@ mod tests {
     }
 
     #[test]
+    fn reaction_chips_show_group_counts_and_toggle_the_users_own_reaction() {
+        let ctx = egui::Context::default();
+        let mut post = sample_post(0);
+        post.metadata.reactions = vec![
+            Reaction {
+                user_id: "me".into(),
+                post_id: "post-1".into(),
+                emoji_name: "smile".to_owned(),
+                create_at: 1,
+            },
+            Reaction {
+                user_id: "u2".into(),
+                post_id: "post-1".into(),
+                emoji_name: "smile".to_owned(),
+                create_at: 2,
+            },
+            Reaction {
+                user_id: "u2".into(),
+                post_id: "post-1".into(),
+                emoji_name: "+1".to_owned(),
+                create_at: 3,
+            },
+        ];
+        let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+        assert!(has_text(&texts, "2"), "{texts:?}");
+        let pos = text_rect(&texts, "2").center();
+        message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+        message_frame(&ctx, &post, true, vec![primary(pos, true)]);
+        let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(pos, false)]);
+        assert_eq!(
+            action,
+            MessageAction::ToggleReaction {
+                post_id: "post-1".to_owned(),
+                emoji_name: "smile".to_owned(),
+                own: true,
+            }
+        );
+    }
+
+    #[test]
+    fn custom_emoji_reactions_fall_back_to_text_and_toggle() {
+        let ctx = egui::Context::default();
+        let mut post = sample_post(0);
+        post.metadata.reactions = vec![Reaction {
+            user_id: "me".into(),
+            post_id: "post-1".into(),
+            emoji_name: "party_parrot".to_owned(),
+            create_at: 1,
+        }];
+        let mut custom = CustomEmojiState::default();
+        custom.add(CustomEmoji {
+            id: "emoji-1".into(),
+            name: "party_parrot".to_owned(),
+        });
+        let mut images = ImageCache::default();
+        let (texts, _, _) =
+            message_frame_with_custom(&ctx, &post, true, Vec::new(), &mut images, true, &custom);
+        assert!(has_text(&texts, ":party_parrot:"), "{texts:?}");
+
+        let pos = text_rect(&texts, ":party_parrot:").center();
+        message_frame_with_custom(
+            &ctx,
+            &post,
+            true,
+            vec![egui::Event::PointerMoved(pos)],
+            &mut images,
+            true,
+            &custom,
+        );
+        message_frame_with_custom(
+            &ctx,
+            &post,
+            true,
+            vec![primary(pos, true)],
+            &mut images,
+            true,
+            &custom,
+        );
+        let (_, action, _) = message_frame_with_custom(
+            &ctx,
+            &post,
+            true,
+            vec![primary(pos, false)],
+            &mut images,
+            true,
+            &custom,
+        );
+        assert_eq!(
+            action,
+            MessageAction::ToggleReaction {
+                post_id: "post-1".to_owned(),
+                emoji_name: "party_parrot".to_owned(),
+                own: true,
+            }
+        );
+    }
+
+    #[test]
+    fn the_message_menu_opens_the_reaction_picker() {
+        let ctx = egui::Context::default();
+        let mut menu = sample_menu();
+        let texts = open_menu(&ctx, &mut menu);
+        assert!(has_text(&texts, "Add reaction"), "{texts:?}");
+
+        let center = text_rect(&texts, "Add reaction").center();
+        menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+        menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+        let (_, opened, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+        assert!(matches!(
+            opened,
+            Some(ThreadMenuAction::AddReaction(ref post_id)) if post_id == "post-1"
+        ));
+        assert!(menu.is_none(), "the menu must close after the click");
+    }
+
+    #[test]
     fn the_message_menu_opens_the_thread() {
         let ctx = egui::Context::default();
         let mut menu = sample_menu();
@@ -3498,6 +3894,8 @@ mod tests {
     ) -> (Vec<RenderedText>, f32) {
         let ctx = egui::Context::default();
         let content_height = std::cell::Cell::new(0.0);
+        let mut emoji_textures = EmojiTextures::default();
+        let custom_emoji = CustomEmojiState::default();
         let output = ctx.run_test_ui(raw_input(Vec::new()), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let output = egui::ScrollArea::vertical()
@@ -3517,6 +3915,8 @@ mod tests {
                         let mut caches = CardCaches {
                             images,
                             markdown,
+                            emoji_textures: &mut emoji_textures,
+                            custom_emoji: &custom_emoji,
                             heights,
                         };
                         for post in posts {
@@ -3525,6 +3925,7 @@ mod tests {
                                 post,
                                 true,
                                 false,
+                                None,
                                 &mut caches,
                                 true,
                                 false,

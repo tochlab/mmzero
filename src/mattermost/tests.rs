@@ -998,6 +998,93 @@ fn ignores_other_websocket_events() {
     assert!(parse_realtime_event(r#"{"event":"hello","data":{}}"#).is_none());
 }
 
+#[test]
+fn post_metadata_reactions_are_parsed() {
+    let post: Post = serde_json::from_value(serde_json::json!({
+        "id": "post-id",
+        "user_id": "user-id",
+        "message": "hello",
+        "create_at": 123,
+        "metadata": {
+            "reactions": [
+                {"user_id": "u1", "post_id": "post-id", "emoji_name": "+1", "create_at": 1},
+                {"user_id": "u2", "post_id": "post-id", "emoji_name": "smile"}
+            ]
+        }
+    }))
+    .unwrap();
+    assert_eq!(post.metadata.reactions.len(), 2);
+    assert_eq!(post.metadata.reactions[0].user_id, "u1");
+    assert_eq!(post.metadata.reactions[0].emoji_name, "+1");
+    assert_eq!(post.metadata.reactions[1].create_at, 0);
+}
+
+#[test]
+fn post_metadata_accepts_null_reactions() {
+    let post: Post = serde_json::from_value(serde_json::json!({
+        "id": "post-id",
+        "user_id": "user-id",
+        "message": "hello",
+        "create_at": 123,
+        "metadata": {"reactions": null}
+    }))
+    .unwrap();
+    assert!(post.metadata.reactions.is_empty());
+}
+
+#[test]
+fn parses_custom_emoji_added_websocket_event() {
+    let event = serde_json::json!({
+        "event": "emoji_added",
+        "data": {
+            "emoji": serde_json::json!({
+                "id": "emoji-id",
+                "name": "parrot",
+                "creator_id": "user-id"
+            }).to_string()
+        }
+    });
+    let Some(RealtimeEvent::CustomEmojiAdded(emoji)) = parse_realtime_event(&event.to_string())
+    else {
+        panic!("expected emoji_added");
+    };
+    assert_eq!(emoji.id, "emoji-id");
+    assert_eq!(emoji.name, "parrot");
+}
+
+#[test]
+fn parses_reaction_websocket_events() {
+    let added = serde_json::json!({
+        "event": "reaction_added",
+        "data": {
+            "reaction": serde_json::json!({
+                "user_id": "u1",
+                "post_id": "p1",
+                "emoji_name": "smile",
+                "create_at": 5
+            }).to_string()
+        }
+    });
+    let Some(RealtimeEvent::ReactionAdded(reaction)) = parse_realtime_event(&added.to_string())
+    else {
+        panic!("expected reaction_added");
+    };
+    assert_eq!(reaction.user_id, "u1");
+    assert_eq!(reaction.post_id, "p1");
+    assert_eq!(reaction.emoji_name, "smile");
+
+    let removed = serde_json::json!({
+        "event": "reaction_removed",
+        "data": {
+            "reaction": {"user_id": "u1", "post_id": "p1", "emoji_name": "smile"}
+        }
+    });
+    assert!(matches!(
+        parse_realtime_event(&removed.to_string()),
+        Some(RealtimeEvent::ReactionRemoved(reaction)) if reaction.emoji_name == "smile"
+    ));
+}
+
 mod test_server {
     use super::*;
     use crate::mattermost::models::SharedString;
@@ -2040,5 +2127,92 @@ mod test_server {
             })
             .collect::<Vec<_>>();
         assert_eq!(terms, ["Alice", "Example"]);
+    }
+
+    #[tokio::test]
+    async fn add_reaction_posts_the_current_user_and_emoji_name() {
+        let body = serde_json::json!({
+            "user_id": "me",
+            "post_id": "post-1",
+            "emoji_name": "+1",
+            "create_at": 1
+        })
+        .to_string();
+        let (base, captured) = serve_capturing([Response::ok(body.into_bytes())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        let reaction = client.add_reaction("post-1", "+1").await.unwrap();
+        assert_eq!(reaction.emoji_name, "+1");
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(request.starts_with("POST /api/v4/reactions "));
+        let body: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["user_id"], "me");
+        assert_eq!(body["post_id"], "post-1");
+        assert_eq!(body["emoji_name"], "+1");
+    }
+
+    #[tokio::test]
+    async fn custom_emoji_list_pages_until_a_short_page() {
+        let first = (0..200)
+            .map(|index| {
+                serde_json::json!({
+                    "id": format!("id-{index}"),
+                    "name": format!("emoji_{index:03}")
+                })
+            })
+            .collect::<Vec<_>>();
+        let second = serde_json::json!([{ "id": "id-200", "name": "zebra" }]);
+        let (base, captured) = serve_capturing(
+            [
+                Response::ok(serde_json::to_vec(&first).unwrap()),
+                Response::ok(serde_json::to_vec(&second).unwrap()),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+
+        let emoji = client.custom_emoji_list().await.unwrap();
+        assert_eq!(emoji.len(), 201);
+        assert_eq!(emoji[200].name, "zebra");
+
+        let requests = captured.lock().unwrap();
+        for (index, request) in requests.iter().enumerate() {
+            let request = String::from_utf8_lossy(request);
+            assert!(request.starts_with("GET /api/v4/emoji?"), "{request}");
+            assert!(request.contains(&format!("page={index}")), "{request}");
+            assert!(request.contains("per_page=200"), "{request}");
+            assert!(request.contains("sort=name"), "{request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_emoji_disabled_on_the_server_is_treated_as_empty() {
+        let base = serve(
+            [Response::ok(Vec::new()).with_status("501 Not Implemented")],
+            1,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        assert!(client.custom_emoji_list().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn remove_reaction_deletes_the_users_own_reaction() {
+        let (base, captured) =
+            serve_capturing([Response::ok(br#"{"status":"OK"}"#.to_vec())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        client.remove_reaction("post-1", "thumbsup").await.unwrap();
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(
+            request.starts_with("DELETE /api/v4/users/me/posts/post-1/reactions/thumbsup "),
+            "unexpected request: {request}"
+        );
     }
 }

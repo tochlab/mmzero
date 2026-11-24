@@ -18,6 +18,7 @@ mod events;
 mod images;
 mod navigation;
 mod profiles;
+mod reaction_picker;
 mod realtime;
 mod session;
 
@@ -77,6 +78,8 @@ pub struct App {
     create_chat: Option<CreateChat>,
     create_chat_request_id: u64,
     directory_request_id: u64,
+    emoji_picker: Option<reaction_picker::EmojiPicker>,
+    emoji_textures: crate::emoji::EmojiTextures,
     last_window_width: f32,
     last_threads_refresh: Option<std::time::Instant>,
     threads_refresh_due: Option<std::time::Instant>,
@@ -159,6 +162,8 @@ impl App {
             create_chat: None,
             create_chat_request_id: 0,
             directory_request_id: 0,
+            emoji_picker: None,
+            emoji_textures: crate::emoji::EmojiTextures::default(),
             last_window_width: 0.0,
             last_threads_refresh: None,
             threads_refresh_due: None,
@@ -238,6 +243,7 @@ impl eframe::App for App {
             self.conversation_menu = None;
             self.navigation_menu = None;
             self.create_chat = None;
+            self.emoji_picker = None;
             self.show_login(ui);
             block_disallowed_open_urls(&ctx);
             return;
@@ -261,6 +267,7 @@ impl eframe::App for App {
         self.show_thread_context_menu(&ctx);
         chat::show_profile_card(self, &ctx);
         self.show_create_chat(&ctx);
+        self.show_emoji_picker(&ctx);
         if self.image_viewer.is_some() {
             self.show_image_viewer(ui);
         }

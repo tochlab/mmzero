@@ -2,7 +2,7 @@ use eframe::egui;
 
 use crate::images::{
     DecodedImage, ImageKey, ImageSlot, MAX_ORIGINAL_TEXTURE_SIDE, avatar_decode_side, decode_image,
-    fit_attachment_size, preview_decode_side,
+    emoji_decode_side, fit_attachment_size, preview_decode_side,
 };
 use crate::mattermost::{ApiClient, ApiError, FileAttachment, FileVariant};
 use crate::state::{Action, SESSION_EXPIRED_MESSAGE, UiEvent};
@@ -42,6 +42,7 @@ impl App {
                 FileVariant::Preview => preview_decode_side(self.events.ctx.pixels_per_point()),
                 FileVariant::Original => MAX_ORIGINAL_TEXTURE_SIDE,
                 FileVariant::UserAvatar => avatar_decode_side(self.events.ctx.pixels_per_point()),
+                FileVariant::CustomEmoji => emoji_decode_side(self.events.ctx.pixels_per_point()),
             };
             let api = api.clone();
             let events = self.sender();
@@ -86,7 +87,11 @@ impl App {
                     decoded.into_color_image(),
                     egui::TextureOptions::LINEAR,
                 );
+                let custom_emoji = key.variant == FileVariant::CustomEmoji;
                 self.images.insert(key, texture);
+                if custom_emoji {
+                    self.heights.clear();
+                }
             }
             Err(error) => {
                 let unauthorized = error.is_unauthorized();
@@ -286,6 +291,10 @@ async fn load_image(
                 });
             }
         },
+        FileVariant::CustomEmoji => {
+            api.file_bytes(&key.file_id, FileVariant::CustomEmoji)
+                .await?
+        }
     };
 
     tokio::task::spawn_blocking(move || {

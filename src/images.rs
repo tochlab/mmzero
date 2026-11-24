@@ -47,6 +47,13 @@ impl ImageKey {
         }
     }
 
+    pub fn custom_emoji(emoji_id: impl Into<String>) -> Self {
+        Self {
+            file_id: emoji_id.into(),
+            variant: FileVariant::CustomEmoji,
+        }
+    }
+
     pub fn texture_name(&self) -> String {
         format!("image:{:?}:{}", self.variant, self.file_id)
     }
@@ -105,6 +112,17 @@ impl ImageCache {
         self.peek(key)
     }
 
+    pub fn ready_or_request(&mut self, key: &ImageKey) -> Option<egui::TextureHandle> {
+        let ready = match self.slot(key) {
+            ImageSlot::Ready(texture) => Some(texture.clone()),
+            _ => None,
+        };
+        if ready.is_none() {
+            self.request(key.clone());
+        }
+        ready
+    }
+
     pub fn peek(&self, key: &ImageKey) -> ImageSlot<'_> {
         let Some(entry) = self.entries.get(key) else {
             return ImageSlot::Missing;
@@ -121,8 +139,10 @@ impl ImageCache {
             return false;
         }
 
-        if matches!(key.variant, FileVariant::Preview | FileVariant::UserAvatar)
-            && self.pending() >= MAX_PENDING_IMAGES
+        if matches!(
+            key.variant,
+            FileVariant::Preview | FileVariant::UserAvatar | FileVariant::CustomEmoji
+        ) && self.pending() >= MAX_PENDING_IMAGES
         {
             return false;
         }
@@ -249,8 +269,11 @@ impl ImageCache {
         loop {
             let textures = self
                 .entries
-                .values()
-                .filter(|entry| matches!(entry.state, ImageState::Ready(_)))
+                .iter()
+                .filter(|(key, entry)| {
+                    key.variant != FileVariant::CustomEmoji
+                        && matches!(entry.state, ImageState::Ready(_))
+                })
                 .count();
             if textures <= MAX_PREVIEW_TEXTURES && self.texture_bytes <= MAX_PREVIEW_TEXTURE_BYTES {
                 break;
@@ -258,7 +281,10 @@ impl ImageCache {
             let Some(oldest) = self
                 .entries
                 .iter()
-                .filter(|(_, entry)| matches!(entry.state, ImageState::Ready(_)))
+                .filter(|(key, entry)| {
+                    key.variant != FileVariant::CustomEmoji
+                        && matches!(entry.state, ImageState::Ready(_))
+                })
                 .min_by_key(|(_, entry)| entry.last_used)
                 .map(|(key, _)| key.clone())
             else {
@@ -307,6 +333,15 @@ pub fn avatar_decode_side(pixels_per_point: f32) -> u32 {
         1.0
     };
     ((128.0 * ppp).ceil() as u32).clamp(64, 256)
+}
+
+pub fn emoji_decode_side(pixels_per_point: f32) -> u32 {
+    let ppp = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    };
+    ((32.0 * ppp).ceil() as u32).clamp(32, 128)
 }
 
 pub fn fit_attachment_size(
@@ -455,6 +490,22 @@ mod tests {
     }
 
     #[test]
+    fn custom_emoji_textures_do_not_consume_the_preview_texture_budget() {
+        let ctx = egui::Context::default();
+        let mut cache = ImageCache::default();
+        for index in 0..(MAX_PREVIEW_TEXTURES + 8) {
+            let key = ImageKey::custom_emoji(format!("emoji-{index}"));
+            let texture = ctx.load_texture(
+                format!("emoji-test-{index}"),
+                egui::ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 255]),
+                egui::TextureOptions::NEAREST,
+            );
+            cache.insert(key.clone(), texture);
+            assert!(matches!(cache.peek(&key), ImageSlot::Ready(_)));
+        }
+    }
+
+    #[test]
     fn pending_queue_is_bounded() {
         let mut cache = ImageCache::default();
         for index in 0..MAX_PENDING_IMAGES {
@@ -566,5 +617,35 @@ mod tests {
         assert_eq!(preview_decode_side(f32::NAN), 480);
 
         assert_eq!(preview_decode_side(4.0), MAX_PREVIEW_TEXTURE_SIDE);
+    }
+}
+
+#[cfg(test)]
+mod custom_emoji_tests {
+    use super::*;
+
+    #[test]
+    fn custom_emoji_keys_are_distinct_from_files_and_avatars() {
+        let emoji = ImageKey::custom_emoji("same-id");
+        assert_ne!(
+            emoji.texture_name(),
+            ImageKey::preview("same-id").texture_name()
+        );
+        assert_ne!(
+            emoji.texture_name(),
+            ImageKey::user_avatar("same-id").texture_name()
+        );
+        assert_eq!(
+            FileVariant::CustomEmoji.path("same-id"),
+            "emoji/same-id/image"
+        );
+        assert_eq!(FileVariant::CustomEmoji.byte_limit(), 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn emoji_decode_side_is_bounded() {
+        assert_eq!(emoji_decode_side(1.0), 32);
+        assert_eq!(emoji_decode_side(3.0), 96);
+        assert_eq!(emoji_decode_side(10.0), 128);
     }
 }
