@@ -60,6 +60,27 @@ fn state_with_channels() -> AppState {
     state
 }
 
+#[test]
+fn created_channels_are_added_once_and_replace_existing_entries() {
+    let mut state = state_with_channels();
+    state.add_channel(channel("new", 0));
+    assert!(state.channels.iter().any(|channel| channel.id == "new"));
+    assert_eq!(state.channel_label("new"), "new");
+
+    let mut updated = channel("b", 30);
+    updated.display_name = "Bee".to_owned();
+    state.add_channel(updated);
+    assert_eq!(
+        state
+            .channels
+            .iter()
+            .filter(|channel| channel.id == "b")
+            .count(),
+        1
+    );
+    assert_eq!(state.channel_label("b"), "Bee");
+}
+
 fn unread_with_thread(thread_unread: bool) -> UiEvent {
     UiEvent::UnreadRefreshed(Ok((
         0,

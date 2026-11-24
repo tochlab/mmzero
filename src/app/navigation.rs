@@ -52,6 +52,36 @@ pub(super) struct ConversationMenu {
     fresh: bool,
 }
 
+pub(super) struct NavigationMenu {
+    target: NavigationTarget,
+    pos: egui::Pos2,
+    fresh: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NavigationTarget {
+    Channels,
+    Direct,
+    Both,
+}
+
+impl NavigationTarget {
+    fn for_filter(filter: NavigationFilter) -> Option<Self> {
+        match filter {
+            NavigationFilter::All => Some(Self::Both),
+            NavigationFilter::Channels => Some(Self::Channels),
+            NavigationFilter::Direct => Some(Self::Direct),
+            NavigationFilter::Threads => None,
+        }
+    }
+}
+
+enum CreateMenuResult {
+    KeepOpen,
+    Close,
+    Create(NavigationTarget),
+}
+
 #[derive(Clone, Default)]
 struct ConversationSubtitle {
     author: String,
@@ -169,6 +199,7 @@ impl App {
         let mut thread_to_open = None;
         let mut load_more_threads = false;
         let mut menu_request = None;
+        let mut create_menu_request = None;
         let window_width = ctx.content_rect().width();
         self.rescale_panels_on_window_resize(&ctx, window_width);
         let panel_width = navigation_panel_width(window_width, self.settings.nav_width_percent);
@@ -214,6 +245,7 @@ impl App {
 
                 ui.add_space(6.0);
                 if self.profile_card.is_none()
+                    && self.navigation_menu.is_none()
                     && ui::keyboard_available(ui)
                     && search_shortcut_pressed(ui.ctx())
                 {
@@ -276,13 +308,24 @@ impl App {
                         } else {
                             label.to_owned()
                         };
-                        if ui
-                            .selectable_label(selected, egui::RichText::new(text))
-                            .clicked()
-                        {
+                        let response = ui.selectable_label(selected, egui::RichText::new(text));
+                        if response.clicked() {
                             self.navigation_filter = candidate;
                             self.highlighted_conversation = None;
                         }
+                        if let Some(target) = NavigationTarget::for_filter(candidate)
+                            && let Some(pos) = chat::context_secondary_click(ui.ctx())
+                            && response.rect.contains(pos)
+                        {
+                            create_menu_request = Some((target, pos));
+                        }
+                    }
+                    let plus = ui
+                        .small_button("+")
+                        .on_hover_text("Create a channel or start a direct message");
+                    if plus.clicked() {
+                        create_menu_request =
+                            Some((NavigationTarget::Both, plus.rect.left_bottom()));
                     }
                 });
                 ui.separator();
@@ -306,15 +349,16 @@ impl App {
                     .ctx()
                     .memory(|memory| memory.has_focus(conversation_list_id()));
                 let profile_card_open = self.profile_card.is_some();
-                let menu_open = self.conversation_menu.is_some();
+                let menu_open = self.conversation_menu.is_some() || self.navigation_menu.is_some();
                 let list_keys_active = !profile_card_open
                     && !menu_open
                     && ui::keyboard_available(ui)
                     && (list_focused
                         || (ui.rect_contains_pointer(area) && !text_input_has_focus(ui.ctx())));
                 let keys = self.navigate_conversations(ui, &rows, list_keys_active);
-                let key_scrolled =
-                    !profile_card_open && ui::keyboard_scroll_in(ui, area, area.height());
+                let key_scrolled = !profile_card_open
+                    && !menu_open
+                    && ui::keyboard_scroll_in(ui, area, area.height());
                 let mut clicked_row = None;
                 egui::ScrollArea::vertical()
                     .id_salt(("conversation-list", filter))
@@ -381,7 +425,18 @@ impl App {
             .is_some_and(|response| response.dragged());
         self.record_navigation_width(panel.response.rect.width(), window_width, resizing);
 
+        if let Some((target, pos)) = create_menu_request {
+            self.conversation_menu = None;
+            self.thread_menu = None;
+            self.profile_card = None;
+            self.navigation_menu = Some(NavigationMenu {
+                target,
+                pos,
+                fresh: true,
+            });
+        }
         if let Some((channel_id, direct, pos)) = menu_request {
+            self.navigation_menu = None;
             self.conversation_menu = Some(ConversationMenu {
                 channel_id,
                 direct,
@@ -391,6 +446,13 @@ impl App {
         }
         if let Some((channel_id, muted)) = self.show_conversation_menu(&ctx) {
             self.handle_action(Action::SetChannelMuted { channel_id, muted });
+        }
+        if let Some(target) = self.show_navigation_menu(&ctx) {
+            match target {
+                NavigationTarget::Channels => self.open_create_channel(),
+                NavigationTarget::Direct => self.open_direct_picker(),
+                NavigationTarget::Both => {}
+            }
         }
 
         if let Some(team_id) = team_to_load {
@@ -467,6 +529,24 @@ impl App {
             self.conversation_menu = None;
         }
         None
+    }
+
+    fn show_navigation_menu(&mut self, ctx: &egui::Context) -> Option<NavigationTarget> {
+        let result = {
+            let menu = self.navigation_menu.as_mut()?;
+            create_chat_menu(ctx, menu)
+        };
+        match result {
+            CreateMenuResult::KeepOpen => None,
+            CreateMenuResult::Close => {
+                self.navigation_menu = None;
+                None
+            }
+            CreateMenuResult::Create(target) => {
+                self.navigation_menu = None;
+                Some(target)
+            }
+        }
     }
 
     fn navigate_conversations(
@@ -613,6 +693,56 @@ impl App {
             });
         }
         self.last_window_width = window_width;
+    }
+}
+
+fn create_chat_menu(ctx: &egui::Context, menu: &mut NavigationMenu) -> CreateMenuResult {
+    let fresh = std::mem::replace(&mut menu.fresh, false);
+    let target = menu.target;
+    let pos = menu.pos;
+    let mut chosen = None;
+    let area = egui::Area::new(egui::Id::unique("create-chat-menu"))
+        .kind(egui::UiKind::Menu)
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .default_size([ctx.global_style().spacing.menu_width, 60.0])
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                    ui.set_min_width(200.0);
+                    if matches!(target, NavigationTarget::Channels | NavigationTarget::Both)
+                        && ui.button("Create channel…").clicked()
+                    {
+                        chosen = Some(NavigationTarget::Channels);
+                    }
+                    if matches!(target, NavigationTarget::Direct | NavigationTarget::Both)
+                        && ui.button("Start direct message…").clicked()
+                    {
+                        chosen = Some(NavigationTarget::Direct);
+                    }
+                });
+            });
+        });
+    if let Some(target) = chosen {
+        return CreateMenuResult::Create(target);
+    }
+    let click_pos = ctx
+        .input(|input| {
+            input
+                .pointer
+                .any_click()
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        })
+        .or_else(|| chat::context_secondary_click(ctx));
+    let clicked_outside = !fresh && click_pos.is_some_and(|pos| !area.response.rect.contains(pos));
+    let escaped =
+        ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if clicked_outside || escaped {
+        CreateMenuResult::Close
+    } else {
+        CreateMenuResult::KeepOpen
     }
 }
 
@@ -928,6 +1058,80 @@ fn navigation_panel_width(window_width: f32, preferred_percent: f32) -> Navigati
 mod tests {
     use super::*;
     use crate::ui::TestContextExt;
+
+    #[test]
+    fn create_menu_offers_the_actions_for_the_requested_tab() {
+        fn collect(shape: &egui::epaint::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    labels.push(text.galley.text().to_owned());
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn labels(target: NavigationTarget) -> Vec<String> {
+            let ctx = egui::Context::default();
+            let mut menu = NavigationMenu {
+                target,
+                pos: egui::pos2(20.0, 20.0),
+                fresh: true,
+            };
+            let input = || egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run_test_ui(input(), |ctx| {
+                let _ = create_chat_menu(ctx, &mut menu);
+            });
+            let output = ctx.run_test_ui(input(), |ctx| {
+                let _ = create_chat_menu(ctx, &mut menu);
+            });
+            let mut labels = Vec::new();
+            for clipped in &output.shapes {
+                collect(&clipped.shape, &mut labels);
+            }
+            labels
+        }
+
+        assert_eq!(labels(NavigationTarget::Channels), vec!["Create channel…"]);
+        assert_eq!(
+            labels(NavigationTarget::Direct),
+            vec!["Start direct message…"]
+        );
+        assert_eq!(
+            labels(NavigationTarget::Both),
+            vec!["Create channel…", "Start direct message…"]
+        );
+    }
+
+    #[test]
+    fn tab_filters_map_to_their_creation_targets() {
+        assert_eq!(
+            NavigationTarget::for_filter(NavigationFilter::Channels),
+            Some(NavigationTarget::Channels)
+        );
+        assert_eq!(
+            NavigationTarget::for_filter(NavigationFilter::Direct),
+            Some(NavigationTarget::Direct)
+        );
+        assert_eq!(
+            NavigationTarget::for_filter(NavigationFilter::All),
+            Some(NavigationTarget::Both)
+        );
+        assert_eq!(
+            NavigationTarget::for_filter(NavigationFilter::Threads),
+            None
+        );
+    }
 
     #[test]
     fn conversation_filters_keep_channels_directs_and_threads_separate() {

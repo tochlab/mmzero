@@ -373,6 +373,19 @@ impl AppState {
             .any(|channel| channel.id == channel_id)
     }
 
+    pub(crate) fn add_channel(&mut self, channel: Channel) {
+        if let Some(existing) = self
+            .channels
+            .iter_mut()
+            .find(|existing| existing.id == channel.id)
+        {
+            *existing = channel;
+        } else {
+            self.channels.push(channel);
+        }
+        self.rebuild_labels_and_sort();
+    }
+
     pub(crate) fn is_direct_channel(&self, channel_id: &str) -> bool {
         self.direct_channels
             .iter()

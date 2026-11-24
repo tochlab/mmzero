@@ -364,6 +364,101 @@ impl ApiClient {
         self.post_json("channels/direct", &user_ids).await
     }
 
+    pub async fn create_channel(
+        &self,
+        team_id: &str,
+        name: &str,
+        display_name: &str,
+        channel_type: &str,
+    ) -> Result<Channel, ApiError> {
+        if !matches!(channel_type, "O" | "P") {
+            return Err(ApiError::Internal(
+                "a channel must be public or private".to_owned(),
+            ));
+        }
+        self.post_json(
+            "channels",
+            &CreateChannel {
+                team_id,
+                name,
+                display_name,
+                channel_type,
+            },
+        )
+        .await
+    }
+
+    pub async fn team_users_page(
+        &self,
+        team_id: &str,
+        page: usize,
+        per_page: usize,
+    ) -> Result<Vec<MentionUser>, ApiError> {
+        let page = page.to_string();
+        let per_page = per_page.clamp(1, 200).to_string();
+        let users: Vec<User> = self
+            .get_json(
+                "users",
+                &[
+                    ("in_team", team_id),
+                    ("active", "true"),
+                    ("page", page.as_str()),
+                    ("per_page", per_page.as_str()),
+                ],
+            )
+            .await?;
+        Ok(users
+            .into_iter()
+            .filter(|user| !user.username.trim().is_empty())
+            .map(User::into_mention_user)
+            .collect())
+    }
+
+    pub async fn search_users(
+        &self,
+        term: &str,
+        team_id: &str,
+        limit: usize,
+    ) -> Result<Vec<MentionUser>, ApiError> {
+        let users: Vec<User> = self
+            .post_json(
+                "users/search",
+                &SearchUsers {
+                    term,
+                    team_id,
+                    limit: limit.clamp(1, 100),
+                },
+            )
+            .await?;
+        Ok(users
+            .into_iter()
+            .filter(|user| !user.username.trim().is_empty())
+            .map(User::into_mention_user)
+            .collect())
+    }
+
+    pub async fn search_users_by_name(
+        &self,
+        term: &str,
+        team_id: &str,
+        limit: usize,
+    ) -> Result<Vec<MentionUser>, ApiError> {
+        let tokens = term.split_whitespace().collect::<Vec<_>>();
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        if tokens.len() == 1 {
+            return self.search_users(term, team_id, limit).await;
+        }
+        let mut users = Vec::new();
+        for token in tokens {
+            users.extend(self.search_users(token, team_id, limit).await?);
+        }
+        users.sort_by(|first, second| first.id.cmp(&second.id));
+        users.dedup_by(|first, second| first.id == second.id);
+        Ok(users)
+    }
+
     pub async fn mention_users(
         &self,
         channel_id: &str,
@@ -1703,6 +1798,22 @@ struct ViewChannel<'a> {
     channel_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     prev_channel_id: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct CreateChannel<'a> {
+    team_id: &'a str,
+    name: &'a str,
+    display_name: &'a str,
+    #[serde(rename = "type")]
+    channel_type: &'a str,
+}
+
+#[derive(Serialize)]
+struct SearchUsers<'a> {
+    term: &'a str,
+    team_id: &'a str,
+    limit: usize,
 }
 
 #[derive(Serialize)]

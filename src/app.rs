@@ -12,6 +12,7 @@ use crate::ui;
 
 mod chat;
 mod chrome;
+mod create_chat;
 mod download;
 mod events;
 mod images;
@@ -22,9 +23,10 @@ mod session;
 
 use chat::ThreadMenu;
 use chrome::{apply_font_size, apply_theme, install_navigation_fonts};
+use create_chat::CreateChat;
 use events::{EventSender, Tasks};
 use images::ImageViewer;
-use navigation::{ConversationMenu, NavigationFilter};
+use navigation::{ConversationMenu, NavigationFilter, NavigationMenu};
 
 const IMAGE_PARALLELISM: usize = 3;
 
@@ -71,6 +73,10 @@ pub struct App {
     focus_login_password: bool,
     thread_menu: Option<ThreadMenu>,
     conversation_menu: Option<ConversationMenu>,
+    navigation_menu: Option<NavigationMenu>,
+    create_chat: Option<CreateChat>,
+    create_chat_request_id: u64,
+    directory_request_id: u64,
     last_window_width: f32,
     last_threads_refresh: Option<std::time::Instant>,
     threads_refresh_due: Option<std::time::Instant>,
@@ -149,6 +155,10 @@ impl App {
             focus_login_password,
             thread_menu: None,
             conversation_menu: None,
+            navigation_menu: None,
+            create_chat: None,
+            create_chat_request_id: 0,
+            directory_request_id: 0,
             last_window_width: 0.0,
             last_threads_refresh: None,
             threads_refresh_due: None,
@@ -226,6 +236,8 @@ impl eframe::App for App {
         if self.state.api.is_none() {
             self.thread_menu = None;
             self.conversation_menu = None;
+            self.navigation_menu = None;
+            self.create_chat = None;
             self.show_login(ui);
             block_disallowed_open_urls(&ctx);
             return;
@@ -248,6 +260,7 @@ impl eframe::App for App {
 
         self.show_thread_context_menu(&ctx);
         chat::show_profile_card(self, &ctx);
+        self.show_create_chat(&ctx);
         if self.image_viewer.is_some() {
             self.show_image_viewer(ui);
         }

@@ -1212,7 +1212,7 @@ impl App {
         self.load_user_profile(user_id);
     }
 
-    pub(super) fn open_direct_chat(&mut self, user_id: String, author_name: String) {
+    pub(super) fn open_direct_chat(&mut self, user_id: String, author_name: String) -> Option<u64> {
         self.direct_chat_request_id = self.direct_chat_request_id.wrapping_add(1);
         let request_id = self.direct_chat_request_id;
         if let Some(channel_id) = self
@@ -1229,11 +1229,9 @@ impl App {
             self.focus_composer = true;
             self.profile_card = None;
             self.handle_action(Action::LoadPosts(channel_id));
-            return;
+            return None;
         }
-        let Some(api) = self.state.api.clone() else {
-            return;
-        };
+        let api = self.state.api.clone()?;
         let events = self.sender();
         let requested_author_name = author_name.clone();
         self.spawn_task(TaskKind::DirectChat, async move {
@@ -1244,6 +1242,7 @@ impl App {
                 result,
             });
         });
+        Some(request_id)
     }
 }
 

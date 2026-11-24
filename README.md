@@ -6,6 +6,7 @@ A lightweight alternative Mattermost GUI client in Rust. The project is in an ea
 
 - Connect to a single server and sign in with username and password.
 - User's teams, a unified list of channels and direct messages with "All", "Channels", "Direct", and "Threads" filters; group DMs are supported.
+- Create public and private channels from the "Channels" tab and start one-to-one direct messages from the "Direct" tab: right-click the tab or use the "+" button next to the filters. Channel creation uses a display name and an editable URL name; the URL is generated from the name and falls back to a random slug when no Latin characters remain. The direct-message picker loads the first page of the current team and searches the whole team by full name, username, or nickname.
 - The last opened team is remembered and selected on the next sign-in if the user is still a member of it.
 - Channels and conversations are sorted by the time of the last non-system top-level message. System notices (join/leave, presence-like membership events, and other `system_*` posts) and thread replies do not reorder the list.
 - Channel history in batches of 50 messages with loading of older ones.
@@ -30,7 +31,7 @@ A lightweight alternative Mattermost GUI client in Rust. The project is in an ea
 - The password and session token are stored only in process memory and are not written to files or logs. They are wiped on sign-out and on a successful sign-in (best-effort: the UI text editor's undo buffer may retain copies until overwritten).
 - On explicit sign-out from Mattermost and on app exit, the client attempts to terminate the server-side Mattermost session (`POST /users/logout`); the request is given a short timeout so it does not delay shutdown. Hiding the window to the tray does not end the session.
 
-Inline images from Markdown are not loaded (their alt text is shown instead), and OpenGraph link previews, SSO, global message search, and joining channels, as well as a long-term history cache, are not yet implemented. The search field in the side panel only filters already-loaded conversations.
+Inline images from Markdown are not loaded (their alt text is shown instead), and OpenGraph link previews, SSO, global message search, joining channels, inviting members to a newly created private channel, creating group DMs, and creating channels from plugins or templates, as well as a long-term history cache, are not yet implemented. The search field in the side panel only filters already-loaded conversations.
 
 ## Running from source
 

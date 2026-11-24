@@ -115,6 +115,9 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
+        self.close_create_chat();
+        self.navigation_menu = None;
+        self.conversation_menu = None;
         for kind in [
             TaskKind::Channels,
             TaskKind::Posts,
@@ -577,6 +580,52 @@ impl App {
         self.events.request_repaint_after(Duration::from_secs(1));
     }
 
+    pub(super) fn create_channel(
+        &mut self,
+        request_id: u64,
+        team_id: String,
+        name: String,
+        display_name: String,
+        channel_type: String,
+    ) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let events = self.sender();
+        self.spawn_task(TaskKind::CreateChannel, async move {
+            let result = api
+                .create_channel(&team_id, &name, &display_name, &channel_type)
+                .await;
+            events.send(UiEvent::ChannelCreated {
+                request_id,
+                team_id,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn load_user_directory(&mut self, team_id: String, term: String, request_id: u64) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let term = term.trim().trim_start_matches('@').to_owned();
+        let events = self.sender();
+        self.spawn_task(TaskKind::UserDirectory, async move {
+            let result = if term.is_empty() {
+                api.team_users_page(&team_id, 0, super::create_chat::DIRECTORY_PAGE_SIZE)
+                    .await
+            } else {
+                api.search_users_by_name(&term, &team_id, super::create_chat::SEARCH_LIMIT)
+                    .await
+            };
+            events.send(UiEvent::UserDirectoryLoaded {
+                request_id,
+                term,
+                result,
+            });
+        });
+    }
+
     pub(super) fn send_post(
         &mut self,
         channel_id: String,
@@ -647,6 +696,11 @@ impl App {
         self.focus_search = false;
         self.focus_composer = false;
         self.thread_menu = None;
+        self.conversation_menu = None;
+        self.navigation_menu = None;
+        self.create_chat = None;
+        self.create_chat_request_id = self.create_chat_request_id.wrapping_add(1);
+        self.directory_request_id = self.directory_request_id.wrapping_add(1);
         self.threads_refresh_due = None;
         self.last_threads_refresh = None;
     }

@@ -21,6 +21,16 @@ pub enum UiEvent {
         author_name: String,
         result: Result<Channel, ApiError>,
     },
+    ChannelCreated {
+        request_id: u64,
+        team_id: String,
+        result: Result<Channel, ApiError>,
+    },
+    UserDirectoryLoaded {
+        request_id: u64,
+        term: String,
+        result: Result<Vec<MentionUser>, ApiError>,
+    },
     PostsLoaded(Result<(u64, PostsPage), ApiError>),
     PostsRefreshed(Result<(u64, u64, PostsPage), ApiError>),
     PostSent(Result<Post, ApiError>, String, String, Vec<PathBuf>),
@@ -140,6 +150,18 @@ pub enum Action {
         message: String,
         composer_key: String,
         files: Vec<PathBuf>,
+    },
+    CreateChannel {
+        request_id: u64,
+        team_id: String,
+        name: String,
+        display_name: String,
+        channel_type: String,
+    },
+    LoadUserDirectory {
+        team_id: String,
+        term: String,
+        request_id: u64,
     },
     RefreshThreads,
     LoadMoreThreads,
@@ -273,6 +295,8 @@ impl AppState {
 
             UiEvent::UserProfileLoaded { .. } => {}
             UiEvent::DirectChatOpened { .. } => {}
+            UiEvent::ChannelCreated { .. } => {}
+            UiEvent::UserDirectoryLoaded { .. } => {}
             UiEvent::PostsLoaded(result) => match result {
                 Ok((generation, page)) if generation == self.data_generation => {
                     let newest_post = newest_post_at(&page.posts);

@@ -1866,4 +1866,179 @@ mod test_server {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[tokio::test]
+    async fn create_channel_posts_team_name_display_and_privacy() {
+        let body = serde_json::json!({
+            "id": "new-channel",
+            "name": "project-alpha",
+            "display_name": "Project Alpha",
+            "type": "P"
+        })
+        .to_string();
+        let (base, captured) = serve_capturing(
+            [Response::ok(body.into_bytes()).with_status("201 Created")],
+            1,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+
+        let channel = client
+            .create_channel("team-1", "project-alpha", "Project Alpha", "P")
+            .await
+            .unwrap();
+        assert_eq!(channel.id, "new-channel");
+        assert_eq!(channel.channel_type, "P");
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(request.starts_with("POST /api/v4/channels "));
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["team_id"], "team-1");
+        assert_eq!(body["name"], "project-alpha");
+        assert_eq!(body["display_name"], "Project Alpha");
+        assert_eq!(body["type"], "P");
+    }
+
+    #[tokio::test]
+    async fn create_channel_reports_forbidden_without_hiding_the_server_message() {
+        let body = serde_json::json!({"message": "You do not have the appropriate permissions."})
+            .to_string();
+        let base = serve(
+            [Response::ok(body.into_bytes()).with_status("403 Forbidden")],
+            1,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+
+        let result = client
+            .create_channel("team-1", "project-alpha", "Project Alpha", "O")
+            .await;
+        assert!(matches!(
+            result,
+            Err(ApiError::Server { status, message })
+                if status == StatusCode::FORBIDDEN && message.contains("permissions")
+        ));
+    }
+
+    #[tokio::test]
+    async fn team_users_page_requests_active_team_members_and_maps_profiles() {
+        let body = serde_json::json!([
+            {
+                "id": "u1",
+                "username": "alice",
+                "nickname": "Ali",
+                "first_name": "Alice",
+                "last_name": "Example"
+            },
+            {
+                "id": "u2",
+                "username": "",
+                "first_name": "No",
+                "last_name": "Login"
+            }
+        ])
+        .to_string();
+        let (base, captured) = serve_capturing([Response::ok(body.into_bytes())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        let users = client.team_users_page("team-1", 0, 100).await.unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].full_name(), "Alice Example");
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(request.starts_with("GET /api/v4/users?"));
+        assert!(request.contains("in_team=team-1"));
+        assert!(request.contains("active=true"));
+        assert!(request.contains("page=0"));
+        assert!(request.contains("per_page=100"));
+    }
+
+    #[tokio::test]
+    async fn search_users_posts_term_team_and_limit() {
+        let body = serde_json::json!([{
+            "id": "u1",
+            "username": "alice",
+            "nickname": "Ali",
+            "first_name": "Alice",
+            "last_name": "Example"
+        }])
+        .to_string();
+        let (base, captured) = serve_capturing([Response::ok(body.into_bytes())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        let users = client
+            .search_users("alice example", "team-1", 100)
+            .await
+            .unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].full_name(), "Alice Example");
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(request.starts_with("POST /api/v4/users/search "));
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["term"], "alice example");
+        assert_eq!(body["team_id"], "team-1");
+        assert_eq!(body["limit"], 100);
+    }
+
+    #[tokio::test]
+    async fn multi_word_user_search_queries_each_token_and_merges_unique_users() {
+        let first = serde_json::json!([{
+            "id": "u1",
+            "username": "alice",
+            "nickname": "Ali",
+            "first_name": "Alice",
+            "last_name": "Example"
+        }])
+        .to_string();
+        let second = serde_json::json!([
+            {
+                "id": "u1",
+                "username": "alice",
+                "nickname": "Ali",
+                "first_name": "Alice",
+                "last_name": "Example"
+            },
+            {
+                "id": "u2",
+                "username": "example",
+                "first_name": "Example",
+                "last_name": "User"
+            }
+        ])
+        .to_string();
+        let (base, captured) = serve_capturing(
+            [
+                Response::ok(first.into_bytes()),
+                Response::ok(second.into_bytes()),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+
+        let users = client
+            .search_users_by_name("Alice Example", "team-1", 100)
+            .await
+            .unwrap();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users.iter().filter(|user| user.id == "u1").count(), 1);
+
+        let requests = captured.lock().unwrap();
+        let terms = requests
+            .iter()
+            .map(|request| {
+                let request = String::from_utf8_lossy(request);
+                let body = request.split_once("\r\n\r\n").unwrap().1;
+                let body: serde_json::Value = serde_json::from_str(body).unwrap();
+                body["term"].as_str().unwrap().to_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(terms, ["Alice", "Example"]);
+    }
 }

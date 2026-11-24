@@ -53,6 +53,8 @@ pub(super) enum TaskKind {
     Navigation,
     Mentions,
     DirectChat,
+    CreateChannel,
+    UserDirectory,
     Pinned,
     JumpPost,
 }
@@ -72,6 +74,8 @@ impl TaskKind {
             | Self::Unread
             | Self::Navigation
             | Self::DirectChat
+            | Self::CreateChannel
+            | Self::UserDirectory
             | Self::Pinned
             | Self::JumpPost => None,
             Self::Mentions => None,
@@ -159,17 +163,36 @@ impl App {
                 }
                 continue;
             }
+            if let UiEvent::ChannelCreated {
+                request_id,
+                team_id,
+                result,
+            } = event
+            {
+                self.handle_channel_created(request_id, team_id, result);
+                continue;
+            }
+            if let UiEvent::UserDirectoryLoaded {
+                request_id,
+                term,
+                result,
+            } = event
+            {
+                self.handle_user_directory_loaded(request_id, term, result);
+                continue;
+            }
             if let UiEvent::DirectChatOpened { request_id, .. } = &event
                 && *request_id != self.direct_chat_request_id
             {
                 continue;
             }
             if let UiEvent::DirectChatOpened {
+                request_id,
                 author_name,
                 result,
-                ..
             } = event
             {
+                let waiting = self.is_waiting_for_direct_chat(request_id);
                 self.profile_card = None;
                 match result {
                     Ok(mut channel) => {
@@ -197,6 +220,9 @@ impl App {
                         self.state
                             .set_status(format!("Opened direct chat with {author_name}"));
                         self.focus_composer = true;
+                        if waiting {
+                            self.complete_direct_chat();
+                        }
                         self.load_posts(channel_id);
                     }
                     Err(error) if error.is_unauthorized() => {
@@ -204,8 +230,12 @@ impl App {
                         self.handle_actions(actions);
                     }
                     Err(error) => {
-                        self.state
-                            .set_error_status(format!("Could not open direct chat: {error}"));
+                        let message = format!("Could not open direct chat: {error}");
+                        if waiting {
+                            self.fail_direct_chat(request_id, message);
+                        } else {
+                            self.state.set_error_status(message);
+                        }
                     }
                 }
                 continue;
@@ -442,6 +472,18 @@ impl App {
                 composer_key,
                 files,
             } => self.send_post(channel_id, root_id, message, composer_key, files),
+            Action::CreateChannel {
+                request_id,
+                team_id,
+                name,
+                display_name,
+                channel_type,
+            } => self.create_channel(request_id, team_id, name, display_name, channel_type),
+            Action::LoadUserDirectory {
+                team_id,
+                term,
+                request_id,
+            } => self.load_user_directory(team_id, term, request_id),
             Action::RefreshThreads => self.schedule_threads_refresh(),
             Action::LoadMoreThreads => self.refresh_threads(false),
             Action::SetChannelMuted { channel_id, muted } => {
