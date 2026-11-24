@@ -9,6 +9,9 @@ use eframe::egui;
 use egui_commonmark::{AlertBundle, CommonMarkCache, CommonMarkViewer};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
+use crate::emoji;
+use crate::state::CustomEmojiState;
+
 const MAX_MARKDOWN_CACHE_ENTRIES: usize = 4096;
 
 const MAX_MARKDOWN_CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -65,8 +68,13 @@ pub struct MarkdownCache {
 }
 
 impl MarkdownCache {
-    pub fn render(&mut self, ui: &mut egui::Ui, text: &str) -> Vec<String> {
-        let prepared = self.get_or_prepare(text);
+    pub fn render(
+        &mut self,
+        ui: &mut egui::Ui,
+        text: &str,
+        custom: &CustomEmojiState,
+    ) -> Vec<String> {
+        let prepared = self.get_or_prepare(text, custom);
         if prepared.plain {
             ui.add(egui::Label::new(prepared.text.as_str()).wrap());
         } else {
@@ -79,14 +87,14 @@ impl MarkdownCache {
         prepared.links.clone()
     }
 
-    fn get_or_prepare(&mut self, text: &str) -> Rc<PreparedMessage> {
-        let key = message_hash(text);
+    fn get_or_prepare(&mut self, text: &str, custom: &CustomEmojiState) -> Rc<PreparedMessage> {
+        let key = prepared_hash(text, custom);
         self.tick = self.tick.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.last_used = self.tick;
             return Rc::clone(&entry.prepared);
         }
-        let prepared = Rc::new(prepare_message(text));
+        let prepared = Rc::new(prepare_message(text, custom));
         let estimated_bytes = prepared.estimated_bytes;
         if estimated_bytes <= MAX_MARKDOWN_CACHE_BYTES {
             while self.entries.len() >= MAX_MARKDOWN_CACHE_ENTRIES
@@ -127,7 +135,7 @@ impl MarkdownCache {
     }
 }
 
-fn prepare_message(text: &str) -> PreparedMessage {
+fn prepare_message(text: &str, custom: &CustomEmojiState) -> PreparedMessage {
     if text.len() > MAX_MARKDOWN_MESSAGE_BYTES {
         return PreparedMessage {
             text: text.to_owned(),
@@ -197,7 +205,9 @@ fn prepare_message(text: &str) -> PreparedMessage {
                 });
             }
             Event::Text(_) if !in_code_block && in_link == 0 => {
-                for url in bare_url_ranges(&text[range.clone()]) {
+                let value = &text[range.clone()];
+                let urls = bare_url_ranges(value);
+                for url in &urls {
                     edits.push(Edit::Insert {
                         at: range.start + url.start,
                         text: "<".to_owned(),
@@ -210,6 +220,12 @@ fn prepare_message(text: &str) -> PreparedMessage {
                         &mut links,
                         &text[range.start + url.start..range.start + url.end],
                     );
+                }
+                for (span, replacement) in emoji_replacements(value, custom, &urls) {
+                    edits.push(Edit::Replace {
+                        range: range.start + span.start..range.start + span.end,
+                        text: replacement,
+                    });
                 }
             }
             _ => {}
@@ -238,6 +254,106 @@ fn prepare_message(text: &str) -> PreparedMessage {
         plain: false,
         estimated_bytes,
     }
+}
+
+fn prepared_hash(text: &str, custom: &CustomEmojiState) -> u128 {
+    let mut first = DefaultHasher::new();
+    first.write_u8(2);
+    text.hash(&mut first);
+    custom.generation.hash(&mut first);
+    custom.len().hash(&mut first);
+    let mut second = DefaultHasher::new();
+    second.write_u8(3);
+    text.hash(&mut second);
+    custom.generation.hash(&mut second);
+    custom.len().hash(&mut second);
+    ((first.finish() as u128) << 64) | second.finish() as u128
+}
+
+fn emoji_replacements(
+    text: &str,
+    custom: &CustomEmojiState,
+    skip: &[Range<usize>],
+) -> Vec<(Range<usize>, String)> {
+    let mut replacements = Vec::new();
+    let mut index = 0;
+    while index < text.len() {
+        if skip.iter().any(|range| range.contains(&index)) {
+            index += char_len(text, index);
+            continue;
+        }
+        let rest = &text[index..];
+        let Some(character) = rest.chars().next() else {
+            break;
+        };
+        if character == ':' {
+            if let Some((length, name)) = shortcode(rest)
+                && let Some(uri) = emoji_image_uri(name, custom)
+            {
+                replacements.push((index..index + length, format!("![]({uri})")));
+                index += length;
+                continue;
+            }
+        } else if emoji::is_emoji_char(character as u32) {
+            if let Some(cluster) = emoji::zwj_cluster_len(rest) {
+                if let Some((length, entry)) = emoji::match_prefix(rest)
+                    && length == cluster
+                {
+                    replacements.push((index..index + length, image_markup(entry)));
+                    index += length;
+                } else {
+                    index += cluster;
+                }
+                continue;
+            }
+            if let Some((length, entry)) = emoji::match_prefix(rest) {
+                replacements.push((index..index + length, image_markup(entry)));
+                index += length;
+                continue;
+            }
+        }
+        index += character.len_utf8();
+    }
+    replacements
+}
+
+fn char_len(text: &str, index: usize) -> usize {
+    text[index..]
+        .chars()
+        .next()
+        .map(char::len_utf8)
+        .unwrap_or(1)
+}
+
+fn shortcode(text: &str) -> Option<(usize, &str)> {
+    let rest = text.strip_prefix(':')?;
+    let mut end = 0;
+    for (offset, character) in rest.char_indices() {
+        if !(character.is_ascii_alphanumeric() || matches!(character, '_' | '+' | '-')) {
+            break;
+        }
+        end = offset + character.len_utf8();
+        if end > 64 {
+            return None;
+        }
+    }
+    if end == 0 || !rest[end..].starts_with(':') {
+        return None;
+    }
+    Some((end + 2, &rest[..end]))
+}
+
+fn emoji_image_uri(name: &str, custom: &CustomEmojiState) -> Option<String> {
+    if let Some(entry) = emoji::find_exact(name) {
+        return Some(format!("{}{}", emoji::EMOJI_SCHEME, entry.id()));
+    }
+    custom
+        .get(name)
+        .map(|emoji| format!("{}{}", emoji::CUSTOM_EMOJI_SCHEME, emoji.id.as_str()))
+}
+
+fn image_markup(entry: &emoji::EmojiEntry) -> String {
+    format!("![]({}{})", emoji::EMOJI_SCHEME, entry.id())
 }
 
 fn parser_options() -> Options {
@@ -390,20 +506,14 @@ fn url_end(text: &str) -> usize {
     end
 }
 
-pub(crate) fn message_hash(text: &str) -> u128 {
-    let mut first = DefaultHasher::new();
-    first.write_u8(0);
-    text.hash(&mut first);
-    let mut second = DefaultHasher::new();
-    second.write_u8(1);
-    text.hash(&mut second);
-    ((first.finish() as u128) << 64) | second.finish() as u128
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::TestContextExt;
+
+    fn prepare(text: &str) -> PreparedMessage {
+        prepare_message(text, &CustomEmojiState::default())
+    }
 
     fn rendered_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
         fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, egui::Rect)>) {
@@ -431,7 +541,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut links = Vec::new();
         let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
-            links = cache.render(ui, text);
+            links = cache.render(ui, text, &CustomEmojiState::default());
         });
         (rendered_texts(&output), links)
     }
@@ -447,7 +557,7 @@ mod tests {
             ..Default::default()
         };
         ctx.run_test_ui(input, |ui| {
-            cache.render(ui, text);
+            cache.render(ui, text, &CustomEmojiState::default());
             block_disallowed_open_urls(ui.ctx());
         })
     }
@@ -506,19 +616,19 @@ mod tests {
 
     #[test]
     fn soft_breaks_become_hard_breaks() {
-        let prepared = prepare_message("line one\nline two");
+        let prepared = prepare("line one\nline two");
         assert_eq!(prepared.text, "line one  \nline two");
     }
 
     #[test]
     fn soft_breaks_inside_code_stay_untouched() {
-        let prepared = prepare_message("```\nline one\nline two\n```");
+        let prepared = prepare("```\nline one\nline two\n```");
         assert!(!prepared.text.contains("  \n"));
     }
 
     #[test]
     fn bare_urls_are_wrapped_outside_code_and_links() {
-        let prepared = prepare_message(
+        let prepared = prepare(
             "see https://example.com/a, http://x.test/(b)\n\n`https://code.test`\n\n```\nhttps://fence.test\n```\n\n[docs](https://docs.test)",
         );
         assert!(prepared.text.contains("<https://example.com/a>"));
@@ -537,20 +647,20 @@ mod tests {
 
     #[test]
     fn unsafe_link_schemes_are_not_collected() {
-        let prepared = prepare_message("[run](javascript:alert(1)) and [site](https://ok.test)");
+        let prepared = prepare("[run](javascript:alert(1)) and [site](https://ok.test)");
         assert_eq!(prepared.links, vec!["https://ok.test".to_owned()]);
     }
 
     #[test]
     fn uppercase_bare_urls_are_wrapped() {
-        let prepared = prepare_message("see HTTPS://EXAMPLE.COM now");
+        let prepared = prepare("see HTTPS://EXAMPLE.COM now");
         assert_eq!(prepared.text, "see <HTTPS://EXAMPLE.COM> now");
         assert_eq!(prepared.links, vec!["HTTPS://EXAMPLE.COM".to_owned()]);
     }
 
     #[test]
     fn links_with_parentheses_are_collected() {
-        let prepared = prepare_message("[wiki](https://en.wikipedia.org/wiki/Foo_(bar))");
+        let prepared = prepare("[wiki](https://en.wikipedia.org/wiki/Foo_(bar))");
         assert_eq!(
             prepared.links,
             vec!["https://en.wikipedia.org/wiki/Foo_(bar)".to_owned()]
@@ -559,28 +669,28 @@ mod tests {
 
     #[test]
     fn images_become_alt_text() {
-        let prepared = prepare_message("before ![alt *text*](https://example.com/y.png) after");
+        let prepared = prepare("before ![alt *text*](https://example.com/y.png) after");
         assert_eq!(prepared.text, "before alt text after");
         assert!(prepared.links.is_empty());
     }
 
     #[test]
     fn images_without_alt_become_links() {
-        let prepared = prepare_message("![](https://example.com/y.png)");
+        let prepared = prepare("![](https://example.com/y.png)");
         assert_eq!(prepared.text, "<https://example.com/y.png>");
         assert_eq!(prepared.links, vec!["https://example.com/y.png".to_owned()]);
     }
 
     #[test]
     fn duplicates_are_collected_once() {
-        let prepared = prepare_message("[a](https://example.com) https://example.com");
+        let prepared = prepare("[a](https://example.com) https://example.com");
         assert_eq!(prepared.links, vec!["https://example.com".to_owned()]);
     }
 
     #[test]
     fn oversized_messages_render_as_plain_text() {
         let text = "x".repeat(MAX_MARKDOWN_MESSAGE_BYTES + 1);
-        let prepared = prepare_message(&text);
+        let prepared = prepare(&text);
         assert!(prepared.plain);
         assert!(prepared.links.is_empty());
     }
@@ -595,7 +705,7 @@ mod tests {
             .join("|");
         let text = format!("| {cells} |\n| {delimiters} |\n");
         assert!(text.len() < MAX_MARKDOWN_MESSAGE_BYTES);
-        let prepared = prepare_message(&text);
+        let prepared = prepare(&text);
         assert!(prepared.plain);
         assert!(prepared.links.is_empty());
     }
@@ -702,15 +812,15 @@ mod tests {
     #[test]
     fn markdown_cache_reuses_prepared_messages_and_clears_explicitly() {
         let mut cache = MarkdownCache::default();
-        let first = cache.get_or_prepare("hello **world**");
-        let second = cache.get_or_prepare("hello **world**");
+        let first = cache.get_or_prepare("hello **world**", &CustomEmojiState::default());
+        let second = cache.get_or_prepare("hello **world**", &CustomEmojiState::default());
         assert!(Rc::ptr_eq(&first, &second));
-        let third = cache.get_or_prepare("different");
+        let third = cache.get_or_prepare("different", &CustomEmojiState::default());
         assert!(!Rc::ptr_eq(&first, &third));
         cache.clear();
         assert!(!Rc::ptr_eq(
             &first,
-            &cache.get_or_prepare("hello **world**")
+            &cache.get_or_prepare("hello **world**", &CustomEmojiState::default())
         ));
     }
 
@@ -720,16 +830,155 @@ mod tests {
         let texts = (0..MAX_MARKDOWN_CACHE_ENTRIES)
             .map(|index| format!("message-{index}"))
             .collect::<Vec<_>>();
-        let oldest_key = message_hash(&texts[0]);
-        let next_oldest_key = message_hash(&texts[1]);
+        let oldest_key = prepared_hash(&texts[0], &CustomEmojiState::default());
+        let next_oldest_key = prepared_hash(&texts[1], &CustomEmojiState::default());
         for text in &texts {
-            cache.get_or_prepare(text);
+            cache.get_or_prepare(text, &CustomEmojiState::default());
         }
 
-        cache.get_or_prepare(&texts[0]);
-        cache.get_or_prepare("overflow");
+        cache.get_or_prepare(&texts[0], &CustomEmojiState::default());
+        cache.get_or_prepare("overflow", &CustomEmojiState::default());
         assert!(cache.entries.contains_key(&oldest_key));
         assert!(!cache.entries.contains_key(&next_oldest_key));
         assert!(cache.estimated_bytes <= MAX_MARKDOWN_CACHE_BYTES);
+    }
+    struct StubLoader;
+
+    impl egui::load::TextureLoader for StubLoader {
+        fn id(&self) -> &str {
+            "mmzero-test-emoji-stub"
+        }
+
+        fn load(
+            &self,
+            ctx: &egui::Context,
+            uri: &str,
+            options: egui::TextureOptions,
+            _size_hint: egui::load::SizeHint,
+        ) -> egui::load::TextureLoadResult {
+            if !uri.starts_with("emoji") {
+                return Err(egui::load::LoadError::NotSupported);
+            }
+            let texture = ctx.load_texture(
+                uri,
+                egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255, 0, 0, 255]),
+                options,
+            );
+            Ok(egui::load::TexturePoll::Ready {
+                texture: egui::load::SizedTexture::new(texture.id(), egui::vec2(12.0, 12.0)),
+            })
+        }
+
+        fn forget(&self, _uri: &str) {}
+
+        fn forget_all(&self) {}
+
+        fn byte_size(&self) -> usize {
+            0
+        }
+    }
+
+    fn textured_rects(output: &egui::FullOutput) -> usize {
+        fn collect(shape: &egui::epaint::Shape, images: &mut usize) {
+            match shape {
+                egui::epaint::Shape::Rect(rect) if rect.brush.is_some() => *images += 1,
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, images);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut images = 0;
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut images);
+        }
+        images
+    }
+
+    #[test]
+    fn inline_emoji_are_drawn_as_images_between_text() {
+        let ctx = egui::Context::default();
+        ctx.add_texture_loader(std::sync::Arc::new(StubLoader));
+        let mut cache = MarkdownCache::default();
+        let custom = CustomEmojiState::default();
+        let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+            cache.render(ui, "left \u{1F600} right", &custom);
+        });
+        assert!(textured_rects(&output) > 0, "the emoji image was not drawn");
+        let texts = rendered_texts(&output);
+        assert!(texts.iter().any(|(text, _)| text == "left "));
+        assert!(texts.iter().any(|(text, _)| text == " right"));
+    }
+
+    fn custom_with(name: &str, id: &str) -> CustomEmojiState {
+        let mut custom = CustomEmojiState::default();
+        custom.add(crate::mattermost::CustomEmoji {
+            id: id.into(),
+            name: name.to_owned(),
+        });
+        custom
+    }
+
+    #[test]
+    fn unicode_emoji_become_inline_images() {
+        let prepared = prepare("hi \u{1F600} and \u{2764}\u{FE0F}!");
+        assert!(prepared.text.contains("![](emoji:"), "{}", prepared.text);
+        assert!(!prepared.text.contains('\u{1F600}'));
+    }
+
+    #[test]
+    fn shortcodes_become_images_but_code_stays() {
+        let prepared = prepare(":+1: `:smile:`");
+        assert!(prepared.text.contains("![](emoji:"), "{}", prepared.text);
+        assert!(prepared.text.contains("`:smile:`"));
+    }
+
+    #[test]
+    fn unknown_shortcodes_stay_literal() {
+        let prepared = prepare(":definitely_not_an_emoji:");
+        assert_eq!(prepared.text, ":definitely_not_an_emoji:");
+    }
+
+    #[test]
+    fn custom_shortcodes_use_the_custom_scheme() {
+        let custom = custom_with("party_parrot", "emoji-1");
+        let prepared = prepare_message(":party_parrot:", &custom);
+        assert!(
+            prepared.text.contains("![](emoji-custom://emoji-1)"),
+            "{}",
+            prepared.text
+        );
+    }
+
+    #[test]
+    fn emoji_inside_urls_are_not_replaced() {
+        let prepared = prepare("see https://example.com/:+1: now");
+        assert!(prepared.text.contains("<https://example.com/:+1>"));
+        assert!(!prepared.text.contains("![](emoji:"));
+    }
+
+    #[test]
+    fn unsupported_clusters_stay_literal() {
+        let family = prepare("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}");
+        assert!(!family.text.contains("![](emoji:"));
+        let flag = prepare("\u{1F1FA}\u{1F1F8}");
+        assert!(!flag.text.contains("![](emoji:"));
+    }
+
+    #[test]
+    fn prepared_cache_key_follows_custom_emoji_changes() {
+        let mut cache = MarkdownCache::default();
+        let empty = CustomEmojiState::default();
+        let first = cache.get_or_prepare(":party_parrot:", &empty);
+        let mut custom = CustomEmojiState::default();
+        custom.add(crate::mattermost::CustomEmoji {
+            id: "emoji-1".into(),
+            name: "party_parrot".to_owned(),
+        });
+        let second = cache.get_or_prepare(":party_parrot:", &custom);
+        assert!(!Rc::ptr_eq(&first, &second));
+        assert!(second.text.contains("![](emoji-custom://emoji-1)"));
     }
 }

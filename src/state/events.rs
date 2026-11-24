@@ -73,6 +73,13 @@ pub enum UiEvent {
         result: Result<Vec<CustomEmoji>, ApiError>,
     },
     CustomEmojiAdded(CustomEmoji),
+    RecentEmojiLoaded {
+        generation: u64,
+        result: Result<Vec<RecentEmoji>, ApiError>,
+    },
+    RecentEmojiSaved {
+        result: Result<(), ApiError>,
+    },
     PostDeleted {
         post_id: String,
         channel_id: String,
@@ -154,6 +161,7 @@ pub enum Action {
     RefreshTrayThreads,
     RefreshNavigation,
     LoadCustomEmoji,
+    LoadRecentEmoji,
     MarkChannelRead {
         channel_id: String,
         previous_channel_id: Option<String>,
@@ -250,6 +258,7 @@ impl AppState {
                         self.unread.pending_mute.clear();
                         self.pinned = PinnedState::default();
                         self.custom_emoji = CustomEmojiState::default();
+                        self.recent_emoji = RecentEmojiState::default();
                         self.unread.thread_read_adjustments.clear();
                         self.unread.pending_thread_read_adjustments.clear();
                         self.unread.thread_read_adjustments.clear();
@@ -276,6 +285,7 @@ impl AppState {
                             self.set_error_status("The account is not a member of any team");
                         }
                         actions.push(Action::LoadCustomEmoji);
+                        actions.push(Action::LoadRecentEmoji);
                     }
                     Err(ApiError::InvalidCredentials) => {
                         self.set_error_status("Invalid username or password");
@@ -441,6 +451,7 @@ impl AppState {
                     }
                     actions.push(Action::RefreshThreads);
                     actions.push(Action::LoadCustomEmoji);
+                    actions.push(Action::LoadRecentEmoji);
                     if let Some(channel_id) = self.pinned.channel_id.clone() {
                         actions.push(Action::LoadPinned { channel_id });
                     }
@@ -496,6 +507,28 @@ impl AppState {
             },
             UiEvent::CustomEmojiAdded(emoji) => {
                 self.custom_emoji.add(emoji);
+            }
+            UiEvent::RecentEmojiLoaded { generation, result } => match result {
+                Ok(entries) => {
+                    self.recent_emoji.loaded(generation, entries);
+                }
+                Err(error) => {
+                    if self.recent_emoji.failed(generation) && !error.is_unauthorized() {
+                        self.set_status(format!("Could not load recent emoji: {error}"));
+                    }
+                    if error.is_unauthorized() {
+                        actions.extend(self.expire_session());
+                    }
+                }
+            },
+            UiEvent::RecentEmojiSaved { result } => {
+                if let Err(error) = result {
+                    if error.is_unauthorized() {
+                        actions.extend(self.expire_session());
+                    } else {
+                        self.recent_emoji.dirty = true;
+                    }
+                }
             }
             UiEvent::ReactionToggled {
                 post_id,

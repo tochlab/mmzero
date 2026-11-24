@@ -9,19 +9,24 @@ use crate::download::DownloadError;
 use crate::images::{DecodedImage, ImageKey};
 use crate::mattermost::{
     ApiClient, ApiError, Channel, ChannelUnread, CustomEmoji, MentionUser, PAGE_SIZE, Post,
-    PostsPage, Reaction, THREADS_PAGE_SIZE, Team, ThreadPage, ThreadsPage, UnreadSnapshot,
-    UserProfile, UserThread,
+    PostsPage, Reaction, RecentEmoji, THREADS_PAGE_SIZE, Team, ThreadPage, ThreadsPage,
+    UnreadSnapshot, UserProfile, UserThread,
 };
 
 mod custom_emoji;
 mod events;
 mod pinned;
 mod posts;
+mod recent_emoji;
 mod unread;
 
 pub use custom_emoji::CustomEmojiState;
 pub use events::{Action, UiEvent};
 pub(crate) use posts::{enforce_text_budget, normalize_thread_page};
+pub use recent_emoji::RecentEmojiState;
+
+#[cfg(test)]
+pub(crate) use recent_emoji::MAX_STORED_RECENT_EMOJI;
 pub(crate) use unread::{merge_navigation_times, sort_channel_list};
 
 pub const MAX_HISTORY_POSTS: usize = 2_000;
@@ -207,6 +212,8 @@ pub struct AppState {
 
     pub custom_emoji: CustomEmojiState,
 
+    pub recent_emoji: RecentEmojiState,
+
     pub unread: UnreadState,
 
     pub status: String,
@@ -248,6 +255,7 @@ impl AppState {
             threads: ThreadsState::default(),
             pinned: PinnedState::default(),
             custom_emoji: CustomEmojiState::default(),
+            recent_emoji: RecentEmojiState::default(),
             unread: UnreadState::default(),
             status: String::new(),
             status_is_error: false,
@@ -685,6 +693,7 @@ impl AppState {
         self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
         self.pinned = PinnedState::default();
         self.custom_emoji = CustomEmojiState::default();
+        self.recent_emoji = RecentEmojiState::default();
         self.thread.thread_viewing_latest = true;
         self.posts.jump_to_latest = false;
         self.thread.thread_jump_to_latest = false;

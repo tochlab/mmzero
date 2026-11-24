@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::sync::Arc;
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::mattermost::PAGE_SIZE;
 
@@ -263,6 +263,26 @@ pub struct CustomEmoji {
     pub id: SharedString,
     #[serde(default)]
     pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Preference {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentEmoji {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, rename = "usageCount")]
+    pub usage_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -14,6 +14,7 @@ mod chat;
 mod chrome;
 mod create_chat;
 mod download;
+mod emoji_loader;
 mod events;
 mod images;
 mod navigation;
@@ -80,6 +81,8 @@ pub struct App {
     directory_request_id: u64,
     emoji_picker: Option<reaction_picker::EmojiPicker>,
     emoji_textures: crate::emoji::EmojiTextures,
+    emoji_loader: std::sync::Arc<emoji_loader::EmojiImageLoader>,
+    recent_emoji_save_due: Option<std::time::Instant>,
     last_window_width: f32,
     last_threads_refresh: Option<std::time::Instant>,
     threads_refresh_due: Option<std::time::Instant>,
@@ -107,6 +110,10 @@ impl App {
         };
         let (realtime_stop, _) = tokio::sync::watch::channel(false);
         let tray = crate::tray::SystemTray::new(cc.egui_ctx.clone(), runtime.handle());
+        let emoji_loader = std::sync::Arc::new(emoji_loader::EmojiImageLoader::new(
+            runtime.handle().clone(),
+        ));
+        cc.egui_ctx.add_texture_loader(emoji_loader.clone());
 
         let settings_warning = warning;
         install_navigation_fonts(&cc.egui_ctx);
@@ -164,6 +171,8 @@ impl App {
             directory_request_id: 0,
             emoji_picker: None,
             emoji_textures: crate::emoji::EmojiTextures::default(),
+            emoji_loader,
+            recent_emoji_save_due: None,
             last_window_width: 0.0,
             last_threads_refresh: None,
             threads_refresh_due: None,
@@ -233,6 +242,7 @@ impl eframe::App for App {
             self.handle_action(action);
         }
         self.run_due_threads_refresh();
+        self.run_due_recent_emoji_save();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

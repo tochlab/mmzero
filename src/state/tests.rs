@@ -1082,7 +1082,8 @@ fn login_opens_the_saved_team_when_the_user_still_belongs_to_it() {
         actions,
         vec![
             Action::LoadChannels("b".to_owned()),
-            Action::LoadCustomEmoji
+            Action::LoadCustomEmoji,
+            Action::LoadRecentEmoji
         ]
     );
 }
@@ -1104,7 +1105,8 @@ fn login_falls_back_to_the_first_team_when_the_saved_one_is_gone() {
         actions,
         vec![
             Action::LoadChannels("a".to_owned()),
-            Action::LoadCustomEmoji
+            Action::LoadCustomEmoji,
+            Action::LoadRecentEmoji
         ]
     );
 }
@@ -2269,4 +2271,102 @@ fn custom_emoji_failures_keep_the_previous_list() {
     assert!(state.custom_emoji.failed(generation));
     assert!(state.custom_emoji.loaded);
     assert!(state.custom_emoji.get("one").is_some());
+}
+
+#[test]
+fn recent_emoji_counts_increment_and_put_popular_first() {
+    let mut recent = RecentEmojiState::default();
+    assert!(recent.increment("smile"));
+    assert!(recent.increment("+1"));
+    assert!(recent.increment("smile"));
+    assert_eq!(recent.popular(8), ["smile", "+1"]);
+    assert_eq!(recent.len(), 2);
+    assert!(recent.dirty);
+    assert_eq!(
+        recent.value(),
+        r#"[{"name":"+1","usageCount":1},{"name":"smile","usageCount":2}]"#
+    );
+    assert!(!recent.increment("   "));
+}
+
+#[test]
+fn recent_emoji_load_sanitizes_dedupes_and_caps() {
+    let mut recent = RecentEmojiState::default();
+    let generation = recent.begin_load().unwrap();
+    let mut entries = (0..40)
+        .map(|index| RecentEmoji {
+            name: format!("emoji-{index}"),
+            usage_count: i64::from(index),
+        })
+        .collect::<Vec<_>>();
+    entries.push(RecentEmoji {
+        name: "emoji-39".to_owned(),
+        usage_count: 100,
+    });
+    entries.push(RecentEmoji {
+        name: "   ".to_owned(),
+        usage_count: 5,
+    });
+    assert!(recent.loaded(generation, entries));
+    assert!(recent.loaded);
+    assert!(!recent.loading);
+    assert_eq!(recent.len(), MAX_STORED_RECENT_EMOJI);
+    assert_eq!(recent.popular(1), ["emoji-39"]);
+    assert!(!recent.dirty);
+}
+
+#[test]
+fn recent_emoji_load_keeps_unsaved_local_counts() {
+    let mut recent = RecentEmojiState::default();
+    recent.increment("smile");
+    let generation = recent.begin_load().unwrap();
+    recent.loaded(
+        generation,
+        vec![
+            RecentEmoji {
+                name: "smile".to_owned(),
+                usage_count: 3,
+            },
+            RecentEmoji {
+                name: "+1".to_owned(),
+                usage_count: 1,
+            },
+        ],
+    );
+    assert_eq!(recent.popular(8), ["smile", "+1"]);
+    assert!(recent.dirty);
+}
+
+#[test]
+fn recent_emoji_events_update_the_state_and_failures_keep_it_dirty() {
+    let mut state = state_with_channels();
+    let generation = state.recent_emoji.begin_load().unwrap();
+    let actions = state.apply_event(UiEvent::RecentEmojiLoaded {
+        generation,
+        result: Ok(vec![RecentEmoji {
+            name: "smile".to_owned(),
+            usage_count: 2,
+        }]),
+    });
+    assert!(actions.is_empty());
+    assert_eq!(state.recent_emoji.popular(8), ["smile"]);
+
+    let stale = generation.wrapping_sub(1);
+    state.apply_event(UiEvent::RecentEmojiLoaded {
+        generation: stale,
+        result: Ok(vec![RecentEmoji {
+            name: "stale".to_owned(),
+            usage_count: 9,
+        }]),
+    });
+    assert_eq!(state.recent_emoji.popular(8), ["smile"]);
+
+    state.recent_emoji.mark_saved();
+    state.apply_event(UiEvent::RecentEmojiSaved {
+        result: Err(ApiError::Server {
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            message: "boom".to_owned(),
+        }),
+    });
+    assert!(state.recent_emoji.dirty);
 }

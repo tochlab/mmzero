@@ -10,6 +10,7 @@ use crate::mattermost::Post;
 use crate::state::{Action, OperationKind, UiEvent};
 use crate::ui;
 
+use super::session::RECENT_EMOJI_RETRY_DELAY;
 use super::{App, chat};
 
 #[derive(Clone)]
@@ -58,6 +59,8 @@ pub(super) enum TaskKind {
     Pinned,
     JumpPost,
     CustomEmoji,
+    RecentEmojiLoad,
+    RecentEmojiSave,
 }
 
 impl TaskKind {
@@ -81,6 +84,8 @@ impl TaskKind {
             | Self::JumpPost => None,
             Self::Mentions => None,
             Self::CustomEmoji => None,
+            Self::RecentEmojiLoad => None,
+            Self::RecentEmojiSave => None,
         }
     }
 }
@@ -395,9 +400,27 @@ impl App {
                 &event,
                 UiEvent::CustomEmojiLoaded { .. } | UiEvent::CustomEmojiAdded(_)
             );
+            let recent_emoji_used = if let UiEvent::ReactionToggled {
+                emoji_name,
+                added: true,
+                result: Ok(()),
+                ..
+            } = &event
+            {
+                Some(emoji_name.clone())
+            } else {
+                None
+            };
             let actions = self.state.apply_event(event);
             if custom_emoji_changed {
                 self.heights.clear();
+            }
+            if let Some(emoji_name) = recent_emoji_used {
+                self.state.recent_emoji.increment(&emoji_name);
+                self.schedule_recent_emoji_save();
+            }
+            if self.state.recent_emoji.dirty && self.recent_emoji_save_due.is_none() {
+                self.schedule_recent_emoji_save_in(RECENT_EMOJI_RETRY_DELAY);
             }
             if reset_composer {
                 ui::reset_composer_panel_height(&self.events.ctx);
@@ -428,6 +451,7 @@ impl App {
                     egui::Id::unique(ui::LOGIN_PASSWORD_ID),
                 );
                 self.start_realtime();
+                self.emoji_loader.set_api(self.state.api.clone());
             }
             self.refresh_read_markers();
             self.handle_actions(actions);
@@ -469,6 +493,7 @@ impl App {
             Action::RefreshTrayThreads => self.refresh_tray_threads(),
             Action::RefreshNavigation => self.refresh_navigation(),
             Action::LoadCustomEmoji => self.load_custom_emoji(),
+            Action::LoadRecentEmoji => self.load_recent_emoji(),
             Action::MarkChannelRead {
                 channel_id,
                 previous_channel_id,

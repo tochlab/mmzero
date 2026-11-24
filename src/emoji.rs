@@ -7,6 +7,9 @@ use serde::Deserialize;
 const INDEX_JSON: &str = include_str!("../assets/emoji/index.json");
 const IMAGE_BLOB: &[u8] = include_bytes!("../assets/emoji/emoji.bin");
 
+pub const EMOJI_SCHEME: &str = "emoji://";
+pub const CUSTOM_EMOJI_SCHEME: &str = "emoji-custom://";
+
 const MAX_TEXTURES: usize = 256;
 
 const SKIN_TONE_SUFFIXES: [&str; 5] = [
@@ -20,6 +23,8 @@ const SKIN_TONE_SUFFIXES: [&str; 5] = [
 #[derive(Deserialize)]
 struct RawIndex {
     emoji: Vec<RawEntry>,
+    #[serde(default)]
+    sequences: HashMap<String, u32>,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +46,10 @@ pub struct EmojiEntry {
 }
 
 impl EmojiEntry {
+    pub fn id(&self) -> usize {
+        self.id
+    }
+
     pub fn primary_name(&self) -> &str {
         self.names.first().map(String::as_str).unwrap_or_default()
     }
@@ -55,6 +64,7 @@ impl EmojiEntry {
 pub struct EmojiSet {
     entries: Vec<EmojiEntry>,
     by_name: HashMap<String, usize>,
+    sequences: HashMap<String, u32>,
 }
 
 impl EmojiSet {
@@ -78,11 +88,25 @@ impl EmojiSet {
                 haystack,
             });
         }
-        Some(Self { entries, by_name })
+        Some(Self {
+            entries,
+            by_name,
+            sequences: raw.sequences,
+        })
     }
 
     pub fn find(&self, name: &str) -> Option<&EmojiEntry> {
         self.by_name.get(name).map(|id| &self.entries[*id])
+    }
+
+    pub fn entry_by_id(&self, id: usize) -> Option<&EmojiEntry> {
+        self.entries.get(id)
+    }
+
+    pub fn find_sequence(&self, key: &str) -> Option<&EmojiEntry> {
+        self.sequences
+            .get(key)
+            .and_then(|id| self.entries.get(*id as usize))
     }
 
     #[cfg(test)]
@@ -120,12 +144,17 @@ pub fn set() -> Option<&'static EmojiSet> {
     SET.get_or_init(|| EmojiSet::parse(INDEX_JSON)).as_ref()
 }
 
+pub fn find_exact(name: &str) -> Option<&'static EmojiEntry> {
+    let name = name.trim().trim_matches(':');
+    set()?.find(name)
+}
+
 pub fn find_display(name: &str) -> Option<&'static EmojiEntry> {
     let name = name.trim().trim_matches(':');
-    let set = set()?;
-    if let Some(entry) = set.find(name) {
+    if let Some(entry) = find_exact(name) {
         return Some(entry);
     }
+    let set = set()?;
     let base = name.split("::skin-tone-").next().unwrap_or(name);
     let base = SKIN_TONE_SUFFIXES
         .iter()
@@ -139,6 +168,101 @@ pub fn find_display(name: &str) -> Option<&'static EmojiEntry> {
 
 pub fn png(entry: &EmojiEntry) -> Option<&'static [u8]> {
     entry.png()
+}
+
+pub fn entry_by_id(id: usize) -> Option<&'static EmojiEntry> {
+    set()?.entry_by_id(id)
+}
+
+const MAX_SEQUENCE_CHARS: usize = 16;
+
+pub fn is_emoji_char(codepoint: u32) -> bool {
+    matches!(
+        codepoint,
+        0x200D
+            | 0xFE0F
+            | 0x20E3
+            | 0xA9
+            | 0xAE
+            | 0x203C
+            | 0x2049
+            | 0x2122
+            | 0x2139
+            | 0x23
+            | 0x2A
+            | 0x30..=0x39
+    ) || (0x2000..=0x206F).contains(&codepoint)
+        || (0x2190..=0x21FF).contains(&codepoint)
+        || (0x2300..=0x23FF).contains(&codepoint)
+        || (0x25A0..=0x25FF).contains(&codepoint)
+        || (0x2600..=0x27BF).contains(&codepoint)
+        || (0x2900..=0x297F).contains(&codepoint)
+        || (0x2B00..=0x2BFF).contains(&codepoint)
+        || (0x3030..=0x303F).contains(&codepoint)
+        || (0x3297..=0x3299).contains(&codepoint)
+        || (0x1F000..=0x1FAFF).contains(&codepoint)
+}
+
+pub fn match_prefix(text: &str) -> Option<(usize, &'static EmojiEntry)> {
+    let set = set()?;
+    let mut key = String::new();
+    let mut best: Option<(usize, &'static EmojiEntry)> = None;
+    let mut count = 0usize;
+    for (offset, character) in text.char_indices() {
+        let codepoint = character as u32;
+        let end = offset + character.len_utf8();
+        if codepoint == 0xFE0F {
+            if let Some((_, entry)) = best {
+                best = Some((end, entry));
+            }
+            continue;
+        }
+        if !is_emoji_char(codepoint) {
+            break;
+        }
+        if !key.is_empty() {
+            key.push('-');
+        }
+        key.push_str(&format!("{codepoint:x}"));
+        count += 1;
+        if let Some(entry) = set.find_sequence(&key) {
+            best = Some((end, entry));
+        }
+        if count >= MAX_SEQUENCE_CHARS {
+            break;
+        }
+    }
+    let (length, entry) = best?;
+    if text[length..].starts_with('\u{200D}') {
+        return None;
+    }
+    Some((length, entry))
+}
+
+pub fn zwj_cluster_len(text: &str) -> Option<usize> {
+    const MAX_CLUSTER_CHARS: usize = 64;
+    const MAX_LOOKAHEAD: usize = 12;
+    let mut end = 0usize;
+    let mut has_zwj = false;
+    let mut count = 0usize;
+    for (offset, character) in text.char_indices() {
+        let codepoint = character as u32;
+        if !is_emoji_char(codepoint) {
+            break;
+        }
+        end = offset + character.len_utf8();
+        if codepoint == 0x200D {
+            has_zwj = true;
+        }
+        count += 1;
+        if !has_zwj && count >= MAX_LOOKAHEAD {
+            return None;
+        }
+        if count >= MAX_CLUSTER_CHARS {
+            break;
+        }
+    }
+    (has_zwj && end > 0).then_some(end)
 }
 
 pub fn search(query: &str) -> Vec<&'static EmojiEntry> {
@@ -231,6 +355,32 @@ mod tests {
         assert_eq!(find_display("thumbsup_dark_skin_tone").unwrap().id, base.id);
         assert_eq!(find_display("thumbsup::skin-tone-4").unwrap().id, base.id);
         assert!(find_display("unknown_skin_tone").is_none());
+        assert!(find_exact("thumbsup_dark_skin_tone").is_none());
+    }
+
+    #[test]
+    fn unicode_sequences_match_the_bundled_images() {
+        let (length, entry) = match_prefix("\u{1F44D} rest").unwrap();
+        assert_eq!(length, 4);
+        assert_eq!(entry.primary_name(), "+1");
+
+        let (length, entry) = match_prefix("\u{1F44D}\u{1F3FD} rest").unwrap();
+        assert_eq!(length, 8);
+        assert_eq!(entry.primary_name(), "+1");
+
+        let (length, entry) = match_prefix("\u{2764}\u{FE0F} rest").unwrap();
+        assert_eq!(length, 6);
+        assert_eq!(entry.primary_name(), "heart");
+
+        assert!(match_prefix("\u{1F1FA}\u{1F1F8}").is_none());
+        assert!(entry_by_id(0).is_some());
+    }
+
+    #[test]
+    fn zwj_clusters_are_left_for_the_system_font() {
+        assert!(zwj_cluster_len("\u{1F468}\u{200D}\u{1F469}").is_some());
+        assert!(zwj_cluster_len("\u{1F600}\u{1F600}").is_none());
+        assert!(match_prefix("\u{1F468}\u{200D}\u{1F469} rest").is_none());
     }
 
     #[test]

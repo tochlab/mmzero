@@ -12,6 +12,10 @@ const EXIT_LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
 
 const MENTION_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
 
+const RECENT_EMOJI_SAVE_DELAY: Duration = Duration::from_millis(1500);
+
+pub(super) const RECENT_EMOJI_RETRY_DELAY: Duration = Duration::from_secs(10);
+
 impl App {
     pub(super) fn prepare_mention_channel(&mut self, channel_id: Option<&str>) {
         if self.mention_channel.as_deref() == channel_id {
@@ -377,6 +381,67 @@ impl App {
             let result = api.custom_emoji_list().await;
             events.send(UiEvent::CustomEmojiLoaded { generation, result });
         });
+    }
+
+    pub(super) fn load_recent_emoji(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let Some(user_id) = self.state.current_user_id().map(str::to_owned) else {
+            return;
+        };
+        let Some(generation) = self.state.recent_emoji.begin_load() else {
+            return;
+        };
+        let events = self.sender();
+        self.spawn_task(TaskKind::RecentEmojiLoad, async move {
+            let result = api.recent_emoji(&user_id).await;
+            events.send(UiEvent::RecentEmojiLoaded { generation, result });
+        });
+    }
+
+    pub(super) fn save_recent_emoji(&mut self) {
+        if !self.state.recent_emoji.dirty {
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let Some(user_id) = self.state.current_user_id().map(str::to_owned) else {
+            return;
+        };
+        let value = self.state.recent_emoji.value();
+        self.state.recent_emoji.mark_saved();
+        let events = self.sender();
+        self.spawn_task(TaskKind::RecentEmojiSave, async move {
+            let result = api.save_recent_emoji(&user_id, &value).await;
+            events.send(UiEvent::RecentEmojiSaved { result });
+        });
+    }
+
+    pub(super) fn schedule_recent_emoji_save(&mut self) {
+        self.schedule_recent_emoji_save_in(RECENT_EMOJI_SAVE_DELAY);
+    }
+
+    pub(super) fn schedule_recent_emoji_save_in(&mut self, delay: Duration) {
+        self.recent_emoji_save_due = Some(std::time::Instant::now() + delay);
+        self.events.request_repaint_after(delay);
+    }
+
+    pub(super) fn run_due_recent_emoji_save(&mut self) {
+        let Some(due) = self.recent_emoji_save_due else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if now < due {
+            self.events.request_repaint_after(due - now);
+            return;
+        }
+        self.recent_emoji_save_due = None;
+        self.save_recent_emoji();
+        if self.state.recent_emoji.dirty {
+            self.schedule_recent_emoji_save_in(RECENT_EMOJI_RETRY_DELAY);
+        }
     }
 
     pub(super) fn jump_to_post(&mut self, channel_id: String, post_id: String) {
@@ -753,10 +818,13 @@ impl App {
         self.create_chat = None;
         self.emoji_picker = None;
         self.emoji_textures.clear();
+        self.emoji_loader.set_api(None);
+        self.emoji_loader.clear();
         self.create_chat_request_id = self.create_chat_request_id.wrapping_add(1);
         self.directory_request_id = self.directory_request_id.wrapping_add(1);
         self.threads_refresh_due = None;
         self.last_threads_refresh = None;
+        self.recent_emoji_save_due = None;
     }
 
     pub(super) fn logout(&mut self) {

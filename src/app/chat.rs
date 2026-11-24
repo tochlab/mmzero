@@ -376,6 +376,7 @@ impl App {
         let load_images = self.image_viewer.is_none();
         {
             let pinned = &self.state.pinned;
+            let custom_emoji = &self.state.custom_emoji;
             let markdown = &mut self.markdown;
             let images = &mut self.images;
             egui::Panel::right("pinned-messages")
@@ -461,7 +462,7 @@ impl App {
                                             });
                                             let preview = pinned_preview(&post.message);
                                             if !preview.is_empty() {
-                                                markdown.render(ui, &preview);
+                                                markdown.render(ui, &preview, custom_emoji);
                                             }
                                             if !post.metadata.files.is_empty() {
                                                 let names = post
@@ -1759,7 +1760,7 @@ fn message_card(
                                 ui.small("📌").on_hover_text("Pinned message");
                             }
                         });
-                        context_links = markdown.render(ui, &post.message);
+                        context_links = markdown.render(ui, &post.message, custom_emoji);
                         for file in &post.metadata.files {
                             ui.add_space(4.0);
                             if file.is_displayable_image() {

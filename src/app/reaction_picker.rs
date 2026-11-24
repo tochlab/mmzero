@@ -1,7 +1,7 @@
 use eframe::egui;
 
-use crate::emoji::{self, EmojiEntry};
-use crate::images::ImageKey;
+use crate::emoji::{self, EmojiEntry, EmojiTextures};
+use crate::images::{ImageCache, ImageKey};
 use crate::state::{Action, CustomEmojiState};
 
 use super::App;
@@ -11,6 +11,7 @@ const IMAGE: f32 = 24.0;
 const GRID_HEIGHT: f32 = 360.0;
 const GRID_MIN_ROWS: f32 = 3.0;
 const MODAL_CHROME_HEIGHT: f32 = 200.0;
+const POPULAR_EMOJI_ROW: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PickerTab {
@@ -104,6 +105,7 @@ impl App {
             let images = &mut self.images;
             let textures = &mut self.emoji_textures;
             let custom = &self.state.custom_emoji;
+            let recent = &self.state.recent_emoji;
             egui::Modal::new(egui::Id::unique("emoji-picker")).show(ctx, |ui| {
                 ui.set_min_width(360.0);
                 ui.set_max_width(400.0);
@@ -123,6 +125,41 @@ impl App {
                 if picker.focus {
                     search.request_focus();
                     picker.focus = false;
+                }
+                let popular = recent.popular(POPULAR_EMOJI_ROW);
+                if picker.query.trim().is_empty() && !popular.is_empty() {
+                    ui.horizontal(|ui| {
+                        for name in popular {
+                            let choice = if let Some(entry) = emoji::find_exact(name) {
+                                Some(PickerChoice::System(entry))
+                            } else if custom.get(name).is_some() {
+                                Some(PickerChoice::Custom(name.to_owned()))
+                            } else {
+                                None
+                            };
+                            let Some(choice) = choice else {
+                                continue;
+                            };
+                            let Some(response) = emoji_cell(ui, images, textures, custom, &choice)
+                            else {
+                                continue;
+                            };
+                            let accessible = format!(":{}:", choice.name());
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    ui.is_enabled(),
+                                    accessible.clone(),
+                                )
+                            });
+                            let response = response.on_hover_text(accessible);
+                            if response.clicked() {
+                                chosen = Some(choice);
+                            }
+                        }
+                    });
+                    ui.add_space(2.0);
+                    ui.separator();
                 }
                 if picker.query.trim().is_empty() {
                     ui.horizontal(|ui| {
@@ -198,25 +235,9 @@ impl App {
                                     else {
                                         break;
                                     };
-                                    let response = match choice {
-                                        PickerChoice::System(entry) => textures
-                                            .texture(ui.ctx(), entry)
-                                            .map(|texture| image_button(ui, &texture)),
-                                        PickerChoice::Custom(name) => {
-                                            let ready = custom.get(name).and_then(|emoji| {
-                                                let key = ImageKey::custom_emoji(emoji.id.as_str());
-                                                images.ready_or_request(&key)
-                                            });
-                                            match ready {
-                                                Some(texture) => Some(image_button(ui, &texture)),
-                                                None => Some(ui.add_sized(
-                                                    [CELL, CELL],
-                                                    egui::Button::new("…"),
-                                                )),
-                                            }
-                                        }
-                                    };
-                                    let Some(response) = response else {
+                                    let Some(response) =
+                                        emoji_cell(ui, images, textures, custom, choice)
+                                    else {
                                         ui.allocate_space(egui::vec2(CELL, CELL));
                                         continue;
                                     };
@@ -262,6 +283,29 @@ fn picker_grid_height(screen_height: f32, row_height: f32, rows: usize) -> f32 {
     let desired = content_height.clamp(min_grid_height, GRID_HEIGHT);
     let available_height = (screen_height - MODAL_CHROME_HEIGHT).max(min_grid_height);
     desired.min(available_height).max(min_grid_height)
+}
+
+fn emoji_cell(
+    ui: &mut egui::Ui,
+    images: &mut ImageCache,
+    textures: &mut EmojiTextures,
+    custom: &CustomEmojiState,
+    choice: &PickerChoice,
+) -> Option<egui::Response> {
+    match choice {
+        PickerChoice::System(entry) => textures
+            .texture(ui.ctx(), entry)
+            .map(|texture| image_button(ui, &texture)),
+        PickerChoice::Custom(name) => {
+            let ready = custom.get(name).and_then(|emoji| {
+                images.ready_or_request(&ImageKey::custom_emoji(emoji.id.as_str()))
+            });
+            Some(match ready {
+                Some(texture) => image_button(ui, &texture),
+                None => ui.add_sized([CELL, CELL], egui::Button::new("…")),
+            })
+        }
+    }
 }
 
 fn image_button(ui: &mut egui::Ui, texture: &egui::TextureHandle) -> egui::Response {

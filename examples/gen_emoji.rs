@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use futures_util::stream::{self, StreamExt};
 use image::{ExtendedColorType, ImageEncoder};
 use serde::{Deserialize, Serialize};
-
 const FLUENT_COMMIT: &str = "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc";
 const EMOJI_DATA_URL: &str = "https://cdn.jsdelivr.net/npm/emoji-datasource@16.0.0/emoji.json";
 const FLUENT_TREE_URL: &str = "https://api.github.com/repos/microsoft/fluentui-emoji/git/trees";
@@ -26,6 +25,13 @@ struct EmojiData {
     short_names: Vec<String>,
     category: String,
     sort_order: i64,
+    #[serde(default)]
+    skin_variations: std::collections::BTreeMap<String, SkinVariation>,
+}
+
+#[derive(Deserialize)]
+struct SkinVariation {
+    unified: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -56,6 +62,7 @@ struct Index {
     size: u32,
     source: String,
     emoji: Vec<IndexEntry>,
+    sequences: std::collections::BTreeMap<String, usize>,
 }
 
 #[derive(Serialize)]
@@ -204,6 +211,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut blob = Vec::new();
     let mut rendered = HashMap::<String, (usize, usize)>::new();
     let mut index = Vec::with_capacity(entries.len());
+    let mut sequences = std::collections::BTreeMap::new();
     for (position, (data, source)) in entries.iter().enumerate() {
         let (offset, len) = match rendered.get(&source.svg_path) {
             Some(size) => *size,
@@ -254,6 +262,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
             offset,
             len,
         });
+
+        let mut register = |value: &str| {
+            let key = normalize_sequence(value);
+            if !key.is_empty() {
+                sequences.entry(key).or_insert(position);
+            }
+        };
+        register(&data.unified);
+        for variation in data.skin_variations.values() {
+            register(&variation.unified);
+        }
         if position % 200 == 0 {
             eprintln!("rendered {position}/{}", entries.len());
         }
@@ -266,6 +285,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "microsoft/fluentui-emoji@{FLUENT_COMMIT} (Color SVG, MIT) and iamcal/emoji-data emoji-datasource@16.0.0 (names, MIT)"
         ),
         emoji: index,
+        sequences,
     };
     std::fs::write(output.join("index.json"), serde_json::to_vec(&index)?)?;
     std::fs::write(output.join("emoji.bin"), &blob)?;
@@ -311,18 +331,22 @@ fn render(svg: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
 }
 
 fn unicode_keys(value: &str) -> Vec<String> {
-    let normalized = value
-        .split(['-', ' '])
-        .filter(|part| !part.is_empty())
-        .map(|part| part.trim().to_ascii_lowercase())
-        .filter(|part| part != "fe0f")
-        .collect::<Vec<_>>()
-        .join("-");
+    let normalized = normalize_sequence(value);
     if normalized.is_empty() {
         Vec::new()
     } else {
         vec![normalized]
     }
+}
+
+fn normalize_sequence(value: &str) -> String {
+    value
+        .split(['-', ' '])
+        .filter_map(|part| u32::from_str_radix(part.trim(), 16).ok())
+        .filter(|codepoint| *codepoint != 0xFE0F)
+        .map(|codepoint| format!("{codepoint:x}"))
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 async fn fetch_all(client: &reqwest::Client, cache: &Path, urls: &[String]) -> Vec<Vec<u8>> {

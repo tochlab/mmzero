@@ -12,9 +12,9 @@ use crate::mattermost::PAGE_SIZE;
 use crate::mattermost::error::{ApiError, MAX_RETRIES, checked, decode, read_limited, retry_delay};
 use crate::mattermost::models::{
     Channel, ChannelMember, ChannelUnread, ChannelUnreadResponse, CustomEmoji, FileAttachment,
-    MentionUser, Post, PostList, PostsPage, Reaction, SharedString, Team, ThreadPage, ThreadsPage,
-    ThreadsResponse, UnreadSnapshot, User, UserProfile, UserStatus, UserThread,
-    count_unread_root_posts, intern_posts, thread_page, unread_count,
+    MentionUser, Post, PostList, PostsPage, Preference, Reaction, RecentEmoji, SharedString, Team,
+    ThreadPage, ThreadsPage, ThreadsResponse, UnreadSnapshot, User, UserProfile, UserStatus,
+    UserThread, count_unread_root_posts, intern_posts, thread_page, unread_count,
 };
 use crate::mattermost::realtime::clamp_post_message;
 
@@ -36,6 +36,8 @@ const MAX_CONCURRENT_TRANSFERS: usize = 4;
 const CUSTOM_EMOJI_PAGE_SIZE: usize = 200;
 
 const MAX_CUSTOM_EMOJI_PAGES: usize = 10;
+
+const RECENT_EMOJI_CATEGORY: &str = "recent_emojis";
 
 const API_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -1223,6 +1225,42 @@ impl ApiClient {
             }
         }
         Ok(all)
+    }
+
+    pub async fn recent_emoji(&self, user_id: &str) -> Result<Vec<RecentEmoji>, ApiError> {
+        let path = format!(
+            "users/{}/preferences/{}",
+            path_segment(user_id),
+            RECENT_EMOJI_CATEGORY
+        );
+        let preferences: Vec<Preference> = self.get_json(&path, &[]).await?;
+        let value = preferences
+            .iter()
+            .find(|preference| preference.name == user_id)
+            .map(|preference| preference.value.as_str())
+            .unwrap_or("");
+        Ok(serde_json::from_str(value).unwrap_or_default())
+    }
+
+    pub async fn save_recent_emoji(&self, user_id: &str, value: &str) -> Result<(), ApiError> {
+        let body = serde_json::json!([{
+            "user_id": user_id,
+            "category": RECENT_EMOJI_CATEGORY,
+            "name": user_id,
+            "value": value,
+        }]);
+        let response = {
+            let _permit = self.acquire_permit().await?;
+            self.authorized_json(
+                self.http
+                    .put(self.endpoint(&format!("users/{}/preferences", path_segment(user_id)))?),
+            )?
+            .json(&body)
+            .send()
+            .await?
+        };
+        checked(response).await?;
+        Ok(())
     }
 
     pub async fn thread_posts(&self, post_id: &str) -> Result<ThreadPage, ApiError> {
