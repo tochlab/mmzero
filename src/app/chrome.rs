@@ -253,6 +253,7 @@ pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
 
     ctx.set_theme(egui_theme);
     ctx.set_visuals_of(egui_theme, visuals);
+    ctx.all_styles_mut(|style| style.url_in_tooltip = true);
 }
 
 pub(super) fn install_navigation_fonts(ctx: &egui::Context) {

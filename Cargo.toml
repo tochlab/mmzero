@@ -10,8 +10,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 configparser = "3.3"
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
 egui-file-dialog = { version = "0.16", default-features = false }
+egui_commonmark = { version = "0.26", default-features = false, features = ["pulldown_cmark"] }
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 read-fonts = "0.41"
 reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "multipart", "stream", "rustls-tls-native-roots", "system-proxy"] }
 serde = { version = "1", features = ["derive", "rc"] }

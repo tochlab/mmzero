@@ -4,7 +4,7 @@ use std::sync::{Arc, mpsc};
 use eframe::egui;
 
 use crate::images::ImageCache;
-use crate::markdown::MarkdownCache;
+use crate::markdown::{MarkdownCache, block_disallowed_open_urls};
 use crate::preview::PreviewCache;
 use crate::settings::{LoadedSettings, SettingsStore};
 use crate::state::{AppState, UiEvent};
@@ -227,6 +227,7 @@ impl eframe::App for App {
             self.thread_menu = None;
             self.conversation_menu = None;
             self.show_login(ui);
+            block_disallowed_open_urls(&ctx);
             return;
         }
 
@@ -280,6 +281,7 @@ impl eframe::App for App {
             _ => {}
         }
         self.start_queued_image_loads();
+        block_disallowed_open_urls(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

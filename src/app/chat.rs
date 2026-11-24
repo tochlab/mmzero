@@ -5,7 +5,7 @@ use eframe::egui;
 use crate::avatar;
 use crate::display;
 use crate::images::{ImageCache, ImageKey, ImageSlot, fit_attachment_size};
-use crate::markdown::{self, MarkdownCache, message_hash};
+use crate::markdown::{MarkdownCache, message_hash};
 use crate::mattermost::{CustomStatus, FileAttachment, Post, UserProfile};
 use crate::state::{Action, UiEvent};
 use crate::ui;
@@ -28,7 +28,7 @@ enum MessageAction {
     ShowThreadMenu {
         pos: egui::Pos2,
         copy_text: Option<String>,
-        copy_link: Option<String>,
+        links: Vec<String>,
         message: String,
         can_open_thread: bool,
         pinned: bool,
@@ -61,7 +61,7 @@ pub(super) struct ThreadMenu {
 
     copy_text: Option<String>,
 
-    copy_link: Option<String>,
+    links: Vec<String>,
 
     message: String,
 
@@ -174,7 +174,7 @@ pub(super) struct HeightCache {
     width_key: u32,
     font_key: u32,
     ppp_key: u32,
-    heights: HashMap<String, (u64, f32)>,
+    heights: HashMap<String, (u128, f32)>,
 }
 
 const MAX_HEIGHT_CACHE_ENTRIES: usize = 8_192;
@@ -192,13 +192,13 @@ impl HeightCache {
         self.ppp_key = ppp_key;
     }
 
-    fn get(&self, post_id: &str, message_hash: u64) -> Option<f32> {
+    fn get(&self, post_id: &str, message_hash: u128) -> Option<f32> {
         self.heights
             .get(post_id)
             .and_then(|(hash, height)| (*hash == message_hash).then_some(*height))
     }
 
-    fn insert(&mut self, post_id: String, message_hash: u64, height: f32) {
+    fn insert(&mut self, post_id: String, message_hash: u128, height: f32) {
         if self.heights.len() >= MAX_HEIGHT_CACHE_ENTRIES {
             self.heights.clear();
         }
@@ -448,8 +448,7 @@ impl App {
                                             });
                                             let preview = pinned_preview(&post.message);
                                             if !preview.is_empty() {
-                                                let blocks = markdown.get_or_parse(&preview);
-                                                markdown::render_blocks(ui, &blocks, None);
+                                                markdown.render(ui, &preview);
                                             }
                                             if !post.metadata.files.is_empty() {
                                                 let names = post
@@ -662,7 +661,7 @@ impl App {
                             MessageAction::ShowThreadMenu {
                                 pos,
                                 copy_text,
-                                copy_link,
+                                links,
                                 message,
                                 can_open_thread,
                                 pinned,
@@ -673,7 +672,7 @@ impl App {
                                         channel_id: channel_id.to_owned(),
                                         view_thread_id: Some(root_id.clone()),
                                         copy_text,
-                                        copy_link,
+                                        links,
                                         message,
                                         can_open_thread,
                                         pinned,
@@ -754,7 +753,7 @@ impl App {
                             MessageAction::ShowThreadMenu {
                                 pos,
                                 copy_text,
-                                copy_link,
+                                links,
                                 message,
                                 can_open_thread,
                                 pinned,
@@ -765,7 +764,7 @@ impl App {
                                         channel_id: channel_id.to_owned(),
                                         view_thread_id: Some(root_id.clone()),
                                         copy_text,
-                                        copy_link,
+                                        links,
                                         message,
                                         can_open_thread,
                                         pinned,
@@ -1067,7 +1066,7 @@ impl App {
                             MessageAction::ShowThreadMenu {
                                 pos,
                                 copy_text,
-                                copy_link,
+                                links,
                                 message,
                                 can_open_thread,
                                 pinned,
@@ -1077,7 +1076,7 @@ impl App {
                                     channel_id: channel_id.to_owned(),
                                     view_thread_id: None,
                                     copy_text,
-                                    copy_link,
+                                    links,
                                     message,
                                     can_open_thread,
                                     pinned,
@@ -1626,7 +1625,7 @@ fn message_card(
     let secondary_click = context_secondary_click(ui.ctx());
     let mut action = MessageAction::None;
     let mut profile_request = None;
-    let mut context_link = None;
+    let mut context_links = Vec::new();
     ui.push_id(&post.id, |ui| {
         let fill = if is_own {
             ui.visuals().selection.bg_fill.gamma_multiply(0.48)
@@ -1673,8 +1672,7 @@ fn message_card(
                                 ui.small("📌").on_hover_text("Pinned message");
                             }
                         });
-                        let blocks = markdown.get_or_parse(&post.message);
-                        context_link = markdown::render_blocks(ui, &blocks, secondary_click);
+                        context_links = markdown.render(ui, &post.message);
                         for file in &post.metadata.files {
                             ui.add_space(4.0);
                             if file.is_displayable_image() {
@@ -1703,7 +1701,7 @@ fn message_card(
             action = MessageAction::ShowThreadMenu {
                 pos,
                 copy_text,
-                copy_link: context_link,
+                links: context_links,
                 message: post.message.to_string(),
                 can_open_thread: opens_thread,
                 pinned: post.is_pinned,
@@ -2224,6 +2222,7 @@ fn thread_context_menu(
     let open_thread = std::cell::Cell::new(false);
     let copy_text = std::cell::Cell::new(false);
     let pin = std::cell::Cell::new(false);
+    let mut copy_link = None;
     let area = egui::Area::new(egui::Id::unique("message-context-menu"))
         .kind(egui::UiKind::Menu)
         .order(egui::Order::Foreground)
@@ -2236,15 +2235,31 @@ fn thread_context_menu(
                     if current.can_open_thread && ui.button("Open thread").clicked() {
                         open_thread.set(true);
                     }
-                    let copy_label = if current.copy_link.is_some() {
-                        "Copy link"
-                    } else if current.copy_text.is_some() {
+                    let copy_label = if current.copy_text.is_some() {
                         "Copy"
                     } else {
                         "Copy message"
                     };
                     if ui.button(copy_label).clicked() {
                         copy_text.set(true);
+                    }
+                    if current.links.len() == 1 {
+                        if ui.button("Copy link").clicked() {
+                            copy_link = current.links.first().cloned();
+                        }
+                    } else if !current.links.is_empty() {
+                        ui.menu_button("Copy link", |ui| {
+                            for link in &current.links {
+                                if ui
+                                    .button(link_menu_label(link))
+                                    .on_hover_text(link)
+                                    .clicked()
+                                {
+                                    copy_link = Some(link.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                     let pin_label = if current.pinned {
                         "Unpin message"
@@ -2281,11 +2296,14 @@ fn thread_context_menu(
             pinned: !menu.pinned,
         });
     }
+    if let Some(link) = copy_link {
+        ctx.copy_text(link);
+        *menu = None;
+        return None;
+    }
     if copy_text.get() {
-        if let Some(menu) = menu.take()
-            && let Some(text) = menu.copy_link.or(menu.copy_text).or(Some(menu.message))
-        {
-            ctx.copy_text(text);
+        if let Some(menu) = menu.take() {
+            ctx.copy_text(menu.copy_text.unwrap_or(menu.message));
         }
         return None;
     }
@@ -2293,6 +2311,16 @@ fn thread_context_menu(
         *menu = None;
     }
     None
+}
+
+fn link_menu_label(url: &str) -> String {
+    const MAX_CHARS: usize = 64;
+    if url.chars().count() <= MAX_CHARS {
+        return url.to_owned();
+    }
+    let mut label = url.chars().take(MAX_CHARS - 1).collect::<String>();
+    label.push('…');
+    label
 }
 
 fn ctrl_enter_pressed(input: &egui::InputState) -> bool {
@@ -3073,7 +3101,7 @@ mod tests {
             MessageAction::ShowThreadMenu {
                 pos,
                 copy_text: None,
-                copy_link: None,
+                links: Vec::new(),
                 message: "Hello".to_owned(),
                 can_open_thread: true,
                 pinned: false,
@@ -3114,7 +3142,7 @@ mod tests {
             MessageAction::ShowThreadMenu {
                 pos,
                 copy_text: None,
-                copy_link: None,
+                links: Vec::new(),
                 message: "Hello".to_owned(),
                 can_open_thread: false,
                 pinned: false,
@@ -3137,7 +3165,7 @@ mod tests {
             MessageAction::ShowThreadMenu {
                 pos,
                 copy_text: None,
-                copy_link: Some("https://example.com/docs".to_owned()),
+                links: vec!["https://example.com/docs".to_owned()],
                 message: "[Docs](https://example.com/docs)".to_owned(),
                 can_open_thread: false,
                 pinned: false,
@@ -3165,7 +3193,7 @@ mod tests {
             MessageAction::ShowThreadMenu {
                 pos: to,
                 copy_text: Some("Hello".to_owned()),
-                copy_link: None,
+                links: Vec::new(),
                 message: "Hello".to_owned(),
                 can_open_thread: false,
                 pinned: false,
@@ -3209,7 +3237,7 @@ mod tests {
             channel_id: "channel-1".to_owned(),
             view_thread_id: None,
             copy_text: Some("Hello".to_owned()),
-            copy_link: None,
+            links: Vec::new(),
             message: "Hello".to_owned(),
             can_open_thread: true,
             pinned: false,
@@ -3334,10 +3362,10 @@ mod tests {
     }
 
     #[test]
-    fn message_menu_copies_the_link_instead_of_selected_text() {
+    fn message_menu_copies_a_single_link_instead_of_selected_text() {
         let ctx = egui::Context::default();
         let mut menu = sample_menu();
-        menu.as_mut().unwrap().copy_link = Some("https://example.com/path".to_owned());
+        menu.as_mut().unwrap().links = vec!["https://example.com/path".to_owned()];
         let texts = open_menu(&ctx, &mut menu);
         assert!(has_text(&texts, "Copy link"), "{texts:?}");
 
@@ -3346,6 +3374,38 @@ mod tests {
         menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
         let (_, _, copied) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
         assert_eq!(copied.as_deref(), Some("https://example.com/path"));
+    }
+
+    #[test]
+    fn message_menu_lists_multiple_links() {
+        let ctx = egui::Context::default();
+        let mut menu = sample_menu();
+        let state = menu.as_mut().unwrap();
+        state.copy_text = None;
+        state.links = vec![
+            "https://one.test/a".to_owned(),
+            "https://two.test/b".to_owned(),
+        ];
+        let texts = open_menu(&ctx, &mut menu);
+        assert!(has_text(&texts, "Copy link"), "{texts:?}");
+
+        let center = text_rect(&texts, "Copy link").center();
+        menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+        menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+        let (texts, _, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+        let texts = if has_text(&texts, "https://one.test/a") {
+            texts
+        } else {
+            menu_frame(&ctx, &mut menu, Vec::new()).0
+        };
+        assert!(has_text(&texts, "https://one.test/a"), "{texts:?}");
+        assert!(has_text(&texts, "https://two.test/b"), "{texts:?}");
+
+        let item = text_rect(&texts, "https://one.test/a").center();
+        menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(item)]);
+        menu_frame(&ctx, &mut menu, vec![primary(item, true)]);
+        let (_, _, copied) = menu_frame(&ctx, &mut menu, vec![primary(item, false)]);
+        assert_eq!(copied.as_deref(), Some("https://one.test/a"));
     }
 
     #[test]

@@ -1,171 +1,93 @@
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
+use std::ops::Range;
 use std::rc::Rc;
 
 use eframe::egui;
+use egui_commonmark::{AlertBundle, CommonMarkCache, CommonMarkViewer};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 const MAX_MARKDOWN_CACHE_ENTRIES: usize = 4096;
 
 const MAX_MARKDOWN_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Block {
-    Blank,
-    Rule,
-    Heading { level: usize, text: String },
-    Quote(Vec<Inline>),
-    ListItem(Vec<Inline>),
-    Paragraph(Vec<Inline>),
+const MAX_MARKDOWN_MESSAGE_BYTES: usize = 64 * 1024;
 
-    Plain(String),
-    Code(String),
-}
+const MAX_LINK_BYTES: usize = 4096;
 
-pub fn parse_message(text: &str) -> Vec<Block> {
-    let mut blocks = Vec::new();
-    let mut code_block = String::new();
-    let mut in_code_block = false;
-    for line in text.split('\n') {
-        if line.trim_start().starts_with("```") {
-            if in_code_block {
-                blocks.push(Block::Code(std::mem::take(&mut code_block)));
-            }
-            in_code_block = !in_code_block;
-            continue;
-        }
-        if in_code_block {
-            code_block.push_str(line);
-            code_block.push('\n');
-            continue;
-        }
-        blocks.push(parse_line_block(line));
-    }
-    if in_code_block {
-        blocks.push(Block::Code(code_block));
-    }
-    blocks
-}
+const MAX_LINKS: usize = 32;
 
-fn parse_line_block(line: &str) -> Block {
-    if line.len() > MAX_INLINE_LINE {
-        return Block::Plain(line.to_owned());
-    }
-    let trimmed = line.trim_end();
-    if trimmed.trim().is_empty() {
-        return Block::Blank;
-    }
-    if matches!(trimmed.trim(), "---" | "***" | "___") {
-        return Block::Rule;
-    }
-    if let Some((level, rest)) = heading(trimmed) {
-        return Block::Heading {
-            level,
-            text: rest.to_owned(),
-        };
-    }
-    let trimmed_start = trimmed.trim_start();
-    if let Some(rest) = trimmed_start.strip_prefix('>') {
-        let rest = rest.strip_prefix(' ').unwrap_or(rest);
-        return Block::Quote(parse_inline(rest));
-    }
-    if let Some(rest) = list_item(trimmed_start) {
-        return Block::ListItem(parse_inline(rest));
-    }
-    Block::Paragraph(parse_inline(line))
-}
+const MAX_MARKDOWN_EVENTS: usize = 200_000;
 
-pub fn render_blocks(
-    ui: &mut egui::Ui,
-    blocks: &[Block],
-    context_click: Option<egui::Pos2>,
-) -> Option<String> {
-    let mut context_link = None;
-    for block in blocks {
-        match block {
-            Block::Blank => ui.add_space(4.0),
-            Block::Rule => {
-                ui.separator();
-            }
-            Block::Heading { level, text } => {
-                let base_size = ui
-                    .style()
-                    .text_styles
-                    .get(&egui::TextStyle::Body)
-                    .map(|font_id| font_id.size)
-                    .unwrap_or(12.0);
-                let size = match level {
-                    1 => base_size * 1.5,
-                    2 => base_size * 4.0 / 3.0,
-                    _ => base_size * 7.0 / 6.0,
-                };
-                ui.label(egui::RichText::new(text).strong().size(size));
-            }
-            Block::Quote(spans) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(
-                        egui::RichText::new("▏ ")
-                            .color(ui.visuals().weak_text_color())
-                            .strong(),
-                    );
-                    render_spans(
-                        ui,
-                        spans,
-                        Some(ui.visuals().weak_text_color()),
-                        false,
-                        context_click,
-                        &mut context_link,
-                    );
-                });
-            }
-            Block::ListItem(spans) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label("• ");
-                    render_spans(ui, spans, None, false, context_click, &mut context_link);
-                });
-            }
-            Block::Paragraph(spans) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    render_spans(ui, spans, None, false, context_click, &mut context_link);
-                });
-            }
-            Block::Plain(text) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(text);
-                });
-            }
-            Block::Code(code) => render_code_block(ui, code),
-        }
-    }
-    context_link
+const MAX_TABLE_CELLS: usize = 5_000;
+
+struct PreparedMessage {
+    text: String,
+    links: Vec<String>,
+    plain: bool,
+    estimated_bytes: usize,
 }
 
 struct MarkdownEntry {
-    blocks: Rc<Vec<Block>>,
+    prepared: Rc<PreparedMessage>,
     last_used: u64,
     estimated_bytes: usize,
 }
 
+struct ImageState {
+    range: Range<usize>,
+    destination: String,
+    alt: String,
+}
+
+enum Edit {
+    Insert { at: usize, text: String },
+    Replace { range: Range<usize>, text: String },
+}
+
+impl Edit {
+    fn start(&self) -> usize {
+        match self {
+            Self::Insert { at, .. } => *at,
+            Self::Replace { range, .. } => range.start,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct MarkdownCache {
-    entries: HashMap<u64, MarkdownEntry>,
+    entries: HashMap<u128, MarkdownEntry>,
     estimated_bytes: usize,
     tick: u64,
+    commonmark: CommonMarkCache,
 }
 
 impl MarkdownCache {
-    pub fn get_or_parse(&mut self, text: &str) -> Rc<Vec<Block>> {
+    pub fn render(&mut self, ui: &mut egui::Ui, text: &str) -> Vec<String> {
+        let prepared = self.get_or_prepare(text);
+        if prepared.plain {
+            ui.add(egui::Label::new(prepared.text.as_str()).wrap());
+        } else {
+            let _ = CommonMarkViewer::new().alerts(AlertBundle::empty()).show(
+                ui,
+                &mut self.commonmark,
+                &prepared.text,
+            );
+        }
+        prepared.links.clone()
+    }
+
+    fn get_or_prepare(&mut self, text: &str) -> Rc<PreparedMessage> {
         let key = message_hash(text);
         self.tick = self.tick.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.last_used = self.tick;
-            return Rc::clone(&entry.blocks);
+            return Rc::clone(&entry.prepared);
         }
-        let blocks = Rc::new(parse_message(text));
-        let estimated_bytes = estimate_markdown_bytes(text, &blocks);
+        let prepared = Rc::new(prepare_message(text));
+        let estimated_bytes = prepared.estimated_bytes;
         if estimated_bytes <= MAX_MARKDOWN_CACHE_BYTES {
             while self.entries.len() >= MAX_MARKDOWN_CACHE_ENTRIES
                 || self.estimated_bytes.saturating_add(estimated_bytes) > MAX_MARKDOWN_CACHE_BYTES
@@ -187,539 +109,609 @@ impl MarkdownCache {
             self.entries.insert(
                 key,
                 MarkdownEntry {
-                    blocks: Rc::clone(&blocks),
+                    prepared: Rc::clone(&prepared),
                     last_used: self.tick,
                     estimated_bytes,
                 },
             );
         }
-        blocks
+        prepared
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
         self.estimated_bytes = 0;
         self.tick = 0;
+        self.commonmark.clear_viewers();
+        self.commonmark.link_hooks_clear();
     }
 }
 
-fn estimate_markdown_bytes(text: &str, blocks: &[Block]) -> usize {
-    fn inline_bytes(spans: &[Inline]) -> usize {
-        spans
-            .iter()
-            .map(|span| match span {
-                Inline::Text(text)
-                | Inline::Bold(text)
-                | Inline::Italic(text)
-                | Inline::Strike(text)
-                | Inline::Code(text) => text.len() + size_of::<Inline>(),
-                Inline::Link { text, url } => text.len() + url.len() + size_of::<Inline>(),
-            })
-            .sum()
+fn prepare_message(text: &str) -> PreparedMessage {
+    if text.len() > MAX_MARKDOWN_MESSAGE_BYTES {
+        return PreparedMessage {
+            text: text.to_owned(),
+            links: Vec::new(),
+            plain: true,
+            estimated_bytes: size_of::<PreparedMessage>() + text.len() * 2,
+        };
     }
 
-    text.len()
-        + blocks
-            .iter()
-            .map(|block| match block {
-                Block::Blank | Block::Rule => size_of::<Block>(),
-                Block::Heading { text, .. } | Block::Plain(text) | Block::Code(text) => {
-                    size_of::<Block>() + text.len()
+    let mut edits = Vec::new();
+    let mut links = Vec::new();
+    let mut in_code_block = false;
+    let mut in_link = 0usize;
+    let mut image: Option<ImageState> = None;
+    let mut event_count = 0usize;
+    let mut table_cells = 0usize;
+    let mut over_limit = false;
+
+    for (event, range) in Parser::new_ext(text, parser_options()).into_offset_iter() {
+        event_count += 1;
+        if let Event::Start(Tag::TableCell) = &event {
+            table_cells += 1;
+        }
+        if event_count > MAX_MARKDOWN_EVENTS || table_cells > MAX_TABLE_CELLS {
+            over_limit = true;
+            break;
+        }
+        if image.is_some() {
+            let mut finished = false;
+            if let Some(state) = image.as_mut() {
+                match event {
+                    Event::Text(value) | Event::Code(value) => state.alt.push_str(&value),
+                    Event::End(TagEnd::Image) => finished = true,
+                    _ => {}
                 }
-                Block::Quote(spans) | Block::ListItem(spans) | Block::Paragraph(spans) => {
-                    size_of::<Block>() + inline_bytes(spans)
-                }
-            })
-            .sum::<usize>()
-}
-
-pub(crate) fn message_hash(text: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Inline {
-    Text(String),
-    Bold(String),
-    Italic(String),
-    Strike(String),
-    Code(String),
-    Link { text: String, url: String },
-}
-
-const MAX_INLINE_SPAN: usize = 2048;
-
-const MAX_INLINE_LINE: usize = 20_000;
-
-fn find_within(haystack: &str, needle: &str, limit: usize) -> Option<usize> {
-    let mut end = haystack.len().min(limit);
-    while !haystack.is_char_boundary(end) {
-        end -= 1;
-    }
-    haystack[..end].find(needle)
-}
-
-pub fn parse_inline(input: &str) -> Vec<Inline> {
-    let mut spans = Vec::new();
-    let mut buffer = String::new();
-    let mut index = 0;
-    while index < input.len() {
-        let rest = &input[index..];
-        let prev = input[..index].chars().next_back();
-
-        if let Some(stripped) = rest.strip_prefix("**")
-            && let Some(end) = find_within(stripped, "**", MAX_INLINE_SPAN)
-            && !stripped[..end].is_empty()
-        {
-            flush(&mut buffer, &mut spans);
-            spans.push(Inline::Bold(stripped[..end].to_owned()));
-            index += 2 + end + 2;
-            continue;
-        }
-        if let Some(stripped) = rest.strip_prefix("~~")
-            && let Some(end) = find_within(stripped, "~~", MAX_INLINE_SPAN)
-            && !stripped[..end].is_empty()
-        {
-            flush(&mut buffer, &mut spans);
-            spans.push(Inline::Strike(stripped[..end].to_owned()));
-            index += 2 + end + 2;
-            continue;
-        }
-        if let Some(stripped) = rest.strip_prefix('`')
-            && let Some(end) = find_within(stripped, "`", MAX_INLINE_SPAN)
-            && !stripped[..end].is_empty()
-        {
-            flush(&mut buffer, &mut spans);
-            spans.push(Inline::Code(stripped[..end].to_owned()));
-            index += 1 + end + 1;
-            continue;
-        }
-        if rest.starts_with('[')
-            && let Some((text, url, consumed)) = parse_link(rest)
-        {
-            flush(&mut buffer, &mut spans);
-            spans.push(Inline::Link { text, url });
-            index += consumed;
-            continue;
-        }
-        if rest.starts_with("https://") {
-            let (url, consumed) = parse_bare_url(rest);
-            if consumed > 0 {
-                flush(&mut buffer, &mut spans);
-                spans.push(Inline::Link {
-                    text: url.clone(),
-                    url,
+            }
+            if finished {
+                let state = image.take().expect("image state is checked above");
+                let replacement = image_replacement(&state, &mut links);
+                edits.push(Edit::Replace {
+                    range: state.range,
+                    text: replacement,
                 });
-                index += consumed;
-                continue;
             }
+            continue;
         }
 
-        if rest.starts_with('*')
-            && !rest.starts_with("**")
-            && let Some(stripped) = rest.strip_prefix('*')
-            && let Some(end) = find_within(stripped, "*", MAX_INLINE_SPAN)
-        {
-            let content = &stripped[..end];
-            let starts_ws = content.chars().next().is_some_and(char::is_whitespace);
-            let ends_ws = content.chars().next_back().is_some_and(char::is_whitespace);
-            if !content.is_empty() && !starts_ws && !ends_ws {
-                flush(&mut buffer, &mut spans);
-                spans.push(Inline::Italic(content.to_owned()));
-                index += 1 + end + 1;
-                continue;
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
+            Event::End(TagEnd::CodeBlock) => in_code_block = false,
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                image = Some(ImageState {
+                    range,
+                    destination: dest_url.to_string(),
+                    alt: String::new(),
+                });
             }
-        }
-
-        if rest.starts_with('_')
-            && !rest.starts_with("__")
-            && let Some(stripped) = rest.strip_prefix('_')
-            && let Some(end) = find_within(stripped, "_", MAX_INLINE_SPAN)
-        {
-            let content = &stripped[..end];
-            let starts_ws = content.chars().next().is_some_and(char::is_whitespace);
-            let ends_ws = content.chars().next_back().is_some_and(char::is_whitespace);
-            let prev_is_word = prev.is_some_and(|ch| ch.is_alphanumeric());
-            let next_is_word = stripped[end..]
-                .chars()
-                .next()
-                .is_some_and(|ch| ch.is_alphanumeric());
-            if !content.is_empty() && !starts_ws && !ends_ws && !prev_is_word && !next_is_word {
-                flush(&mut buffer, &mut spans);
-                spans.push(Inline::Italic(content.to_owned()));
-                index += 1 + end + 1;
-                continue;
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                in_link += 1;
+                push_link(&mut links, &dest_url);
             }
+            Event::End(TagEnd::Link) => in_link = in_link.saturating_sub(1),
+            Event::SoftBreak if !in_code_block => {
+                edits.push(Edit::Insert {
+                    at: range.start,
+                    text: "  ".to_owned(),
+                });
+            }
+            Event::Text(_) if !in_code_block && in_link == 0 => {
+                for url in bare_url_ranges(&text[range.clone()]) {
+                    edits.push(Edit::Insert {
+                        at: range.start + url.start,
+                        text: "<".to_owned(),
+                    });
+                    edits.push(Edit::Insert {
+                        at: range.start + url.end,
+                        text: ">".to_owned(),
+                    });
+                    push_link(
+                        &mut links,
+                        &text[range.start + url.start..range.start + url.end],
+                    );
+                }
+            }
+            _ => {}
         }
+    }
 
-        let Some(character) = rest.chars().next() else {
+    if over_limit {
+        return PreparedMessage {
+            text: text.to_owned(),
+            links: Vec::new(),
+            plain: true,
+            estimated_bytes: size_of::<PreparedMessage>() + text.len() * 2,
+        };
+    }
+
+    let prepared_text = apply_edits(text, edits);
+    let links_bytes = links
+        .iter()
+        .map(|link| link.len() + size_of::<String>())
+        .sum::<usize>();
+    let estimated_bytes =
+        size_of::<PreparedMessage>() + text.len() + prepared_text.len() + links_bytes;
+    PreparedMessage {
+        text: prepared_text,
+        links,
+        plain: false,
+        estimated_bytes,
+    }
+}
+
+fn parser_options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_DEFINITION_LIST
+}
+
+fn image_replacement(image: &ImageState, links: &mut Vec<String>) -> String {
+    let alt = image.alt.replace('\n', " ");
+    if !alt.trim().is_empty() {
+        return escape_markdown(&alt);
+    }
+    if is_allowed_link(&image.destination) {
+        push_link(links, &image.destination);
+        return format!("<{}>", image.destination);
+    }
+    escape_markdown(&image.destination)
+}
+
+fn escape_markdown(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+fn push_link(links: &mut Vec<String>, url: &str) {
+    if links.len() >= MAX_LINKS || !is_allowed_link(url) {
+        return;
+    }
+    if !links.iter().any(|existing| existing == url) {
+        links.push(url.to_owned());
+    }
+}
+
+fn is_allowed_link(url: &str) -> bool {
+    if url.len() > MAX_LINK_BYTES {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().is_some_and(|host| !host.is_empty())
+}
+
+pub(crate) fn block_disallowed_open_urls(ctx: &egui::Context) {
+    ctx.output_mut(|output| filter_open_url_commands(&mut output.commands));
+}
+
+fn filter_open_url_commands(commands: &mut Vec<egui::OutputCommand>) {
+    commands.retain(|command| match command {
+        egui::OutputCommand::OpenUrl(url) => is_allowed_link(&url.url),
+        _ => true,
+    });
+}
+
+fn apply_edits(text: &str, mut edits: Vec<Edit>) -> String {
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.start()));
+    let mut result = text.to_owned();
+    for edit in edits {
+        match edit {
+            Edit::Insert { at, text } => result.insert_str(at, &text),
+            Edit::Replace { range, text } => result.replace_range(range, &text),
+        }
+    }
+    result
+}
+
+fn bare_url_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut search_from = 0;
+    while search_from < text.len() {
+        let Some(offset) = find_scheme(&text[search_from..]) else {
             break;
         };
-        buffer.push(character);
-        index += character.len_utf8();
-    }
-    flush(&mut buffer, &mut spans);
-    spans
-}
-
-fn flush(buffer: &mut String, spans: &mut Vec<Inline>) {
-    if !buffer.is_empty() {
-        spans.push(Inline::Text(std::mem::take(buffer)));
-    }
-}
-
-fn parse_link(input: &str) -> Option<(String, String, usize)> {
-    let close_text = find_within(&input[1..], "]", MAX_INLINE_SPAN)? + 1;
-    let after_text = &input[close_text + 1..];
-    if !after_text.starts_with('(') {
-        return None;
-    }
-    let close_url = find_within(&after_text[1..], ")", MAX_INLINE_SPAN)? + 1;
-    let text = &input[1..close_text];
-    let url = &after_text[1..close_url];
-    if text.is_empty() || !is_safe_link(url) {
-        return None;
-    }
-    Some((
-        text.to_owned(),
-        url.to_owned(),
-        close_text + 1 + close_url + 1,
-    ))
-}
-
-fn is_safe_link(url: &str) -> bool {
-    url.starts_with("https://")
-}
-
-fn parse_bare_url(input: &str) -> (String, usize) {
-    let end = input
-        .char_indices()
-        .find(|(_, character)| {
-            character.is_whitespace()
-                || matches!(character, ')' | ']' | '}' | '"' | '\'' | '<' | '>' | ',')
-        })
-        .map(|(index, _)| index)
-        .unwrap_or(input.len());
-    let mut candidate = &input[..end];
-    while candidate.ends_with(['.', ';', ':', '!', '?']) {
-        candidate = &candidate[..candidate.len() - 1];
-    }
-    (candidate.to_owned(), candidate.len())
-}
-
-fn heading(line: &str) -> Option<(usize, &str)> {
-    let level = line
-        .chars()
-        .take_while(|character| *character == '#')
-        .count();
-    if !(1..=6).contains(&level) {
-        return None;
-    }
-    let rest = line[level..].strip_prefix(' ')?;
-    Some((level, rest))
-}
-
-fn list_item(line: &str) -> Option<&str> {
-    for prefix in ["- ", "* ", "+ "] {
-        if let Some(rest) = line.strip_prefix(prefix) {
-            return Some(rest);
+        let start = search_from + offset;
+        if start > 0 {
+            let previous = text[..start].chars().next_back();
+            if previous.is_some_and(|character| {
+                character.is_alphanumeric()
+                    || matches!(character, '_' | '/' | '\\' | ':' | '@' | '<')
+            }) {
+                search_from = start + 4;
+                continue;
+            }
+        }
+        let end = url_end(&text[start..]);
+        let mut url = &text[start..start + end];
+        while url.ends_with(['.', ',', ';', ':', '!', '?', '\'']) {
+            url = &url[..url.len() - 1];
+        }
+        if is_allowed_link(url) {
+            ranges.push(start..start + url.len());
+            search_from = start + url.len();
+        } else {
+            search_from = start + 4;
         }
     }
-    let digits = line.chars().take_while(char::is_ascii_digit).count();
-    if digits > 0 && line[digits..].starts_with(". ") {
-        return Some(&line[digits + 2..]);
+    ranges
+}
+
+fn find_scheme(text: &str) -> Option<usize> {
+    for (index, _) in text.char_indices() {
+        let rest = &text[index..];
+        if rest.len() >= 8 && rest.as_bytes()[..8].eq_ignore_ascii_case(b"https://") {
+            return Some(index);
+        }
+        if rest.len() >= 7 && rest.as_bytes()[..7].eq_ignore_ascii_case(b"http://") {
+            return Some(index);
+        }
     }
     None
 }
 
-fn render_spans(
-    ui: &mut egui::Ui,
-    spans: &[Inline],
-    color: Option<egui::Color32>,
-    strong: bool,
-    context_click: Option<egui::Pos2>,
-    context_link: &mut Option<String>,
-) {
-    for span in spans {
-        match span {
-            Inline::Text(text) => {
-                let mut rich = egui::RichText::new(text);
-                if strong {
-                    rich = rich.strong();
-                }
-                if let Some(color) = color {
-                    rich = rich.color(color);
-                }
-                ui.label(rich);
-            }
-            Inline::Bold(text) => {
-                let mut rich = egui::RichText::new(text).strong();
-                if let Some(color) = color {
-                    rich = rich.color(color);
-                }
-                ui.label(rich);
-            }
-            Inline::Italic(text) => {
-                let mut rich = egui::RichText::new(text).italics();
-                if let Some(color) = color {
-                    rich = rich.color(color);
-                }
-                ui.label(rich);
-            }
-            Inline::Strike(text) => {
-                let mut rich = egui::RichText::new(text).strikethrough();
-                if let Some(color) = color {
-                    rich = rich.color(color);
-                }
-                ui.label(rich);
-            }
-            Inline::Code(text) => {
-                ui.label(egui::RichText::new(text).code());
-            }
-            Inline::Link { text, url } => {
-                let response = ui.add(egui::Hyperlink::from_label_and_url(text, url));
-                if context_click.is_some_and(|pos| response.rect.contains(pos)) {
-                    *context_link = Some(url.clone());
-                }
-            }
+fn url_end(text: &str) -> usize {
+    let mut end = 0;
+    let mut parentheses = 0i32;
+    for (index, character) in text.char_indices() {
+        if index == 0 {
+            end = character.len_utf8();
+            continue;
         }
+        if character.is_whitespace()
+            || matches!(
+                character,
+                '<' | '>' | '"' | '\'' | '`' | '[' | ']' | '{' | '}' | '|'
+            )
+        {
+            break;
+        }
+        if character == '(' {
+            parentheses += 1;
+        }
+        if character == ')' {
+            if parentheses == 0 {
+                break;
+            }
+            parentheses -= 1;
+        }
+        end = index + character.len_utf8();
     }
+    end
 }
 
-fn render_code_block(ui: &mut egui::Ui, code: &str) {
-    let code = code.trim_end_matches('\n');
-    egui::Frame::group(ui.style())
-        .fill(ui.visuals().code_bg_color)
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(code).monospace());
-        });
+pub(crate) fn message_hash(text: &str) -> u128 {
+    let mut first = DefaultHasher::new();
+    first.write_u8(0);
+    text.hash(&mut first);
+    let mut second = DefaultHasher::new();
+    second.write_u8(1);
+    text.hash(&mut second);
+    ((first.finish() as u128) << 64) | second.finish() as u128
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::TestContextExt;
 
-    #[test]
-    fn plain_text_is_a_single_span() {
-        assert_eq!(
-            parse_inline("hello world"),
-            vec![Inline::Text("hello world".to_owned())]
-        );
-    }
-
-    #[test]
-    fn parses_bold_italic_strike_and_code() {
-        assert_eq!(
-            parse_inline("a **b** c *d* e ~~f~~ g `h`"),
-            vec![
-                Inline::Text("a ".to_owned()),
-                Inline::Bold("b".to_owned()),
-                Inline::Text(" c ".to_owned()),
-                Inline::Italic("d".to_owned()),
-                Inline::Text(" e ".to_owned()),
-                Inline::Strike("f".to_owned()),
-                Inline::Text(" g ".to_owned()),
-                Inline::Code("h".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn parses_links_and_bare_urls() {
-        assert_eq!(
-            parse_inline("see https://example.org/a, and [docs](https://docs.example)"),
-            vec![
-                Inline::Text("see ".to_owned()),
-                Inline::Link {
-                    text: "https://example.org/a".to_owned(),
-                    url: "https://example.org/a".to_owned()
-                },
-                Inline::Text(", and ".to_owned()),
-                Inline::Link {
-                    text: "docs".to_owned(),
-                    url: "https://docs.example".to_owned()
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn rejects_unsafe_link_schemes() {
-        assert_eq!(
-            parse_inline("[run](javascript:alert(1))"),
-            vec![Inline::Text("[run](javascript:alert(1))".to_owned())]
-        );
-    }
-
-    #[test]
-    fn rejects_plain_http_and_mailto_links() {
-        assert_eq!(
-            parse_inline("[site](http://example.org) and [mail](mailto:a@b.c)"),
-            vec![Inline::Text(
-                "[site](http://example.org) and [mail](mailto:a@b.c)".to_owned()
-            )]
-        );
-    }
-
-    #[test]
-    fn bare_http_urls_are_not_rendered_as_links() {
-        assert_eq!(
-            parse_inline("see http://example.org"),
-            vec![Inline::Text("see http://example.org".to_owned())]
-        );
-    }
-
-    #[test]
-    fn unmatched_markers_stay_literal() {
-        assert_eq!(
-            parse_inline("**unclosed and `code"),
-            vec![Inline::Text("**unclosed and `code".to_owned())]
-        );
-    }
-
-    #[test]
-    fn unicode_text_survives_parsing() {
-        assert_eq!(
-            parse_inline("привет **мир** 👋"),
-            vec![
-                Inline::Text("привет ".to_owned()),
-                Inline::Bold("мир".to_owned()),
-                Inline::Text(" 👋".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn detects_headings_and_list_items() {
-        assert_eq!(heading("## Заголовок"), Some((2, "Заголовок")));
-        assert_eq!(heading("#nospace"), None);
-        assert_eq!(list_item("- item"), Some("item"));
-        assert_eq!(list_item("12. item"), Some("item"));
-        assert_eq!(list_item("plain"), None);
-    }
-
-    #[test]
-    fn intraword_underscores_are_not_emphasis() {
-        assert_eq!(
-            parse_inline("see my_file_name.txt now"),
-            vec![Inline::Text("see my_file_name.txt now".to_owned())]
-        );
-        assert_eq!(
-            parse_inline("snake_case_word"),
-            vec![Inline::Text("snake_case_word".to_owned())]
-        );
-    }
-
-    #[test]
-    fn underscore_emphasis_still_works_at_word_boundaries() {
-        assert_eq!(
-            parse_inline("_italic_ and a _b_ c and (_b_)"),
-            vec![
-                Inline::Italic("italic".to_owned()),
-                Inline::Text(" and a ".to_owned()),
-                Inline::Italic("b".to_owned()),
-                Inline::Text(" c and (".to_owned()),
-                Inline::Italic("b".to_owned()),
-                Inline::Text(")".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn asterisks_around_whitespace_stay_literal() {
-        assert_eq!(
-            parse_inline("2 * 3 * 4"),
-            vec![Inline::Text("2 * 3 * 4".to_owned())]
-        );
-        assert_eq!(
-            parse_inline("*a* and *a b*"),
-            vec![
-                Inline::Italic("a".to_owned()),
-                Inline::Text(" and ".to_owned()),
-                Inline::Italic("a b".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn empty_markers_render_literally() {
-        assert_eq!(
-            parse_inline("**** and ~~~~ and ``"),
-            vec![Inline::Text("**** and ~~~~ and ``".to_owned())]
-        );
-    }
-
-    #[test]
-    fn pathological_marker_walls_parse_quickly() {
-        let cases: &[String] = &[
-            "[".repeat(100_000),
-            "*".repeat(100_000),
-            "_".repeat(100_000),
-            "**".repeat(50_000),
-        ];
-        for input in cases {
-            let started = std::time::Instant::now();
-            let _ = parse_inline(input);
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(2),
-                "parse_inline took too long for {} bytes",
-                input.len()
-            );
+    fn rendered_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => texts.push((
+                    text.galley.text().to_owned(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, texts);
+                    }
+                }
+                _ => {}
+            }
         }
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn render(cache: &mut MarkdownCache, text: &str) -> (Vec<(String, egui::Rect)>, Vec<String>) {
+        let ctx = egui::Context::default();
+        let mut links = Vec::new();
+        let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+            links = cache.render(ui, text);
+        });
+        (rendered_texts(&output), links)
+    }
+
+    fn render_frame(
+        ctx: &egui::Context,
+        cache: &mut MarkdownCache,
+        text: &str,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        ctx.run_test_ui(input, |ui| {
+            cache.render(ui, text);
+            block_disallowed_open_urls(ui.ctx());
+        })
+    }
+
+    fn open_urls(output: &egui::FullOutput) -> Vec<String> {
+        output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::OpenUrl(url) => Some(url.url.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn click_link(text: &str, needle: &str) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let mut cache = MarkdownCache::default();
+        let output = render_frame(&ctx, &mut cache, text, Vec::new());
+        let rect = text_rect(&rendered_texts(&output), needle);
+        let pos = rect.center();
+        render_frame(&ctx, &mut cache, text, vec![egui::Event::PointerMoved(pos)]);
+        render_frame(
+            &ctx,
+            &mut cache,
+            text,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let output = render_frame(
+            &ctx,
+            &mut cache,
+            text,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        open_urls(&output)
+    }
+
+    fn text_rect(texts: &[(String, egui::Rect)], needle: &str) -> egui::Rect {
+        texts
+            .iter()
+            .find(|(text, _)| text == needle)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("{needle:?} was not rendered: {texts:?}"))
     }
 
     #[test]
-    fn oversized_lines_are_not_inline_parsed() {
-        let line = "x".repeat(MAX_INLINE_LINE + 1);
-        assert!(line.len() > MAX_INLINE_LINE);
-        assert_eq!(find_within("abcdef", "f", 4), None);
-        assert_eq!(find_within("abcdef", "c", 4), Some(2));
+    fn soft_breaks_become_hard_breaks() {
+        let prepared = prepare_message("line one\nline two");
+        assert_eq!(prepared.text, "line one  \nline two");
     }
 
     #[test]
-    fn parse_message_splits_into_blocks() {
+    fn soft_breaks_inside_code_stay_untouched() {
+        let prepared = prepare_message("```\nline one\nline two\n```");
+        assert!(!prepared.text.contains("  \n"));
+    }
+
+    #[test]
+    fn bare_urls_are_wrapped_outside_code_and_links() {
+        let prepared = prepare_message(
+            "see https://example.com/a, http://x.test/(b)\n\n`https://code.test`\n\n```\nhttps://fence.test\n```\n\n[docs](https://docs.test)",
+        );
+        assert!(prepared.text.contains("<https://example.com/a>"));
+        assert!(prepared.text.contains("<http://x.test/(b)>"));
+        assert!(!prepared.text.contains("<https://code.test>"));
+        assert!(!prepared.text.contains("<https://fence.test>"));
         assert_eq!(
-            parse_message("# Title\n\n- item\n> quote\n```\ncode\n```\nplain"),
+            prepared.links,
             vec![
-                Block::Heading {
-                    level: 1,
-                    text: "Title".to_owned()
-                },
-                Block::Blank,
-                Block::ListItem(vec![Inline::Text("item".to_owned())]),
-                Block::Quote(vec![Inline::Text("quote".to_owned())]),
-                Block::Code("code\n".to_owned()),
-                Block::Paragraph(vec![Inline::Text("plain".to_owned())]),
+                "https://example.com/a".to_owned(),
+                "http://x.test/(b)".to_owned(),
+                "https://docs.test".to_owned(),
             ]
         );
     }
 
     #[test]
-    fn an_unterminated_fence_is_still_a_code_block() {
+    fn unsafe_link_schemes_are_not_collected() {
+        let prepared = prepare_message("[run](javascript:alert(1)) and [site](https://ok.test)");
+        assert_eq!(prepared.links, vec!["https://ok.test".to_owned()]);
+    }
+
+    #[test]
+    fn uppercase_bare_urls_are_wrapped() {
+        let prepared = prepare_message("see HTTPS://EXAMPLE.COM now");
+        assert_eq!(prepared.text, "see <HTTPS://EXAMPLE.COM> now");
+        assert_eq!(prepared.links, vec!["HTTPS://EXAMPLE.COM".to_owned()]);
+    }
+
+    #[test]
+    fn links_with_parentheses_are_collected() {
+        let prepared = prepare_message("[wiki](https://en.wikipedia.org/wiki/Foo_(bar))");
         assert_eq!(
-            parse_message("```\nleft open"),
-            vec![Block::Code("left open\n".to_owned())]
+            prepared.links,
+            vec!["https://en.wikipedia.org/wiki/Foo_(bar)".to_owned()]
         );
     }
 
     #[test]
-    fn oversized_lines_become_plain_blocks() {
-        let line = "x".repeat(MAX_INLINE_LINE + 1);
-        assert_eq!(parse_message(&line), vec![Block::Plain(line)]);
+    fn images_become_alt_text() {
+        let prepared = prepare_message("before ![alt *text*](https://example.com/y.png) after");
+        assert_eq!(prepared.text, "before alt text after");
+        assert!(prepared.links.is_empty());
     }
 
     #[test]
-    fn markdown_cache_reuses_parsed_blocks_and_clears_explicitly() {
+    fn images_without_alt_become_links() {
+        let prepared = prepare_message("![](https://example.com/y.png)");
+        assert_eq!(prepared.text, "<https://example.com/y.png>");
+        assert_eq!(prepared.links, vec!["https://example.com/y.png".to_owned()]);
+    }
+
+    #[test]
+    fn duplicates_are_collected_once() {
+        let prepared = prepare_message("[a](https://example.com) https://example.com");
+        assert_eq!(prepared.links, vec!["https://example.com".to_owned()]);
+    }
+
+    #[test]
+    fn oversized_messages_render_as_plain_text() {
+        let text = "x".repeat(MAX_MARKDOWN_MESSAGE_BYTES + 1);
+        let prepared = prepare_message(&text);
+        assert!(prepared.plain);
+        assert!(prepared.links.is_empty());
+    }
+
+    #[test]
+    fn oversized_tables_fall_back_to_plain_text() {
+        let cells = std::iter::repeat_n("a", MAX_TABLE_CELLS + 1)
+            .collect::<Vec<_>>()
+            .join("|");
+        let delimiters = std::iter::repeat_n("-", MAX_TABLE_CELLS + 1)
+            .collect::<Vec<_>>()
+            .join("|");
+        let text = format!("| {cells} |\n| {delimiters} |\n");
+        assert!(text.len() < MAX_MARKDOWN_MESSAGE_BYTES);
+        let prepared = prepare_message(&text);
+        assert!(prepared.plain);
+        assert!(prepared.links.is_empty());
+    }
+
+    #[test]
+    fn tables_render_as_columns() {
         let mut cache = MarkdownCache::default();
-        let first = cache.get_or_parse("hello **world**");
-        let second = cache.get_or_parse("hello **world**");
+        let (texts, links) = render(&mut cache, "| a | b |\n|---|---|\n| 1 | 2 |");
+        assert!(links.is_empty());
+        let a = text_rect(&texts, "a");
+        let b = text_rect(&texts, "b");
+        let one = text_rect(&texts, "1");
+        let two = text_rect(&texts, "2");
+        assert!(b.left() > a.left());
+        assert!(two.left() > one.left());
+        assert!(one.top() > a.top());
+    }
+
+    #[test]
+    fn table_cells_with_links_are_collected() {
+        let mut cache = MarkdownCache::default();
+        let (texts, links) = render(
+            &mut cache,
+            "| site | note |\n|---|---|\n| https://example.com | [docs](https://docs.test) |",
+        );
+        assert_eq!(
+            links,
+            vec![
+                "https://example.com".to_owned(),
+                "https://docs.test".to_owned()
+            ]
+        );
+        assert!(texts.iter().any(|(text, _)| text == "https://example.com"));
+        assert!(texts.iter().any(|(text, _)| text == "docs"));
+    }
+
+    #[test]
+    fn line_breaks_survive_rendering() {
+        let mut cache = MarkdownCache::default();
+        let (texts, _) = render(&mut cache, "line one\nline two");
+        let first = text_rect(&texts, "line one");
+        let second = text_rect(&texts, "line two");
+        assert!(second.top() > first.top());
+    }
+
+    #[test]
+    fn nested_formatting_has_no_literal_markers() {
+        let mut cache = MarkdownCache::default();
+        let (texts, _) = render(&mut cache, "***both*** and **bold `code`**");
+        assert!(texts.iter().all(|(text, _)| !text.contains('*')));
+        assert!(texts.iter().any(|(text, _)| text == "both"));
+    }
+
+    #[test]
+    fn explicit_links_are_collected_and_rendered() {
+        let mut cache = MarkdownCache::default();
+        let (texts, links) = render(&mut cache, "[docs](https://example.com/docs)");
+        assert_eq!(links, vec!["https://example.com/docs".to_owned()]);
+        assert!(texts.iter().any(|(text, _)| text == "docs"));
+    }
+
+    #[test]
+    fn allowed_link_clicks_open_in_the_browser() {
+        assert_eq!(
+            click_link("[x](https://example.com)", "x"),
+            vec!["https://example.com".to_owned()]
+        );
+        assert_eq!(
+            click_link("[x](http://example.com)", "x"),
+            vec!["http://example.com".to_owned()]
+        );
+    }
+
+    #[test]
+    fn disallowed_link_clicks_do_not_open() {
+        assert!(click_link("[x](javascript:alert(1))", "x").is_empty());
+        assert!(click_link("[x](file:///etc/passwd)", "x").is_empty());
+        assert!(click_link("[x](mailto:a@b.c)", "x").is_empty());
+    }
+
+    #[test]
+    fn disallowed_open_url_commands_are_removed() {
+        let mut commands = vec![
+            egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("javascript:alert(1)")),
+            egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("https://example.com")),
+            egui::OutputCommand::CopyText("kept".to_owned()),
+        ];
+        filter_open_url_commands(&mut commands);
+        let urls = commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::OpenUrl(url) => Some(url.url.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(urls, vec!["https://example.com".to_owned()]);
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, egui::OutputCommand::CopyText(_)))
+        );
+    }
+
+    #[test]
+    fn markdown_cache_reuses_prepared_messages_and_clears_explicitly() {
+        let mut cache = MarkdownCache::default();
+        let first = cache.get_or_prepare("hello **world**");
+        let second = cache.get_or_prepare("hello **world**");
         assert!(Rc::ptr_eq(&first, &second));
-        let third = cache.get_or_parse("different");
+        let third = cache.get_or_prepare("different");
         assert!(!Rc::ptr_eq(&first, &third));
         cache.clear();
-        assert!(!Rc::ptr_eq(&first, &cache.get_or_parse("hello **world**")));
+        assert!(!Rc::ptr_eq(
+            &first,
+            &cache.get_or_prepare("hello **world**")
+        ));
     }
 
     #[test]
@@ -731,23 +723,13 @@ mod tests {
         let oldest_key = message_hash(&texts[0]);
         let next_oldest_key = message_hash(&texts[1]);
         for text in &texts {
-            cache.get_or_parse(text);
+            cache.get_or_prepare(text);
         }
 
-        cache.get_or_parse(&texts[0]);
-        cache.get_or_parse("overflow");
+        cache.get_or_prepare(&texts[0]);
+        cache.get_or_prepare("overflow");
         assert!(cache.entries.contains_key(&oldest_key));
         assert!(!cache.entries.contains_key(&next_oldest_key));
         assert!(cache.estimated_bytes <= MAX_MARKDOWN_CACHE_BYTES);
-    }
-
-    #[test]
-    fn oversized_markdown_is_rendered_but_not_cached() {
-        let mut cache = MarkdownCache::default();
-        let huge = "x".repeat(MAX_MARKDOWN_CACHE_BYTES + 1);
-        let parsed = cache.get_or_parse(&huge);
-        assert!(!parsed.is_empty());
-        assert!(cache.entries.is_empty());
-        assert_eq!(cache.estimated_bytes, 0);
     }
 }
