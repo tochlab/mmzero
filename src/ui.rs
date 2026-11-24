@@ -197,7 +197,7 @@ pub fn composer_row_with_mentions(
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let send = ui.add_enabled(send_enabled, egui::Button::new(send_label));
         attach_pressed = ui
-            .add_enabled(attach_enabled, egui::Button::new("+"))
+            .add_enabled(attach_enabled, egui::Button::new("📎"))
             .on_hover_text("Attach files")
             .clicked();
         let editor_id = composer_input_id();
