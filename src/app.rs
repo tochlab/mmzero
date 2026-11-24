@@ -10,6 +10,7 @@ use crate::settings::{LoadedSettings, SettingsStore};
 use crate::state::{AppState, UiEvent};
 use crate::ui;
 
+mod about;
 mod chat;
 mod chrome;
 mod create_chat;
@@ -80,6 +81,7 @@ pub struct App {
     create_chat_request_id: u64,
     directory_request_id: u64,
     emoji_picker: Option<reaction_picker::EmojiPicker>,
+    about_open: bool,
     emoji_textures: crate::emoji::EmojiTextures,
     emoji_loader: std::sync::Arc<emoji_loader::EmojiImageLoader>,
     recent_emoji_save_due: Option<std::time::Instant>,
@@ -170,6 +172,7 @@ impl App {
             create_chat_request_id: 0,
             directory_request_id: 0,
             emoji_picker: None,
+            about_open: false,
             emoji_textures: crate::emoji::EmojiTextures::default(),
             emoji_loader,
             recent_emoji_save_due: None,
@@ -281,6 +284,7 @@ impl eframe::App for App {
         if self.image_viewer.is_some() {
             self.show_image_viewer(ui);
         }
+        self.show_about(&ctx);
         self.file_dialog.update(&ctx);
         match self.file_dialog.state() {
             egui_file_dialog::DialogState::PickedMultiple(_) => {

@@ -413,7 +413,7 @@ fn channel_modal(
     egui::Modal::new(egui::Id::unique("create-channel-modal")).show(ctx, |ui| {
         ui.set_min_width(width);
         ui.heading("Create a channel");
-        ui.label("Channels are where your team communicates.");
+        ui.label("Channels keep your team's conversations organized.");
         ui.add_space(8.0);
 
         ui.label("Channel name");

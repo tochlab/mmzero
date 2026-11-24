@@ -76,3 +76,17 @@ jobs:
 
       - name: Check third-party licenses
         run: cargo about generate --locked --fail about.hbs -o /tmp/THIRD-PARTY-NOTICES.txt
+
+      - name: Install cargo-deny
+        run: |
+          version=0.22.0
+          url="https://github.com/EmbarkStudios/cargo-deny/releases/download/${version}/cargo-deny-${version}-x86_64-unknown-linux-musl.tar.gz"
+          sha256=98c56e6a408bfa5c3c60744b6015aaa6aa08f743fdeb88386d06fca035bb1786
+          curl -fsSL "$url" -o cargo-deny.tar.gz
+          echo "${sha256}  cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf cargo-deny.tar.gz
+          install -m755 "cargo-deny-${version}-x86_64-unknown-linux-musl/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+          cargo-deny --version
+
+      - name: Check dependency licenses, bans, and sources
+        run: cargo deny --locked check licenses bans sources

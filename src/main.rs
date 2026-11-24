@@ -40,7 +40,9 @@ fn main() -> eframe::Result {
 }
 
 fn viewport_for(window: Option<settings::WindowGeometry>) -> egui::ViewportBuilder {
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1180.0, 760.0]);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1180.0, 760.0])
+        .with_icon(Arc::new(tray::window_icon()));
     if let Some(window) = window {
         viewport = viewport.with_inner_size([window.width, window.height]);
         if let (Some(x), Some(y)) = (window.x, window.y) {
@@ -61,6 +63,7 @@ mod tests {
     fn default_viewport_is_used_without_saved_geometry() {
         let viewport = viewport_for(None);
         assert_eq!(viewport.inner_size, Some(egui::vec2(1180.0, 760.0)));
+        assert!(viewport.icon.is_some());
     }
 
     #[test]

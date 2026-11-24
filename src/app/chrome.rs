@@ -12,6 +12,7 @@ impl App {
         let mut increase_font = false;
         let mut decrease_font = false;
         let mut logout = false;
+        let mut show_about = false;
         egui::Panel::top("header")
             .frame(
                 egui::Frame::new()
@@ -70,6 +71,9 @@ impl App {
                         if ui.small_button(theme_label).clicked() {
                             toggle_theme = true;
                         }
+                        if ui.small_button("About").clicked() {
+                            show_about = true;
+                        }
                     });
                 });
                 for warning in [self.settings_warning.as_deref()].into_iter().flatten() {
@@ -90,6 +94,13 @@ impl App {
                 }
             });
 
+        if show_about {
+            self.profile_card = None;
+            self.thread_menu = None;
+            self.conversation_menu = None;
+            self.navigation_menu = None;
+            self.about_open = true;
+        }
         if toggle_theme {
             self.toggle_theme(&ctx);
         }

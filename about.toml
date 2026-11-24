@@ -1,5 +1,6 @@
 accepted = [
     "MIT",
+    "MIT-0",
     "Apache-2.0",
     "ISC",
     "BSD-2-Clause",

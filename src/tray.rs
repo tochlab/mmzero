@@ -31,6 +31,14 @@ impl TrayIconState {
             Self::Normal
         }
     }
+
+    fn color(self) -> [u8; 4] {
+        match self {
+            Self::Normal => [211, 211, 211, 255],
+            Self::OtherUnread => [70, 160, 225, 255],
+            Self::DirectUnread => [0, 100, 0, 255],
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -293,22 +301,35 @@ impl SystemTray {
     pub fn set_unread(&mut self, _direct_unread: bool, _other_unread: bool) {}
 }
 
+const TRAY_ICON_SIZE: usize = 32;
+const WINDOW_ICON_SIZE: usize = 64;
+const WINDOW_ICON_COLOR: [u8; 4] = [90, 112, 150, 255];
+
 fn icon_rgba(state: TrayIconState) -> Vec<u8> {
-    const SIZE: usize = 32;
-    let mut rgba = vec![0; SIZE * SIZE * 4];
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let inside = (5..27).contains(&x)
-                && (4..25).contains(&y)
-                && !(!(9..=22).contains(&x) && !(8..=21).contains(&y));
-            let tail = (7..15).contains(&x) && (23..29).contains(&y) && y > x + 15;
+    paint_icon(TRAY_ICON_SIZE, state.color())
+}
+
+pub(crate) fn window_icon() -> egui::IconData {
+    egui::IconData {
+        rgba: paint_icon(WINDOW_ICON_SIZE, WINDOW_ICON_COLOR),
+        width: WINDOW_ICON_SIZE as u32,
+        height: WINDOW_ICON_SIZE as u32,
+    }
+}
+
+fn paint_icon(size: usize, color: [u8; 4]) -> Vec<u8> {
+    let mut rgba = vec![0; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let base_x = x * TRAY_ICON_SIZE / size;
+            let base_y = y * TRAY_ICON_SIZE / size;
+            let inside = (5..27).contains(&base_x)
+                && (4..25).contains(&base_y)
+                && !(!(9..=22).contains(&base_x) && !(8..=21).contains(&base_y));
+            let tail =
+                (7..15).contains(&base_x) && (23..29).contains(&base_y) && base_y > base_x + 15;
             if inside || tail {
-                let i = (y * SIZE + x) * 4;
-                let color = match state {
-                    TrayIconState::Normal => [211, 211, 211, 255],
-                    TrayIconState::OtherUnread => [70, 160, 225, 255],
-                    TrayIconState::DirectUnread => [0, 100, 0, 255],
-                };
+                let i = (y * size + x) * 4;
                 rgba[i..i + 4].copy_from_slice(&color);
             }
         }
@@ -327,6 +348,21 @@ mod linux_tests {
         let rgba = super::icon_rgba(super::TrayIconState::Normal);
         assert_eq!(rgba.len(), 32 * 32 * 4);
         assert!(rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+    }
+
+    #[test]
+    fn window_icon_is_a_non_empty_64_pixel_icon() {
+        let icon = super::window_icon();
+        assert_eq!(icon.width, 64);
+        assert_eq!(icon.height, 64);
+        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+        assert!(
+            icon.rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] != 0)
+        );
     }
 
     #[test]
