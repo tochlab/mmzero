@@ -55,6 +55,11 @@ pub(super) enum AppEvent {
         file_name: String,
         result: Result<std::path::PathBuf, crate::download::DownloadError>,
     },
+    PostEditFinished {
+        request_id: u64,
+        post_id: String,
+        result: Result<Post, ApiError>,
+    },
 }
 
 pub(super) enum IncomingEvent {
@@ -128,6 +133,7 @@ pub(super) enum TaskKind {
     Reaction,
     ThreadRead,
     ChannelRead,
+    EditPost,
 }
 
 impl TaskKind {
@@ -159,6 +165,7 @@ impl TaskKind {
             Self::Reaction => None,
             Self::ThreadRead => None,
             Self::ChannelRead => None,
+            Self::EditPost => None,
         }
     }
 }
@@ -269,6 +276,7 @@ impl App {
         if self.state.api.is_none() {
             return;
         }
+        self.recover_edit_after_event_overflow();
         self.state.set_error_status(
             "Some realtime updates could not be delivered; reloading the current view",
         );
@@ -382,6 +390,15 @@ impl App {
                     channel_id,
                 } => {
                     self.previews.remove_post(channel_id, post_id);
+                    if self
+                        .edit_post
+                        .as_ref()
+                        .is_some_and(|edit| edit.post_id() == post_id)
+                    {
+                        self.cancel_edit_post();
+                        self.state
+                            .set_status("The message was deleted before the edit was saved");
+                    }
                 }
                 _ => {}
             }
@@ -597,10 +614,15 @@ impl App {
                 file_name,
                 result,
             } => self.complete_download(file_id, file_name, result),
+            AppEvent::PostEditFinished {
+                request_id,
+                post_id,
+                result,
+            } => self.finish_post_edit(request_id, post_id, result),
         }
     }
 
-    fn cache_preview(&mut self, channel_id: &str, post: &Post) {
+    pub(super) fn cache_preview(&mut self, channel_id: &str, post: &Post) {
         self.previews.record(channel_id, post);
     }
 
@@ -617,7 +639,7 @@ impl App {
         }
     }
 
-    fn handle_actions(&mut self, actions: Vec<Action>) {
+    pub(super) fn handle_actions(&mut self, actions: Vec<Action>) {
         for action in actions {
             self.handle_action(action);
         }

@@ -164,7 +164,6 @@ pub struct PinnedState {
 #[derive(Default)]
 pub struct UnreadState {
     pub unread: HashMap<String, ChannelUnread>,
-    pub unread_initialized: bool,
     pub last_read_post_by_channel: HashMap<String, String>,
     pub pending_read_channels: HashSet<String>,
     pub last_read_request_at: HashMap<String, Instant>,
@@ -283,8 +282,6 @@ pub struct AppState {
 
     pub notices: Notices,
 
-    pub ws_connected: bool,
-
     pub window_active: bool,
 
     pub pending_operations: HashMap<OperationKind, usize>,
@@ -322,7 +319,6 @@ impl AppState {
             recent_emoji: RecentEmojiState::default(),
             unread: UnreadState::default(),
             notices: Notices::default(),
-            ws_connected: false,
 
             window_active: true,
             pending_operations: HashMap::new(),
@@ -510,7 +506,6 @@ impl AppState {
         self.reset_pinned();
         self.channels.clear();
         self.unread.unread.clear();
-        self.unread.unread_initialized = false;
         self.unread.pending_mute.clear();
         self.threads.threads.clear();
         self.threads.threads_total = 0;
@@ -645,7 +640,6 @@ impl AppState {
 
     pub fn begin_unread_refresh(&mut self) -> u64 {
         self.unread_generation = self.unread_generation.wrapping_add(1);
-        self.unread.unread_initialized = false;
         self.unread_generation
     }
 
@@ -782,7 +776,6 @@ impl AppState {
             tray_generation: self.threads.tray_generation.wrapping_add(1),
             ..ThreadsState::default()
         };
-        self.ws_connected = false;
         self.pending_operations.clear();
         self.pending_reactions.clear();
         self.notices.clear();

@@ -294,6 +294,8 @@ pub struct Post {
     pub message: SharedString,
     pub create_at: i64,
     #[serde(default)]
+    pub edit_at: i64,
+    #[serde(default)]
     pub root_id: SharedString,
     #[serde(default)]
     pub reply_count: i64,

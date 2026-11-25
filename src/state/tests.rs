@@ -21,6 +21,7 @@ fn post(id: &str, channel_id: &str, create_at: i64) -> Post {
         channel_id: channel_id.to_owned().into(),
         message: id.to_owned().into(),
         create_at,
+        edit_at: 0,
         root_id: String::new().into(),
         reply_count: 0,
         is_pinned: false,
@@ -880,6 +881,59 @@ fn edited_thread_root_updates_the_open_thread_copy() {
     assert_eq!(state.threads.threads[0].post.message, "edited");
 }
 #[test]
+fn editing_a_post_updates_every_loaded_copy_and_keeps_the_reply_count() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    let mut root = post("root", "a", 10);
+    root.reply_count = 3;
+    state.posts.posts = vec![root.clone()];
+    state.thread.thread_posts = vec![reply("reply", "root", 11)];
+    state.thread.thread_root_post = Some(root.clone());
+    state.pinned.channel_id = Some("a".to_owned());
+    state.pinned.posts = vec![root.clone()];
+    state.threads.threads = vec![user_thread("root", "a", 11)];
+
+    let edited = Post {
+        message: "edited".to_owned().into(),
+        edit_at: 50,
+        ..root
+    };
+    state.apply_post_edit(&edited);
+
+    assert_eq!(state.posts.posts[0].message, "edited");
+    assert_eq!(state.posts.posts[0].edit_at, 50);
+    assert_eq!(state.posts.posts[0].reply_count, 3);
+    assert_eq!(
+        state
+            .thread
+            .thread_root_post
+            .as_ref()
+            .map(|root| (root.message.as_str(), root.reply_count)),
+        Some(("edited", 3))
+    );
+    assert_eq!(state.pinned.posts[0].message, "edited");
+    assert_eq!(state.threads.threads[0].post.message, "edited");
+    assert_eq!(state.thread.thread_posts[0].message, "reply");
+}
+#[test]
+fn an_older_edit_does_not_replace_newer_text() {
+    let mut state = state_with_channels();
+    state.posts.posts = vec![Post {
+        message: "newer".to_owned().into(),
+        edit_at: 50,
+        ..post("p", "a", 10)
+    }];
+
+    state.apply_post_edit(&Post {
+        message: "older".to_owned().into(),
+        edit_at: 40,
+        ..post("p", "a", 10)
+    });
+
+    assert_eq!(state.posts.posts[0].message, "newer");
+    assert_eq!(state.posts.posts[0].edit_at, 50);
+}
+#[test]
 fn own_realtime_post_does_not_mark_a_channel_unread() {
     let mut state = state_with_channels();
     state.api = Some(
@@ -1134,6 +1188,29 @@ fn unauthorized_error_resets_session_and_requests_stop() {
     );
     assert!(state.channels.is_empty());
 }
+#[test]
+fn loading_channels_and_posts_clears_the_loading_notice_without_counters() {
+    let mut state = state_with_channels();
+    state.set_status("Loading channels…");
+    let generation = state.data_generation;
+    state.apply_event(UiEvent::ChannelsLoaded {
+        generation,
+        result: Ok(Vec::new()),
+    });
+    assert_eq!(state.notice_text(), None);
+
+    state.set_status("Loading messages…");
+    let generation = state.data_generation;
+    state.apply_event(UiEvent::PostsLoaded {
+        generation,
+        result: Ok(PostsPage {
+            posts: Vec::new(),
+            has_older: false,
+        }),
+    });
+    assert_eq!(state.notice_text(), None);
+}
+
 #[test]
 fn stale_generation_is_ignored() {
     let mut state = state_with_channels();

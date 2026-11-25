@@ -7,6 +7,7 @@ pub(super) fn thread_context_menu(
     let current = menu.as_mut()?;
     let fresh = std::mem::replace(&mut current.fresh, false);
     let open_thread = std::cell::Cell::new(false);
+    let edit_message = std::cell::Cell::new(false);
     let add_reaction = std::cell::Cell::new(false);
     let copy_text = std::cell::Cell::new(false);
     let pin = std::cell::Cell::new(false);
@@ -22,6 +23,9 @@ pub(super) fn thread_context_menu(
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                     if current.can_open_thread && ui.button("Open thread").clicked() {
                         open_thread.set(true);
+                    }
+                    if current.can_edit && ui.button("Edit message").clicked() {
+                        edit_message.set(true);
                     }
                     if ui.button("Add reaction").clicked() {
                         add_reaction.set(true);
@@ -79,6 +83,13 @@ pub(super) fn thread_context_menu(
         return menu
             .take()
             .map(|menu| ThreadMenuAction::OpenThread(menu.post_id));
+    }
+    if edit_message.get() {
+        return menu.take().map(|menu| ThreadMenuAction::EditMessage {
+            post_id: menu.post_id,
+            channel_id: menu.channel_id,
+            message: menu.message,
+        });
     }
     if add_reaction.get() {
         return menu

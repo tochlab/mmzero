@@ -80,6 +80,7 @@ fn sample_post(reply_count: i64) -> Post {
         channel_id: "channel-1".to_owned().into(),
         message: "Hello".to_owned().into(),
         create_at: 1_700_000_000_000,
+        edit_at: 0,
         root_id: String::new().into(),
         reply_count,
         is_pinned: false,
@@ -139,6 +140,43 @@ fn message_author_uses_fallback_username_when_full_name_is_unavailable() {
     let (texts, _, _) = message_frame(&egui::Context::default(), &post, true, Vec::new());
 
     assert!(has_text(&texts, "alice-login"));
+}
+
+#[test]
+fn an_edited_message_shows_the_edited_marker() {
+    let mut post = sample_post(0);
+    post.edit_at = 1_700_000_100_000;
+    let ctx = egui::Context::default();
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+
+    assert!(has_text(&texts, "(edited)"), "{texts:?}");
+}
+
+#[test]
+fn only_own_regular_posts_can_be_edited() {
+    let post = sample_post(0);
+    assert!(super::message::can_edit_post(&post, true));
+    assert!(!super::message::can_edit_post(&post, false));
+
+    let mut system = sample_post(0);
+    system.post_type = "system_join_channel".to_owned();
+    assert!(!super::message::can_edit_post(&system, true));
+}
+
+#[test]
+fn the_authors_message_menu_allows_editing() {
+    let ctx = egui::Context::default();
+    let post = sample_post(0);
+    let (texts, _, _) = message_frame_owned(&ctx, &post, Vec::new());
+    let pos = text_rect(&texts, "Hello").left_center();
+    message_frame_owned(&ctx, &post, vec![egui::Event::PointerMoved(pos)]);
+    message_frame_owned(&ctx, &post, vec![secondary(pos, true)]);
+    let (_, action, _) = message_frame_owned(&ctx, &post, vec![secondary(pos, false)]);
+
+    let MessageAction::ShowThreadMenu { can_edit, .. } = action else {
+        panic!("expected a message context menu");
+    };
+    assert!(can_edit);
 }
 
 type RenderedText = (String, egui::Pos2, egui::Vec2);
@@ -256,6 +294,46 @@ fn message_frame_with_custom(
     load_images: bool,
     custom_emoji: &CustomEmojiState,
 ) -> (Vec<RenderedText>, MessageAction, Option<String>) {
+    message_frame_with_owner(
+        ctx,
+        post,
+        can_open_thread,
+        false,
+        events,
+        images,
+        load_images,
+        custom_emoji,
+    )
+}
+
+fn message_frame_owned(
+    ctx: &egui::Context,
+    post: &Post,
+    events: Vec<egui::Event>,
+) -> (Vec<RenderedText>, MessageAction, Option<String>) {
+    message_frame_with_owner(
+        ctx,
+        post,
+        true,
+        true,
+        events,
+        &mut ImageCache::default(),
+        true,
+        &CustomEmojiState::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn message_frame_with_owner(
+    ctx: &egui::Context,
+    post: &Post,
+    can_open_thread: bool,
+    is_own: bool,
+    events: Vec<egui::Event>,
+    images: &mut ImageCache,
+    load_images: bool,
+    custom_emoji: &CustomEmojiState,
+) -> (Vec<RenderedText>, MessageAction, Option<String>) {
     ctx.add_plugin(SelectionCapture::new());
     let mut markdown = MarkdownCache::default();
     let mut emoji_textures = EmojiTextures::default();
@@ -279,7 +357,7 @@ fn message_frame_with_custom(
                 ui,
                 post,
                 can_open_thread,
-                false,
+                is_own,
                 &mut card_context,
             ));
         });
@@ -854,6 +932,7 @@ fn right_clicking_the_message_text_requests_the_thread_menu() {
             links: Vec::new(),
             message: "Hello".to_owned(),
             can_open_thread: true,
+            can_edit: false,
             pinned: false,
         }
     );
@@ -895,6 +974,7 @@ fn right_click_without_selection_or_link_offers_copy_message_for_replies() {
             links: Vec::new(),
             message: "Hello".to_owned(),
             can_open_thread: false,
+            can_edit: false,
             pinned: false,
         }
     );
@@ -918,6 +998,7 @@ fn right_clicking_a_hyperlink_requests_a_link_copy_menu() {
             links: vec!["https://example.com/docs".to_owned()],
             message: "[Docs](https://example.com/docs)".to_owned(),
             can_open_thread: false,
+            can_edit: false,
             pinned: false,
         }
     );
@@ -946,6 +1027,7 @@ fn right_click_after_selecting_text_carries_only_that_selection() {
             links: Vec::new(),
             message: "Hello".to_owned(),
             can_open_thread: false,
+            can_edit: false,
             pinned: false,
         }
     );
@@ -990,6 +1072,7 @@ fn sample_menu() -> Option<ThreadMenu> {
         links: Vec::new(),
         message: "Hello".to_owned(),
         can_open_thread: true,
+        can_edit: true,
         pinned: false,
         pos: egui::pos2(80.0, 80.0),
         fresh: true,
@@ -1146,6 +1229,39 @@ fn the_message_menu_opens_the_thread() {
         Some(ThreadMenuAction::OpenThread(ref post_id)) if post_id == "post-1"
     ));
     assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
+fn the_message_menu_offers_editing_for_the_authors_message() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Edit message"), "{texts:?}");
+    assert!(menu.is_some());
+
+    let center = text_rect(&texts, "Edit message").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, opened, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert!(matches!(
+        opened,
+        Some(ThreadMenuAction::EditMessage {
+            ref post_id,
+            ref channel_id,
+            ref message,
+        }) if post_id == "post-1" && channel_id == "channel-1" && message == "Hello"
+    ));
+    assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
+fn the_message_menu_hides_editing_for_other_messages() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    menu.as_mut().unwrap().can_edit = false;
+    let texts = open_menu(&ctx, &mut menu);
+
+    assert!(!has_text(&texts, "Edit message"), "{texts:?}");
 }
 
 #[test]

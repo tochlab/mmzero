@@ -218,30 +218,36 @@ impl App {
             .show(ui, |ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
 
-                if teams.len() > 1 {
-                    let selected_label = selected_team
-                        .as_deref()
-                        .and_then(|id| teams.iter().find(|team| team.id == id))
-                        .map(display::team_label)
-                        .unwrap_or("Select a team");
-                    egui::ComboBox::from_id_salt("team-picker")
-                        .selected_text(selected_label)
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for team in &teams {
-                                let selected = selected_team.as_deref() == Some(team.id.as_str());
-                                if ui
-                                    .selectable_label(selected, display::team_label(team))
-                                    .clicked()
-                                    && !selected
-                                {
-                                    team_to_load = Some(team.id.clone());
+                ui.horizontal(|ui| {
+                    if let Some(action) = self.show_menu_button(ui) {
+                        self.pending_menu_action = Some(action);
+                    }
+                    if teams.len() > 1 {
+                        let selected_label = selected_team
+                            .as_deref()
+                            .and_then(|id| teams.iter().find(|team| team.id == id))
+                            .map(display::team_label)
+                            .unwrap_or("Select a team");
+                        egui::ComboBox::from_id_salt("team-picker")
+                            .selected_text(selected_label)
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for team in &teams {
+                                    let selected =
+                                        selected_team.as_deref() == Some(team.id.as_str());
+                                    if ui
+                                        .selectable_label(selected, display::team_label(team))
+                                        .clicked()
+                                        && !selected
+                                    {
+                                        team_to_load = Some(team.id.clone());
+                                    }
                                 }
-                            }
-                        });
-                } else if let Some(team) = teams.first() {
-                    ui.label(egui::RichText::new(display::team_label(team)).weak());
-                }
+                            });
+                    } else if let Some(team) = teams.first() {
+                        ui.label(egui::RichText::new(display::team_label(team)).weak());
+                    }
+                });
 
                 ui.add_space(6.0);
                 if self.profile_card.is_none()
@@ -319,13 +325,6 @@ impl App {
                         {
                             create_menu_request = Some((target, pos));
                         }
-                    }
-                    let plus = ui
-                        .small_button("+")
-                        .on_hover_text("Create a channel or start a direct message");
-                    if plus.clicked() {
-                        create_menu_request =
-                            Some((NavigationTarget::Both, plus.rect.left_bottom()));
                     }
                 });
                 ui.separator();

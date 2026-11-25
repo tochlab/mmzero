@@ -79,6 +79,17 @@ impl ApiClient {
         posts.sort_by_key(|post| post.create_at);
         Ok(posts)
     }
+    pub async fn patch_post(&self, post_id: &str, message: &str) -> Result<Post, ApiError> {
+        #[derive(Serialize)]
+        struct PostPatch<'a> {
+            message: &'a str,
+        }
+
+        let post: Post = self
+            .put_json(&format!("posts/{post_id}/patch"), &PostPatch { message })
+            .await?;
+        self.hydrate_post(post).await
+    }
     pub async fn set_post_pinned(&self, post_id: &str, pinned: bool) -> Result<(), ApiError> {
         let action = if pinned { "pin" } else { "unpin" };
         let response = {

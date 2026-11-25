@@ -3,17 +3,48 @@ use eframe::egui;
 use crate::settings::{DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, Theme, WindowGeometry};
 
 use super::App;
-use super::chat::connection_dot;
+
+#[derive(Clone, Copy)]
+pub(super) enum MenuAction {
+    Settings,
+    About,
+    SignOut,
+    Quit,
+}
 
 impl App {
-    pub(super) fn show_header(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let mut toggle_theme = false;
-        let mut increase_font = false;
-        let mut decrease_font = false;
-        let mut logout = false;
-        let mut show_about = false;
-        egui::Panel::top("header")
+    pub(super) fn show_menu_button(&self, ui: &mut egui::Ui) -> Option<MenuAction> {
+        let mut action = None;
+        let menu = ui.menu_button("☰", |ui| {
+            if ui.button("Settings").clicked() {
+                action = Some(MenuAction::Settings);
+                ui.close();
+            }
+            if ui.button("About").clicked() {
+                action = Some(MenuAction::About);
+                ui.close();
+            }
+            if self.state.api.is_some() {
+                ui.separator();
+                if ui.button("Sign out").clicked() {
+                    action = Some(MenuAction::SignOut);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui.button("Quit").clicked() {
+                action = Some(MenuAction::Quit);
+                ui.close();
+            }
+        });
+        menu.response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Menu"));
+        menu.response.on_hover_text("Menu");
+        action
+    }
+
+    pub(super) fn show_login_menu_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("login-menu-bar")
             .frame(
                 egui::Frame::new()
                     .fill(ui.visuals().panel_fill)
@@ -21,103 +52,127 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if self.state.api.is_some() {
-                        ui.strong("mmzero");
-                        ui.label(env!("CARGO_PKG_VERSION"));
+                    if let Some(action) = self.show_menu_button(ui) {
+                        self.pending_menu_action = Some(action);
                     }
-                    if self.state.api.is_some() {
-                        let (symbol, color, tooltip) = connection_dot(
-                            ui,
-                            self.state.ws_connected,
-                            self.state.unread.unread_initialized,
+                });
+            });
+    }
+
+    pub(super) fn handle_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
+        match action {
+            MenuAction::Settings => self.open_settings(),
+            MenuAction::About => self.open_about(),
+            MenuAction::SignOut => self.logout(),
+            MenuAction::Quit => self.request_quit(ctx),
+        }
+    }
+
+    pub(super) fn show_status_bar(&mut self, ui: &mut egui::Ui) {
+        let (text, color, dismiss) = self.status_notice(ui);
+        let body_size = ui
+            .style()
+            .text_styles
+            .get(&egui::TextStyle::Body)
+            .map(|font| font.size)
+            .unwrap_or(DEFAULT_FONT_SIZE);
+        let status_size = (body_size * 0.85).max(1.0);
+        let line_height = ui.text_style_height(&egui::TextStyle::Body);
+        egui::Panel::bottom("status-bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
+            )
+            .show(ui, |ui| {
+                ui.set_height(line_height);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if dismiss {
+                        let response = ui.add(
+                            egui::Label::new(egui::RichText::new("×").size(status_size))
+                                .sense(egui::Sense::click()),
                         );
-                        ui.label(egui::RichText::new(symbol).color(color))
-                            .on_hover_text(tooltip);
-                    }
-                    if self.state.is_busy() {
-                        ui.spinner();
-                    }
-                    if let Some(notice) = self.state.notices.display() {
-                        let text = notice.text.clone();
-                        let is_error = self.state.notices.is_error();
-                        let hover = self.state.notices.hover_text().unwrap_or_default();
-                        let rich = if is_error {
-                            egui::RichText::new(&text).color(ui.visuals().error_fg_color)
-                        } else {
-                            egui::RichText::new(&text).weak()
-                        };
-                        ui.add(egui::Label::new(rich).truncate())
-                            .on_hover_text(hover);
-                        if is_error && ui.small_button("×").on_hover_text("Dismiss").clicked() {
+                        if response.clicked() {
                             self.state.notices.dismiss_error();
                         }
+                        response.on_hover_text("Dismiss");
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.state.api.is_some() && ui.small_button("Sign out").clicked() {
-                            logout = true;
-                        }
-                        if ui.small_button("A+").clicked()
-                            && self.settings.font_size < MAX_FONT_SIZE
-                        {
-                            increase_font = true;
-                        }
-                        ui.label(
-                            egui::RichText::new(format!("{:.0}", self.settings.font_size)).weak(),
-                        );
-                        if ui.small_button("A−").clicked()
-                            && self.settings.font_size > MIN_FONT_SIZE
-                        {
-                            decrease_font = true;
-                        }
-                        let theme_label = match self.settings.theme {
-                            Theme::Dark => "☼",
-                            Theme::Light => "☾",
-                        };
-                        if ui.small_button(theme_label).clicked() {
-                            toggle_theme = true;
-                        }
-                        if ui.small_button("About").clicked() {
-                            show_about = true;
+                    if self.state.is_busy() {
+                        ui.add(egui::Spinner::new().size(line_height));
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if let Some(text) = text {
+                            let rich = if let Some(color) = color {
+                                egui::RichText::new(&text).color(color)
+                            } else {
+                                egui::RichText::new(&text).weak()
+                            };
+                            let response =
+                                ui.add(egui::Label::new(rich.size(status_size)).truncate());
+                            if response.hovered() {
+                                response.on_hover_text(self.status_hover_text());
+                            }
                         }
                     });
                 });
-                for warning in [self.settings_warning.as_deref()].into_iter().flatten() {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(warning).color(egui::Color32::YELLOW))
-                            .truncate(),
-                    )
-                    .on_hover_text(warning);
-                }
-                if let Some(error) = self.settings_save_error.as_deref() {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(error).color(ui.visuals().error_fg_color),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(error);
-                }
             });
+    }
 
-        if show_about {
-            self.profile_card = None;
-            self.thread_menu = None;
-            self.conversation_menu = None;
-            self.navigation_menu = None;
-            self.about_open = true;
+    fn open_settings(&mut self) {
+        self.profile_card = None;
+        self.thread_menu = None;
+        self.conversation_menu = None;
+        self.navigation_menu = None;
+        self.about_open = false;
+        self.settings_open = true;
+    }
+
+    fn open_about(&mut self) {
+        self.profile_card = None;
+        self.thread_menu = None;
+        self.conversation_menu = None;
+        self.navigation_menu = None;
+        self.settings_open = false;
+        self.about_open = true;
+    }
+
+    fn status_notice(&self, ui: &egui::Ui) -> (Option<String>, Option<egui::Color32>, bool) {
+        if self.state.notices.is_error() {
+            let text = self
+                .state
+                .notices
+                .display()
+                .map(|notice| notice.text.clone());
+            return (text, Some(ui.visuals().error_fg_color), true);
         }
-        if toggle_theme {
-            self.toggle_theme(&ctx);
+        if let Some(error) = &self.settings_save_error {
+            return (
+                Some(error.clone()),
+                Some(ui.visuals().error_fg_color),
+                false,
+            );
         }
-        if decrease_font {
-            self.set_font_size(&ctx, self.settings.font_size - 1.0);
+        if let Some(notice) = self.state.notices.display() {
+            return (Some(notice.text.clone()), None, false);
         }
-        if increase_font {
-            self.set_font_size(&ctx, self.settings.font_size + 1.0);
+        if let Some(warning) = &self.settings_warning {
+            return (Some(warning.clone()), Some(egui::Color32::YELLOW), false);
         }
-        if logout {
-            self.logout();
+        (None, None, false)
+    }
+
+    fn status_hover_text(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(warning) = &self.settings_warning {
+            parts.push(warning.clone());
         }
+        if let Some(error) = &self.settings_save_error {
+            parts.push(error.clone());
+        }
+        if let Some(history) = self.state.notices.hover_text() {
+            parts.push(history);
+        }
+        parts.join("\n")
     }
 
     pub(super) fn show_login(&mut self, ui: &mut egui::Ui) {
@@ -202,7 +257,7 @@ impl App {
         }
     }
 
-    fn set_font_size(&mut self, ctx: &egui::Context, size: f32) {
+    pub(super) fn set_font_size(&mut self, ctx: &egui::Context, size: f32) {
         let size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         if (self.settings.font_size - size).abs() < f32::EPSILON {
             return;
@@ -212,9 +267,12 @@ impl App {
         self.persist_settings();
     }
 
-    fn toggle_theme(&mut self, ctx: &egui::Context) {
-        self.settings.theme = self.settings.theme.toggle();
-        apply_theme(ctx, self.settings.theme);
+    pub(super) fn set_theme(&mut self, ctx: &egui::Context, theme: Theme) {
+        if self.settings.theme == theme {
+            return;
+        }
+        self.settings.theme = theme;
+        apply_theme(ctx, theme);
         self.persist_settings();
     }
 
@@ -261,11 +319,7 @@ pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
     } else {
         egui::Color32::from_rgb(38, 130, 190)
     };
-    visuals.hyperlink_color = if visuals.dark_mode {
-        egui::Color32::from_rgb(112, 183, 225)
-    } else {
-        egui::Color32::from_rgb(38, 130, 190)
-    };
+    visuals.hyperlink_color = egui::Color32::from_rgb(38, 130, 190);
 
     ctx.set_theme(egui_theme);
     ctx.set_visuals_of(egui_theme, visuals);
@@ -341,6 +395,10 @@ mod tests {
 
         assert_eq!(ctx.theme(), egui::Theme::Dark);
         assert!(ctx.global_style().visuals.dark_mode);
+        assert_eq!(
+            ctx.global_style().visuals.hyperlink_color,
+            egui::Color32::from_rgb(38, 130, 190)
+        );
 
         apply_theme(&ctx, Theme::Light);
 

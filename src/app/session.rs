@@ -132,6 +132,7 @@ impl App {
         }
 
         self.images.cancel_queued();
+        self.cancel_edit_post();
         self.clear_attachments();
         let generation = self.state.prepare_load_channels(team_id.clone());
         self.state.preferred_team_id = team_id.clone();
@@ -147,6 +148,7 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
+        self.cancel_edit_post();
         for kind in [
             TaskKind::Posts,
             TaskKind::OlderPosts,
@@ -195,6 +197,7 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
+        self.cancel_edit_post();
         self.cancel_task(TaskKind::Thread);
         if self.state.thread.selected_thread.as_deref() != Some(root_id.as_str()) {
             self.focus_composer = true;
@@ -655,6 +658,7 @@ impl App {
     }
 
     pub(super) fn close_thread_view(&mut self) {
+        self.cancel_edit_post();
         self.state.close_thread();
         self.thread_menu = None;
 
@@ -809,6 +813,11 @@ impl App {
         self.highlighted_conversation = None;
         self.focus_search = false;
         self.focus_composer = false;
+        self.edit_post = None;
+        self.edit_post_request_id = self.edit_post_request_id.wrapping_add(1);
+        self.pending_menu_action = None;
+        self.settings_open = false;
+        self.about_open = false;
         self.thread_menu = None;
         self.conversation_menu = None;
         self.navigation_menu = None;

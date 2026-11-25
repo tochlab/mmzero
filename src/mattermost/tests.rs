@@ -13,6 +13,7 @@ fn test_post(user_id: &str, create_at: i64, post_type: &str, root_id: &str) -> P
         channel_id: "channel".to_owned().into(),
         message: "message".to_owned().into(),
         create_at,
+        edit_at: 0,
         root_id: root_id.to_owned().into(),
         reply_count: 0,
         is_pinned: false,
@@ -513,6 +514,7 @@ fn thread_page_excludes_root_and_reports_older_replies() {
         channel_id: "channel".to_owned().into(),
         message: "root message".to_owned().into(),
         create_at: 0,
+        edit_at: 0,
         root_id: String::new().into(),
         reply_count: 51,
         is_pinned: false,
@@ -527,6 +529,7 @@ fn thread_page_excludes_root_and_reports_older_replies() {
         channel_id: "channel".to_owned().into(),
         message: format!("reply {index}").into(),
         create_at: index as i64 + 1,
+        edit_at: 0,
         root_id: "root".to_owned().into(),
         reply_count: 0,
         is_pinned: false,
@@ -556,6 +559,7 @@ fn thread_page_sorts_replies_chronologically() {
         channel_id: "channel".to_owned().into(),
         message: id.to_owned().into(),
         create_at,
+        edit_at: 0,
         root_id: "root".to_owned().into(),
         reply_count: 0,
         is_pinned: false,
@@ -584,6 +588,7 @@ fn short_thread_page_does_not_report_older_replies() {
         channel_id: "channel".to_owned().into(),
         message: "root message".to_owned().into(),
         create_at: 0,
+        edit_at: 0,
         root_id: String::new().into(),
         reply_count: 0,
         is_pinned: false,
@@ -604,6 +609,7 @@ fn exactly_one_page_of_replies_has_no_older_page() {
         channel_id: "channel".to_owned().into(),
         message: "root message".to_owned().into(),
         create_at: 0,
+        edit_at: 0,
         root_id: String::new().into(),
         reply_count: PAGE_SIZE as i64,
         is_pinned: false,
@@ -618,6 +624,7 @@ fn exactly_one_page_of_replies_has_no_older_page() {
         channel_id: "channel".to_owned().into(),
         message: format!("reply {index}").into(),
         create_at: index as i64 + 1,
+        edit_at: 0,
         root_id: "root".to_owned().into(),
         reply_count: 0,
         is_pinned: false,
@@ -825,13 +832,15 @@ fn parses_post_edited_and_deleted_events() {
             "user_id": "user-id",
             "channel_id": "channel-id",
             "message": "edited",
-            "create_at": 1
+            "create_at": 1,
+            "edit_at": 2
         }).to_string() }
     });
-    assert!(matches!(
-        parse_realtime_event(&edited.to_string()),
-        Some(RealtimeEvent::PostEdited(_))
-    ));
+    let Some(RealtimeEvent::PostEdited(post)) = parse_realtime_event(&edited.to_string()) else {
+        panic!("expected an edited post event");
+    };
+    assert_eq!(post.message, "edited");
+    assert_eq!(post.edit_at, 2);
     let deleted = serde_json::json!({
         "event": "post_deleted",
         "data": { "post_id": "post-id", "channel_id": "channel-id" }
@@ -2214,5 +2223,32 @@ mod test_server {
             request.starts_with("DELETE /api/v4/users/me/posts/post-1/reactions/thumbsup "),
             "unexpected request: {request}"
         );
+    }
+
+    #[tokio::test]
+    async fn patch_post_sends_the_new_message_and_reads_the_edit_time() {
+        let post = serde_json::json!({
+            "id": "post-1",
+            "user_id": "",
+            "channel_id": "channel-1",
+            "message": "edited text",
+            "create_at": 10,
+            "edit_at": 20
+        })
+        .to_string();
+        let (base, captured) = serve_capturing([Response::ok(post.into_bytes())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        let post = client.patch_post("post-1", "edited text").await.unwrap();
+
+        assert_eq!(post.message, "edited text");
+        assert_eq!(post.edit_at, 20);
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(
+            request.starts_with("PUT /api/v4/posts/post-1/patch "),
+            "unexpected request: {request}"
+        );
+        assert!(request.contains("\"message\":\"edited text\""), "{request}");
     }
 }

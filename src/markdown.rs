@@ -26,6 +26,8 @@ const MAX_MARKDOWN_EVENTS: usize = 200_000;
 
 const MAX_TABLE_CELLS: usize = 5_000;
 
+const DARK_MESSAGE_TEXT_COLOR: egui::Color32 = egui::Color32::from_gray(225);
+
 struct PreparedMessage {
     text: String,
     links: Vec<String>,
@@ -75,15 +77,21 @@ impl MarkdownCache {
         custom: &CustomEmojiState,
     ) -> Vec<String> {
         let prepared = self.get_or_prepare(text, custom);
-        if prepared.plain {
-            ui.add(egui::Label::new(prepared.text.as_str()).wrap());
-        } else {
-            let _ = CommonMarkViewer::new().alerts(AlertBundle::empty()).show(
-                ui,
-                &mut self.commonmark,
-                &prepared.text,
-            );
-        }
+        ui.scope(|ui| {
+            if ui.visuals().dark_mode {
+                ui.visuals_mut().override_text_color = None;
+                ui.visuals_mut().widgets.noninteractive.fg_stroke.color = DARK_MESSAGE_TEXT_COLOR;
+            }
+            if prepared.plain {
+                ui.add(egui::Label::new(prepared.text.as_str()).wrap());
+            } else {
+                let _ = CommonMarkViewer::new().alerts(AlertBundle::empty()).show(
+                    ui,
+                    &mut self.commonmark,
+                    &prepared.text,
+                );
+            }
+        });
         prepared.links.clone()
     }
 
@@ -515,6 +523,34 @@ mod tests {
         prepare_message(text, &CustomEmojiState::default())
     }
 
+    fn text_shape_colors(
+        output: &egui::FullOutput,
+    ) -> Vec<(String, egui::Color32, Option<egui::Color32>)> {
+        fn collect(
+            shape: &egui::epaint::Shape,
+            texts: &mut Vec<(String, egui::Color32, Option<egui::Color32>)>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Text(text) => texts.push((
+                    text.galley.text().to_owned(),
+                    text.fallback_color,
+                    text.override_text_color,
+                )),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
     fn rendered_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
         fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, egui::Rect)>) {
             match shape {
@@ -535,6 +571,42 @@ mod tests {
             collect(&clipped.shape, &mut texts);
         }
         texts
+    }
+
+    #[test]
+    fn dark_messages_keep_the_hyperlink_color_on_links() {
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::Theme::Dark);
+        ctx.style_mut_of(egui::Theme::Dark, |style| {
+            style.visuals = egui::Visuals::dark();
+            style.visuals.hyperlink_color = egui::Color32::from_rgb(38, 130, 190);
+        });
+        let mut cache = MarkdownCache::default();
+        let output = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+            cache.render(
+                ui,
+                "plain [link](https://example.com)",
+                &CustomEmojiState::default(),
+            );
+        });
+        let texts = text_shape_colors(&output);
+
+        assert!(
+            texts.iter().any(|(text, fallback, override_color)| {
+                text.contains("plain")
+                    && *fallback == DARK_MESSAGE_TEXT_COLOR
+                    && override_color.is_none()
+            }),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|(text, fallback, override_color)| {
+                text.contains("link")
+                    && *fallback == egui::Color32::from_rgb(38, 130, 190)
+                    && override_color.is_none()
+            }),
+            "{texts:?}"
+        );
     }
 
     fn render(cache: &mut MarkdownCache, text: &str) -> (Vec<(String, egui::Rect)>, Vec<String>) {

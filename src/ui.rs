@@ -2,16 +2,31 @@ use eframe::egui;
 
 const COMPOSER_INPUT_HEIGHT: f32 = 54.0;
 
-const COMPOSER_PANEL_EXTRA: f32 = 12.0;
-
-const COMPOSER_STATUS_ROW_HEIGHT: f32 = 18.0;
+const COMPOSER_PANEL_EXTRA: f32 = 17.0;
 
 pub const COMPOSER_PANEL_ID: &str = "message-composer";
 
 pub const COMPOSER_INPUT_ID: &str = "message-composer-input";
 
+pub const EDIT_POST_INPUT_ID: &str = "edit-post-input";
+
 fn composer_input_id() -> egui::Id {
     egui::Id::unique(COMPOSER_INPUT_ID)
+}
+
+pub fn edit_post_input_id() -> egui::Id {
+    egui::Id::unique(EDIT_POST_INPUT_ID)
+}
+
+fn composer_control<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let offset = ((COMPOSER_INPUT_HEIGHT - ui.spacing().interact_size.y) * 0.5).max(0.0);
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            top: offset.round() as i8,
+            ..Default::default()
+        })
+        .show(ui, add_contents)
+        .inner
 }
 
 fn attach_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
@@ -98,7 +113,7 @@ pub fn composer_panel_height(ctx: &egui::Context) -> f32 {
     let text_height =
         ctx.fonts_mut(|fonts| fonts.row_height(&egui::TextStyle::Body.resolve(&style)));
     let button_height = text_height + 2.0 * style.spacing.button_padding.y;
-    button_height.max(COMPOSER_INPUT_HEIGHT) + COMPOSER_PANEL_EXTRA + COMPOSER_STATUS_ROW_HEIGHT
+    button_height.max(COMPOSER_INPUT_HEIGHT) + COMPOSER_PANEL_EXTRA
 }
 
 pub fn reset_composer_panel_height(ctx: &egui::Context) {
@@ -196,6 +211,8 @@ pub fn composer_row_with_attach(
             send_label,
             send_enabled,
             attach_enabled,
+            show_attach: true,
+            editor_id: None,
             ctrl_enter,
             users: &[],
             loading: false,
@@ -219,6 +236,8 @@ pub struct ComposerRow<'a> {
     pub send_label: &'a str,
     pub send_enabled: bool,
     pub attach_enabled: bool,
+    pub show_attach: bool,
+    pub editor_id: Option<egui::Id>,
     pub ctrl_enter: bool,
     pub users: &'a [crate::mattermost::MentionUser],
     pub loading: bool,
@@ -231,6 +250,8 @@ pub struct ComposerOutcome {
     pub send: bool,
     pub attach: bool,
     pub mention_active: bool,
+    #[cfg(test)]
+    pub input_height: f32,
 }
 
 pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> ComposerOutcome {
@@ -241,6 +262,8 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
         send_label,
         send_enabled,
         attach_enabled,
+        show_attach,
+        editor_id,
         ctrl_enter,
         users,
         loading,
@@ -250,10 +273,16 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
     let mut send_pressed = false;
     let mut attach_pressed = false;
     let mut mention_active = false;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let send = ui.add_enabled(send_enabled, egui::Button::new(send_label));
-        attach_pressed = attach_button(ui, attach_enabled).clicked();
-        let editor_id = composer_input_id();
+    #[cfg(test)]
+    let mut input_height = 0.0;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        let send = composer_control(ui, |ui| {
+            ui.add_enabled(send_enabled, egui::Button::new(send_label))
+        });
+        if show_attach {
+            attach_pressed = composer_control(ui, |ui| attach_button(ui, attach_enabled)).clicked();
+        }
+        let editor_id = editor_id.unwrap_or_else(composer_input_id);
         handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
         let focused =
             ui.ctx().memory(|memory| memory.has_focus(editor_id)) && keyboard_available(ui);
@@ -295,11 +324,12 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
                 mention_state.dismissed = None;
             }
         }
-        let response = ui.add_sized(
-            [ui.available_width(), COMPOSER_INPUT_HEIGHT],
+        let response = ui.add(
             egui::TextEdit::multiline(draft)
                 .id(editor_id)
                 .desired_rows(2)
+                .desired_width(ui.available_width())
+                .min_size(egui::vec2(0.0, COMPOSER_INPUT_HEIGHT))
                 .hint_text(hint),
         );
         if request_focus {
@@ -369,11 +399,17 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
             mention_state.dismissed = None;
         }
         send_pressed = send.clicked() || (response.has_focus() && ctrl_enter && send_enabled);
+        #[cfg(test)]
+        {
+            input_height = response.rect.height();
+        }
     });
     ComposerOutcome {
         send: send_pressed,
         attach: attach_pressed,
         mention_active,
+        #[cfg(test)]
+        input_height,
     }
 }
 
@@ -725,44 +761,73 @@ mod tests {
     }
 
     #[test]
-    fn clearing_a_multiline_composer_resets_its_panel_height() {
+    fn the_composer_panel_tracks_the_input_height_and_shrinks_again() {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 650.0));
-        let mut draft = "line\n".repeat(10);
 
-        let draw = |ctx: &egui::Context, draft: &mut String| {
-            let input = egui::RawInput {
+        let draw = |ctx: &egui::Context, draft: &mut String| -> (f32, f32) {
+            let input = || egui::RawInput {
                 screen_rect: Some(screen),
                 ..Default::default()
             };
             let mut panel_height = 0.0;
-            let _ = ctx.run_test_ui(input, |ui| {
-                let response = egui::Panel::bottom(COMPOSER_PANEL_ID)
-                    .default_size(composer_panel_height(ui.ctx()))
-                    .show(ui, |ui| {
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin::symmetric(8, 6))
-                            .show(ui, |ui| {
-                                let _ = composer_row(ui, draft, "Write…", "Send", true, false);
-                            });
-                    });
-                panel_height = response.response.rect.height();
-            });
-            panel_height
+            let mut input_height = 0.0;
+            for _ in 0..2 {
+                let _ = ctx.run_test_ui(input(), |ui| {
+                    let response = egui::Panel::bottom(COMPOSER_PANEL_ID)
+                        .default_size(composer_panel_height(ui.ctx()))
+                        .show(ui, |ui| {
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    let mut mention_state = MentionInputState::default();
+                                    let outcome = composer_row_with_mentions(
+                                        ui,
+                                        ComposerRow {
+                                            draft,
+                                            mention_state: &mut mention_state,
+                                            hint: "Write…",
+                                            send_label: "Send",
+                                            send_enabled: true,
+                                            attach_enabled: false,
+                                            show_attach: true,
+                                            editor_id: None,
+                                            ctrl_enter: false,
+                                            users: &[],
+                                            loading: false,
+                                            error: None,
+                                            request_focus: false,
+                                        },
+                                    );
+                                    input_height = outcome.input_height;
+                                });
+                        });
+                    panel_height = response.response.rect.height();
+                });
+            }
+            (panel_height, input_height)
         };
 
-        let expanded_height = draw(&ctx, &mut draft);
-        draft.clear();
-        let stale_height = draw(&ctx, &mut draft);
-        assert!(expanded_height > composer_panel_height(&ctx));
-        assert!(stale_height > composer_panel_height(&ctx));
+        let mut short = "one".to_owned();
+        let (default_panel, default_input) = draw(&ctx, &mut short);
+        assert!((default_panel - composer_panel_height(&ctx)).abs() < 1.0);
 
-        reset_composer_panel_height(&ctx);
-        let reset_height = draw(&ctx, &mut draft);
+        let mut tall = "line\n".repeat(10);
+        let (tall_panel, tall_input) = draw(&ctx, &mut tall);
+        assert!(tall_input > default_input);
         assert!(
-            (reset_height - composer_panel_height(&ctx)).abs() < 1.0,
-            "panel did not return to its default height: expanded={expanded_height}, stale={stale_height}, reset={reset_height}, default={}",
-            composer_panel_height(&ctx)
+            (tall_panel - default_panel - (tall_input - default_input)).abs() < 1.0,
+            "panel grew {:.1} while the input grew {:.1}",
+            tall_panel - default_panel,
+            tall_input - default_input
+        );
+
+        tall.clear();
+        let (cleared_panel, cleared_input) = draw(&ctx, &mut tall);
+        assert!((cleared_input - default_input).abs() < 1.0);
+        assert!(
+            (cleared_panel - default_panel).abs() < 1.0,
+            "the panel stayed at {cleared_panel} after the input shrank to {cleared_input}"
         );
     }
 
@@ -818,6 +883,8 @@ mod tests {
                         send_label: "Send",
                         send_enabled: false,
                         attach_enabled: false,
+                        show_attach: true,
+                        editor_id: None,
                         ctrl_enter: false,
                         users: &[],
                         loading: false,

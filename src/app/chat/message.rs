@@ -15,6 +15,7 @@ pub(super) fn message_card(
     let emoji_textures = &mut *caches.emoji_textures;
     let custom_emoji = caches.custom_emoji;
     let opens_thread = can_open_thread && post.root_id.is_empty();
+    let can_edit = can_edit_post(post, is_own);
 
     let secondary_click = context_secondary_click(ui.ctx());
     let mut action = MessageAction::None;
@@ -62,6 +63,12 @@ pub(super) fn message_card(
                             }
                             ui.small(display::format_timestamp_local(post.create_at))
                                 .on_hover_text(display::format_full_local(post.create_at));
+                            if post.edit_at > 0 {
+                                ui.small("(edited)").on_hover_text(format!(
+                                    "Edited {}",
+                                    display::format_full_local(post.edit_at)
+                                ));
+                            }
                             if post.is_pinned {
                                 ui.small("📌").on_hover_text("Pinned message");
                             }
@@ -109,6 +116,7 @@ pub(super) fn message_card(
                 links: context_links,
                 message: post.message.to_string(),
                 can_open_thread: opens_thread,
+                can_edit,
                 pinned: post.is_pinned,
             };
         }
@@ -255,11 +263,16 @@ fn reaction_chip(
     response
 }
 
+pub(super) fn can_edit_post(post: &Post, is_own: bool) -> bool {
+    is_own && !post.is_system_post()
+}
+
 fn layout_hash(post: &Post) -> u128 {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     post.message.hash(&mut hasher);
+    post.edit_at.hash(&mut hasher);
     post.metadata.reactions.len().hash(&mut hasher);
     for reaction in &post.metadata.reactions {
         reaction.user_id.as_str().hash(&mut hasher);

@@ -16,6 +16,7 @@ mod chat;
 mod chrome;
 mod create_chat;
 mod download;
+mod edit_post;
 mod emoji_loader;
 mod events;
 mod images;
@@ -24,6 +25,7 @@ mod profiles;
 mod reaction_picker;
 mod realtime;
 mod session;
+mod settings_window;
 
 use chat::ThreadMenu;
 use chrome::{apply_font_size, apply_theme, install_navigation_fonts};
@@ -87,6 +89,8 @@ pub struct App {
     focus_search: bool,
     focus_composer: bool,
     focus_login_password: bool,
+    edit_post: Option<edit_post::EditPost>,
+    edit_post_request_id: u64,
     thread_menu: Option<ThreadMenu>,
     conversation_menu: Option<ConversationMenu>,
     navigation_menu: Option<NavigationMenu>,
@@ -94,6 +98,8 @@ pub struct App {
     create_chat_request_id: u64,
     directory_request_id: u64,
     emoji_picker: Option<reaction_picker::EmojiPicker>,
+    pending_menu_action: Option<chrome::MenuAction>,
+    settings_open: bool,
     about_open: bool,
     emoji_textures: crate::emoji::EmojiTextures,
     emoji_loader: std::sync::Arc<emoji_loader::EmojiImageLoader>,
@@ -181,6 +187,8 @@ impl App {
             focus_search: false,
             focus_composer: false,
             focus_login_password,
+            edit_post: None,
+            edit_post_request_id: 0,
             thread_menu: None,
             conversation_menu: None,
             navigation_menu: None,
@@ -188,6 +196,8 @@ impl App {
             create_chat_request_id: 0,
             directory_request_id: 0,
             emoji_picker: None,
+            pending_menu_action: None,
+            settings_open: false,
             about_open: false,
             emoji_textures: crate::emoji::EmojiTextures::default(),
             emoji_loader,
@@ -203,6 +213,13 @@ impl App {
 
     fn sender(&self) -> EventSender {
         self.events.at_generation(self.state.login_generation)
+    }
+
+    pub(super) fn request_quit(&mut self, ctx: &egui::Context) {
+        self.shutting_down = true;
+        self.window_hidden = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 
@@ -225,11 +242,7 @@ fn hide_to_tray_command(wayland: bool) -> egui::ViewportCommand {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.tray.take_quit_request() {
-            self.shutting_down = true;
-
-            self.window_hidden = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.request_quit(ctx);
         }
         if self.tray.take_show_request() {
             self.window_hidden = false;
@@ -266,14 +279,20 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.show_header(ui);
+        if let Some(action) = self.pending_menu_action.take() {
+            self.handle_menu_action(&ctx, action);
+        }
+        self.show_status_bar(ui);
         if self.state.api.is_none() {
+            self.show_login_menu_bar(ui);
             self.thread_menu = None;
             self.conversation_menu = None;
             self.navigation_menu = None;
             self.create_chat = None;
             self.emoji_picker = None;
             self.show_login(ui);
+            self.show_settings(&ctx);
+            self.show_about(&ctx);
             block_disallowed_open_urls(&ctx);
             return;
         }
@@ -284,6 +303,7 @@ impl eframe::App for App {
             self.close_image_viewer();
         }
 
+        self.discard_stale_edit_post();
         self.show_navigation(ui);
         if self.state.thread.selected_thread.is_some() {
             self.show_thread_screen(ui);
@@ -300,6 +320,7 @@ impl eframe::App for App {
         if self.image_viewer.is_some() {
             self.show_image_viewer(ui);
         }
+        self.show_settings(&ctx);
         self.show_about(&ctx);
         self.file_dialog.update(&ctx);
         match self.file_dialog.state() {

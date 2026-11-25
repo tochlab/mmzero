@@ -52,6 +52,7 @@ impl AppState {
                 .find(|existing| existing.id == post.id)
             {
                 existing.message = post.message;
+                existing.edit_at = post.edit_at;
                 existing.reply_count = post.reply_count;
                 existing.username = post.username;
             } else {
@@ -162,60 +163,19 @@ impl AppState {
         let is_membership_system_post = post.is_membership_system_post();
         let active_channel = self.selected_channel.as_deref() == Some(channel_id.as_str());
 
-        if edited && is_root {
-            if let Some(root) = self
-                .thread
-                .thread_root_post
-                .as_mut()
-                .filter(|root| root.id == post.id)
-            {
-                let reply_count = root.reply_count;
-                *root = post.clone();
-                root.reply_count = root.reply_count.max(reply_count);
-            }
-            if let Some(thread) = self
-                .threads
-                .threads
-                .iter_mut()
-                .find(|thread| thread.id == post.id)
-            {
-                thread.post = post.clone();
-            }
-        }
-        if active_channel {
+        if edited {
+            self.apply_post_edit(&post);
+        } else if active_channel {
             if !post.root_id.is_empty() {
                 if self.thread.selected_thread.as_deref() == Some(post.root_id.as_str()) {
-                    if edited {
-                        if let Some(existing) = self
-                            .thread
-                            .thread_posts
-                            .iter_mut()
-                            .find(|existing| existing.id == post.id)
-                        {
-                            *existing = post;
-                        }
-                    } else {
-                        self.insert_reply(post);
-                    }
-                } else if !edited
-                    && let Some(root) = self
-                        .posts
-                        .posts
-                        .iter_mut()
-                        .find(|root| root.id == post.root_id)
-                {
-                    root.reply_count += 1;
-                }
-            } else if edited {
-                if let Some(existing) = self
+                    self.insert_reply(post);
+                } else if let Some(root) = self
                     .posts
                     .posts
                     .iter_mut()
-                    .find(|existing| existing.id == post.id)
+                    .find(|root| root.id == post.root_id)
                 {
-                    let reply_count = existing.reply_count;
-                    *existing = post;
-                    existing.reply_count = existing.reply_count.max(reply_count);
+                    root.reply_count += 1;
                 }
             } else if self.posts.latest_loaded {
                 self.insert_root_post(post);
@@ -414,6 +374,16 @@ impl AppState {
                 .iter()
                 .filter(|thread| thread.post.id == post_id)
                 .any(|thread| predicate(&thread.post))
+    }
+
+    pub(crate) fn apply_post_edit(&mut self, post: &Post) {
+        self.for_each_post_copy_mut(&post.id, |existing| {
+            if post.edit_at >= existing.edit_at {
+                existing.message = post.message.clone();
+                existing.is_pinned = post.is_pinned;
+                existing.edit_at = post.edit_at;
+            }
+        });
     }
 
     pub(crate) fn apply_reaction(&mut self, reaction: &Reaction, added: bool) -> bool {

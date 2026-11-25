@@ -10,10 +10,12 @@ use crate::images::{ImageCache, ImageKey, ImageSlot, fit_attachment_size};
 use crate::markdown::MarkdownCache;
 use crate::mattermost::{CustomStatus, FileAttachment, Post, UserProfile};
 use crate::reactions;
+use crate::settings::DEFAULT_FONT_SIZE;
 use crate::state::{Action, CustomEmojiState};
 use crate::ui;
 
 use super::App;
+use super::edit_post::EditComposerOutcome;
 use super::events::{AppEvent, TaskKind};
 use super::images::attachment_size;
 use super::navigation::text_input_has_focus;
@@ -42,6 +44,7 @@ enum MessageAction {
         links: Vec<String>,
         message: String,
         can_open_thread: bool,
+        can_edit: bool,
         pinned: bool,
     },
 
@@ -87,6 +90,7 @@ pub(super) struct ThreadMenu {
     message: String,
 
     can_open_thread: bool,
+    can_edit: bool,
     pinned: bool,
     pos: egui::Pos2,
     fresh: bool,
@@ -95,6 +99,11 @@ pub(super) struct ThreadMenu {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ThreadMenuAction {
     OpenThread(String),
+    EditMessage {
+        post_id: String,
+        channel_id: String,
+        message: String,
+    },
     AddReaction(String),
     SetPinned {
         channel_id: String,
@@ -235,7 +244,8 @@ impl HeightCache {
 impl App {
     pub(super) fn show_composer(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let request_focus = self.focus_composer;
+        let editing = self.edit_post.is_some();
+        let request_focus = !editing && self.focus_composer;
         let hint = if self.state.selected_channel.is_none() {
             "Select a channel first…"
         } else {
@@ -259,6 +269,7 @@ impl App {
         let mut attach = false;
         let mut mention_active = false;
         let mut remove_files = Vec::new();
+        let mut edit_outcome = EditComposerOutcome::default();
         egui::Panel::bottom(ui::COMPOSER_PANEL_ID)
             .default_size(ui::composer_panel_height(&ctx))
             .show(ui, |ui| {
@@ -267,33 +278,50 @@ impl App {
                     .corner_radius(egui::CornerRadius::same(12))
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
-                        connection_indicator_row(
-                            ui,
-                            self.state.ws_connected,
-                            self.state.unread.unread_initialized,
-                        );
-                        remove_files = attachment_chips(ui, &selected_files);
-                        let outcome = ui::composer_row_with_mentions(
-                            ui,
-                            ui::ComposerRow {
-                                draft: &mut self.state.draft,
-                                mention_state: &mut self.mention_input,
-                                hint,
-                                send_label: "Send",
-                                send_enabled: enabled,
-                                attach_enabled,
-                                ctrl_enter,
-                                users: self.mention_users.as_deref().unwrap_or_default(),
-                                loading: self.mention_loading,
-                                error: self.mention_error.as_deref(),
-                                request_focus,
-                            },
-                        );
-                        send = outcome.send;
-                        attach = outcome.attach;
-                        mention_active = outcome.mention_active;
+                        if editing {
+                            edit_outcome = self.show_edit_composer_row(ui, ctrl_enter);
+                        } else {
+                            remove_files = attachment_chips(ui, &selected_files);
+                            let outcome = ui::composer_row_with_mentions(
+                                ui,
+                                ui::ComposerRow {
+                                    draft: &mut self.state.draft,
+                                    mention_state: &mut self.mention_input,
+                                    hint,
+                                    send_label: "Send",
+                                    send_enabled: enabled,
+                                    attach_enabled,
+                                    show_attach: true,
+                                    editor_id: None,
+                                    ctrl_enter,
+                                    users: self.mention_users.as_deref().unwrap_or_default(),
+                                    loading: self.mention_loading,
+                                    error: self.mention_error.as_deref(),
+                                    request_focus,
+                                },
+                            );
+                            send = outcome.send;
+                            attach = outcome.attach;
+                            mention_active = outcome.mention_active;
+                        }
                     });
             });
+        if editing {
+            if ui::keyboard_available(ui) {
+                let escaped = ctx
+                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                if edit_outcome.cancel || escaped {
+                    self.cancel_edit_post();
+                } else if edit_outcome.save {
+                    self.submit_edit_post();
+                } else if edit_outcome.mention_active
+                    && let Some(channel_id) = self.state.selected_channel.clone()
+                {
+                    self.load_mention_users(channel_id);
+                }
+            }
+            return;
+        }
         if request_focus && ui::composer_input_has_focus(&ctx) {
             self.focus_composer = false;
         }
@@ -443,6 +471,12 @@ impl App {
                                                 .on_hover_text(display::format_full_local(
                                                     post.create_at,
                                                 ));
+                                                if post.edit_at > 0 {
+                                                    ui.small("(edited)").on_hover_text(format!(
+                                                        "Edited {}",
+                                                        display::format_full_local(post.edit_at)
+                                                    ));
+                                                }
                                             });
                                             let preview = pinned_preview(&post.message);
                                             if !preview.is_empty() {
@@ -556,7 +590,8 @@ impl App {
             self.state.thread.thread_viewing_latest || self.state.thread.thread_jump_to_latest;
         let force_bottom = self.state.thread.thread_jump_to_latest;
         let composer_key = self.current_composer_key();
-        let request_focus = self.focus_composer;
+        let editing = self.edit_post.is_some();
+        let request_focus = !editing && self.focus_composer;
         let selected_files = composer_key
             .as_ref()
             .and_then(|key| self.attachments.get(key))
@@ -572,6 +607,7 @@ impl App {
         let mut attach = false;
         let mut mention_active = false;
         let mut remove_files = Vec::new();
+        let mut edit_outcome = EditComposerOutcome::default();
         let mut reached_latest = false;
         let mut jump_to_latest = false;
         let mut open_image = None;
@@ -583,6 +619,7 @@ impl App {
         let scroll_anchor = self.state.thread.thread_scroll_anchor_post_id.clone();
 
         let esc_pressed = !self.profile_card.is_some()
+            && self.edit_post.is_none()
             && !text_input_has_focus(&ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         egui::Panel::bottom(ui::COMPOSER_PANEL_ID)
@@ -593,39 +630,46 @@ impl App {
                     .corner_radius(egui::CornerRadius::same(12))
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
-                        connection_indicator_row(
-                            ui,
-                            self.state.ws_connected,
-                            self.state.unread.unread_initialized,
-                        );
-                        remove_files = attachment_chips(ui, &selected_files);
-                        let outcome = ui::composer_row_with_mentions(
-                            ui,
-                            ui::ComposerRow {
-                                draft: &mut self.state.thread.thread_draft,
-                                mention_state: &mut self.mention_input,
-                                hint: "Reply in thread…",
-                                send_label: "Reply",
-                                send_enabled,
-                                attach_enabled,
-                                ctrl_enter,
-                                users: self.mention_users.as_deref().unwrap_or_default(),
-                                loading: self.mention_loading,
-                                error: self.mention_error.as_deref(),
-                                request_focus,
-                            },
-                        );
-                        send_reply = outcome.send;
-                        attach = outcome.attach;
-                        mention_active = outcome.mention_active;
+                        if editing {
+                            edit_outcome = self.show_edit_composer_row(ui, ctrl_enter);
+                        } else {
+                            remove_files = attachment_chips(ui, &selected_files);
+                            let outcome = ui::composer_row_with_mentions(
+                                ui,
+                                ui::ComposerRow {
+                                    draft: &mut self.state.thread.thread_draft,
+                                    mention_state: &mut self.mention_input,
+                                    hint: "Reply in thread…",
+                                    send_label: "Reply",
+                                    send_enabled,
+                                    attach_enabled,
+                                    show_attach: true,
+                                    editor_id: None,
+                                    ctrl_enter,
+                                    users: self.mention_users.as_deref().unwrap_or_default(),
+                                    loading: self.mention_loading,
+                                    error: self.mention_error.as_deref(),
+                                    request_focus,
+                                },
+                            );
+                            send_reply = outcome.send;
+                            attach = outcome.attach;
+                            mention_active = outcome.mention_active;
+                        }
                     });
             });
+        let edit_actions_allowed = ui::keyboard_available(ui);
+        let edit_escaped = editing
+            && edit_actions_allowed
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if request_focus && ui::composer_input_has_focus(&ctx) {
             self.focus_composer = false;
         }
-        self.attach_pasted_image(&ctx, composer_key.as_deref());
-        if mention_active && let Some(channel_id) = reply_channel.clone() {
-            self.load_mention_users(channel_id);
+        if !editing {
+            self.attach_pasted_image(&ctx, composer_key.as_deref());
+            if mention_active && let Some(channel_id) = reply_channel.clone() {
+                self.load_mention_users(channel_id);
+            }
         }
         let current_user_id = self.state.current_user_id().map(str::to_owned);
         let busy = self.state.thread_loading();
@@ -663,14 +707,37 @@ impl App {
             });
             ui.separator();
 
-            let root_scroll_id = ("thread-root", root_id.as_str());
-            egui::ScrollArea::vertical()
-                .id_salt(root_scroll_id)
-                .max_height(180.0)
+            ui.horizontal(|ui| {
+                if can_load_older && ui.button("Show earlier replies").clicked() {
+                    load_older = true;
+                }
+                if !stick && ui.button("↓ Latest replies").clicked() {
+                    jump_to_latest = true;
+                }
+            });
+
+            let area = ui.available_rect_before_wrap();
+            let key_scrolled = ui::keyboard_scroll_in(ui, area, area.height());
+            let output = egui::ScrollArea::vertical()
+                .id_salt(("thread-history", root_id.as_str()))
+                .auto_shrink([false, false])
+                .stick_to_bottom(stick)
+                .animated(!force_bottom && !key_scrolled)
                 .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width());
+                    let font_size = ui
+                        .style()
+                        .text_styles
+                        .get(&egui::TextStyle::Body)
+                        .map(|font_id| font_id.size)
+                        .unwrap_or(12.0);
+                    card_context.caches.heights.prepare(
+                        ui.clip_rect().width(),
+                        font_size,
+                        ui.ctx().pixels_per_point(),
+                    );
                     if let Some(root) = root_post.as_ref() {
                         let own = current_user_id.as_deref() == Some(root.user_id.as_str());
-
                         match message_card(ui, root, false, own, &mut card_context) {
                             MessageAction::OpenImage(file) => open_image = Some(file),
                             MessageAction::DownloadFile(file) => download_file = Some(file),
@@ -685,6 +752,7 @@ impl App {
                                 links,
                                 message,
                                 can_open_thread,
+                                can_edit,
                                 pinned,
                             } => {
                                 if let Some(channel_id) = reply_channel.as_deref() {
@@ -696,6 +764,7 @@ impl App {
                                         links,
                                         message,
                                         can_open_thread,
+                                        can_edit,
                                         pinned,
                                         pos,
                                         fresh: true,
@@ -712,48 +781,19 @@ impl App {
                             }
                             _ => {}
                         }
+                        ui.add_space(6.0);
                     } else {
                         ui.label("The original message is not in the loaded history");
+                        ui.add_space(6.0);
                     }
-                });
-            ui.separator();
-
-            ui.horizontal(|ui| {
-                if can_load_older && ui.button("Show earlier replies").clicked() {
-                    load_older = true;
-                }
-                if !stick && ui.button("↓ Latest replies").clicked() {
-                    jump_to_latest = true;
-                }
-            });
-
-            let area = ui.available_rect_before_wrap();
-            let key_scrolled = ui::keyboard_scroll_in(ui, area, area.height());
-            let output = egui::ScrollArea::vertical()
-                .id_salt(("thread-replies", root_id.as_str()))
-                .auto_shrink([false, false])
-                .stick_to_bottom(stick)
-                .animated(!force_bottom && !key_scrolled)
-                .show(ui, |ui| {
-                    ui.set_max_width(ui.available_width());
                     if thread_posts.is_empty() {
-                        ui.label(if busy {
-                            "Loading replies…"
+                        if busy {
+                            ui.add_space(12.0);
+                            ui.add(egui::Spinner::new().size(18.0));
                         } else {
-                            "No replies yet"
-                        });
+                            ui.label("No replies yet");
+                        }
                     }
-                    let font_size = ui
-                        .style()
-                        .text_styles
-                        .get(&egui::TextStyle::Body)
-                        .map(|font_id| font_id.size)
-                        .unwrap_or(12.0);
-                    card_context.caches.heights.prepare(
-                        ui.clip_rect().width(),
-                        font_size,
-                        ui.ctx().pixels_per_point(),
-                    );
                     for post in thread_posts {
                         let own = current_user_id.as_deref() == Some(post.user_id.as_str());
                         let action = draw_or_cull_card(
@@ -787,6 +827,7 @@ impl App {
                                 links,
                                 message,
                                 can_open_thread,
+                                can_edit,
                                 pinned,
                             } => {
                                 if let Some(channel_id) = reply_channel.as_deref() {
@@ -798,6 +839,7 @@ impl App {
                                         links,
                                         message,
                                         can_open_thread,
+                                        can_edit,
                                         pinned,
                                         pos,
                                         fresh: true,
@@ -858,6 +900,17 @@ impl App {
         }
         if !load_older && let Some(action) = self.state.mark_current_thread_read() {
             self.handle_action(action);
+        }
+        if editing && edit_actions_allowed {
+            if edit_outcome.cancel || edit_escaped {
+                self.cancel_edit_post();
+            } else if edit_outcome.save {
+                self.submit_edit_post();
+            } else if edit_outcome.mention_active
+                && let Some(channel_id) = reply_channel.clone()
+            {
+                self.load_mention_users(channel_id);
+            }
         }
         if send_reply && let Some(channel_id) = reply_channel {
             let message = self.state.thread.thread_draft.clone();
@@ -1007,7 +1060,13 @@ impl App {
             };
 
             ui.horizontal(|ui| {
-                ui.heading(&label);
+                let title_size = ui
+                    .style()
+                    .text_styles
+                    .get(&egui::TextStyle::Body)
+                    .map(|font| font.size)
+                    .unwrap_or(DEFAULT_FONT_SIZE);
+                ui.label(egui::RichText::new(&label).size(title_size));
                 if show_pinned {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(format!("📌 Pinned ({pinned_count})")).clicked() {
@@ -1043,11 +1102,12 @@ impl App {
                 .animated(!force_bottom && !key_scrolled)
                 .show(ui, |ui| {
                     if posts_empty {
-                        ui.label(if busy {
-                            "Loading messages…"
+                        if busy {
+                            ui.add_space(12.0);
+                            ui.add(egui::Spinner::new().size(18.0));
                         } else {
-                            "No messages in this channel yet"
-                        });
+                            ui.label("No messages in this channel yet");
+                        }
                         return;
                     }
                     let mut current_day = None;
@@ -1120,6 +1180,7 @@ impl App {
                                 links,
                                 message,
                                 can_open_thread,
+                                can_edit,
                                 pinned,
                             } => {
                                 menu_request = Some(ThreadMenu {
@@ -1130,6 +1191,7 @@ impl App {
                                     links,
                                     message,
                                     can_open_thread,
+                                    can_edit,
                                     pinned,
                                     pos,
                                     fresh: true,
@@ -1248,6 +1310,13 @@ impl App {
         match thread_context_menu(ctx, &mut self.thread_menu) {
             Some(ThreadMenuAction::OpenThread(post_id)) => {
                 self.handle_action(Action::LoadThread(post_id));
+            }
+            Some(ThreadMenuAction::EditMessage {
+                post_id,
+                channel_id,
+                message,
+            }) => {
+                self.open_edit_post(post_id, channel_id, message);
             }
             Some(ThreadMenuAction::AddReaction(post_id)) => {
                 self.open_emoji_picker(post_id);
@@ -1393,48 +1462,6 @@ fn remove_selected_files(
         }
     }
     attachments.get(key).is_none_or(Vec::is_empty)
-}
-
-pub(super) fn connection_dot(
-    ui: &egui::Ui,
-    ws_connected: bool,
-    unread_initialized: bool,
-) -> (&'static str, egui::Color32, &'static str) {
-    if ws_connected {
-        (
-            "●",
-            egui::Color32::from_rgb(48, 170, 115),
-            if unread_initialized {
-                "Connected"
-            } else {
-                "Connected; loading unread status"
-            },
-        )
-    } else {
-        (
-            "○",
-            ui.visuals().weak_text_color(),
-            "Realtime connection lost; reconnecting",
-        )
-    }
-}
-
-fn connection_indicator_row(ui: &mut egui::Ui, ws_connected: bool, unread_initialized: bool) {
-    ui.horizontal(|ui| {
-        let (symbol, color, tooltip) = connection_dot(ui, ws_connected, unread_initialized);
-        ui.add_sized(
-            egui::vec2(18.0, 14.0),
-            egui::Label::new(egui::RichText::new(symbol).color(color)),
-        )
-        .on_hover_text(tooltip);
-        if !ws_connected {
-            ui.weak(if unread_initialized {
-                "Disconnected"
-            } else {
-                "Disconnected; unread status not received yet"
-            });
-        }
-    });
 }
 
 fn ctrl_enter_pressed(input: &egui::InputState) -> bool {

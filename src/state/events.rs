@@ -244,7 +244,6 @@ impl AppState {
                         self.teams = login.teams;
                         self.set_direct_channels(login.direct_channels);
                         self.unread.unread.clear();
-                        self.unread.unread_initialized = false;
                         self.unread.last_read_post_by_channel.clear();
                         self.unread.pending_read_channels.clear();
                         self.unread.muted.clear();
@@ -294,8 +293,7 @@ impl AppState {
                     Ok(channels) => {
                         self.set_channels(channels);
                         self.unread_generation = self.unread_generation.wrapping_add(1);
-                        self.unread.unread_initialized = false;
-                        self.set_status(format!("Channels: {}", self.channels.len()));
+                        self.clear_status();
                         actions.push(Action::RefreshUnread);
                         actions.push(Action::RefreshThreads);
                     }
@@ -339,7 +337,7 @@ impl AppState {
                             self.set_channel_latest_post_time(&channel_id, newest_post);
                             self.drop_membership_system_posts_from_unread(&channel_id);
                         }
-                        self.set_status(format!("Messages: {}", self.posts.posts.len()));
+                        self.clear_status();
                         if let Some(root_id) = self.thread.selected_thread.clone()
                             && !self.thread.thread_loaded
                             && !self.thread_loading()
@@ -462,7 +460,6 @@ impl AppState {
                 }
             }
             UiEvent::WebSocketConnected { reconnect } => {
-                self.ws_connected = true;
                 if reconnect {
                     if self.selected_team.is_some() {
                         actions.push(Action::RefreshNavigation);
@@ -488,7 +485,6 @@ impl AppState {
                 message,
                 unauthorized,
             } => {
-                self.ws_connected = false;
                 if unauthorized {
                     actions.extend(self.expire_session());
                 } else {
@@ -599,7 +595,6 @@ impl AppState {
 
                         let thread_unread = snapshot.thread_unread;
                         self.apply_unread_snapshot(snapshot);
-                        self.unread.unread_initialized = true;
                         self.threads.tray_signal = match thread_unread {
                             Some(true) => TraySignal::Unread,
                             Some(false) => TraySignal::Read,

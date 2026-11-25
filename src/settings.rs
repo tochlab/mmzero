@@ -55,13 +55,6 @@ impl Theme {
             _ => None,
         }
     }
-
-    pub fn toggle(self) -> Self {
-        match self {
-            Self::Dark => Self::Light,
-            Self::Light => Self::Dark,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

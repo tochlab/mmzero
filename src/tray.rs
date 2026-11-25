@@ -34,7 +34,7 @@ impl TrayIconState {
 
     fn color(self) -> [u8; 4] {
         match self {
-            Self::Normal => [211, 211, 211, 255],
+            Self::Normal => NORMAL_ICON_COLOR,
             Self::OtherUnread => [70, 160, 225, 255],
             Self::DirectUnread => [0, 100, 0, 255],
         }
@@ -303,7 +303,8 @@ impl SystemTray {
 
 const TRAY_ICON_SIZE: usize = 32;
 const WINDOW_ICON_SIZE: usize = 64;
-const WINDOW_ICON_COLOR: [u8; 4] = [90, 112, 150, 255];
+const NORMAL_ICON_COLOR: [u8; 4] = [211, 211, 211, 255];
+const WINDOW_ICON_COLOR: [u8; 4] = NORMAL_ICON_COLOR;
 
 fn icon_rgba(state: TrayIconState) -> Vec<u8> {
     paint_icon(TRAY_ICON_SIZE, state.color())
@@ -356,6 +357,12 @@ mod linux_tests {
         assert_eq!(icon.width, 64);
         assert_eq!(icon.height, 64);
         assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+        assert!(
+            icon.rgba
+                .as_chunks::<4>()
+                .0
+                .contains(&super::NORMAL_ICON_COLOR)
+        );
         assert!(
             icon.rgba
                 .as_chunks::<4>()

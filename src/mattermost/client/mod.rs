@@ -341,6 +341,35 @@ impl ApiClient {
         }
     }
 
+    async fn put_json<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ApiError> {
+        let url = self.endpoint(path)?;
+        let mut attempt = 0;
+        loop {
+            let result: Result<T, ApiError> = async {
+                let _permit = self.acquire_permit().await?;
+                let response = self
+                    .authorized_json(self.http.put(url.clone()))?
+                    .json(body)
+                    .send()
+                    .await?;
+                decode(checked(response).await?).await
+            }
+            .await;
+            match result {
+                Ok(value) => return Ok(value),
+                Err(error) if error.is_retryable() && attempt < MAX_RETRIES => {
+                    attempt += 1;
+                    tokio::time::sleep(retry_delay(&error, attempt)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     fn current_user_id(&self) -> Result<&str, ApiError> {
         self.user_id.as_deref().ok_or(ApiError::Unauthorized)
     }
