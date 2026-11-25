@@ -14,6 +14,39 @@ fn composer_input_id() -> egui::Id {
     egui::Id::unique(COMPOSER_INPUT_ID)
 }
 
+fn attach_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let response = if let Some(texture) = attach_icon_texture(ui.ctx()) {
+        let image = egui::Image::new(egui::load::SizedTexture::new(
+            texture.id(),
+            egui::vec2(18.0, 15.0),
+        ));
+        ui.add_enabled(
+            enabled,
+            egui::Button::image(image).image_tint_follows_text_color(true),
+        )
+    } else {
+        ui.add_enabled(enabled, egui::Button::new("📎"))
+    };
+    response.on_hover_text("Attach files")
+}
+
+fn attach_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::unique("mmzero-attach-icon");
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return Some(texture);
+    }
+    let entry = crate::emoji::find_exact("paperclip")?;
+    let png = crate::emoji::png(entry)?;
+    let image = crate::images::decode_image(png, 128).ok()?;
+    let texture = ctx.load_texture(
+        "mmzero-attach-icon",
+        image.into_color_image(),
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    Some(texture)
+}
+
 pub const LOGIN_PASSWORD_ID: &str = "login-password";
 
 pub fn composer_input_has_focus(ctx: &egui::Context) -> bool {
@@ -219,10 +252,7 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
     let mut mention_active = false;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let send = ui.add_enabled(send_enabled, egui::Button::new(send_label));
-        attach_pressed = ui
-            .add_enabled(attach_enabled, egui::Button::new("📎"))
-            .on_hover_text("Attach files")
-            .clicked();
+        attach_pressed = attach_button(ui, attach_enabled).clicked();
         let editor_id = composer_input_id();
         handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
         let focused =
@@ -1154,5 +1184,20 @@ mod tests {
         let (offset, available) = run(vec![key_event(egui::Key::PageDown)], false);
         assert!(available, "the background layer stayed blocked");
         assert!(offset > 0.0, "keys did not work after the modal closed");
+    }
+
+    #[test]
+    fn the_attach_button_uses_the_bundled_paperclip_image() {
+        let ctx = egui::Context::default();
+        let texture = attach_icon_texture(&ctx).expect("paperclip asset must be available");
+        let [width, height] = texture.size();
+        assert!(width > 0 && height > 0);
+        assert!(
+            ctx.data(
+                |data| data.get_temp::<egui::TextureHandle>(egui::Id::unique("mmzero-attach-icon"))
+            )
+            .is_some(),
+            "the decoded icon must be cached in the context"
+        );
     }
 }
