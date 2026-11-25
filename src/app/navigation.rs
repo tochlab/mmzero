@@ -162,7 +162,7 @@ fn conversation_title(
 #[derive(Clone)]
 enum ConversationTarget {
     Channel { direct: bool },
-    Thread(Box<UserThread>),
+    Thread(String),
 }
 
 #[derive(Debug, Default)]
@@ -371,7 +371,7 @@ impl App {
                                 ui.label(navigation_empty_label(
                                     filter,
                                     self.state.threads.threads_loaded,
-                                    self.state.busy,
+                                    self.state.is_busy(),
                                     !self.navigation_search.trim().is_empty(),
                                 ));
                             });
@@ -404,8 +404,14 @@ impl App {
                                 ConversationTarget::Channel { .. } => {
                                     channel_to_load = Some(row.id.clone());
                                 }
-                                ConversationTarget::Thread(thread) => {
-                                    thread_to_open = Some((**thread).clone());
+                                ConversationTarget::Thread(thread_id) => {
+                                    thread_to_open = self
+                                        .state
+                                        .threads
+                                        .threads
+                                        .iter()
+                                        .find(|thread| thread.id == *thread_id)
+                                        .cloned();
                                 }
                             }
                         }
@@ -639,7 +645,7 @@ impl App {
             })
             .collect::<Vec<_>>();
 
-        rows.extend(self.state.threads.threads.iter().cloned().map(|thread| {
+        rows.extend(self.state.threads.threads.iter().map(|thread| {
             let channel = self.state.channel_label(&thread.post.channel_id);
 
             let prompt = message_preview(preview::summary(&thread.post));
@@ -663,10 +669,10 @@ impl App {
                 title,
                 subtitle,
                 timestamp: thread.last_reply_at.max(thread.post.create_at),
-                badge: thread_badge(&thread, self.state.is_thread_unread_visible(&thread)),
+                badge: thread_badge(thread, self.state.is_thread_unread_visible(thread)),
                 muted: false,
                 selected: self.state.thread.selected_thread.as_deref() == Some(thread.id.as_str()),
-                target: ConversationTarget::Thread(Box::new(thread)),
+                target: ConversationTarget::Thread(thread.id.clone()),
             }
         }));
         rows.sort_by_key(|row| std::cmp::Reverse(row.timestamp));
@@ -1150,28 +1156,7 @@ mod tests {
             NavigationFilter::Threads
         ));
 
-        let thread = ConversationTarget::Thread(Box::new(crate::mattermost::UserThread {
-            id: "thread".to_owned(),
-            reply_count: 0,
-            last_reply_at: 0,
-            last_viewed_at: 0,
-            unread_replies: 0,
-            unread_mentions: 0,
-            post: crate::mattermost::Post {
-                id: "post".to_owned().into(),
-                user_id: String::new().into(),
-                channel_id: "channel".to_owned().into(),
-                message: String::new().into(),
-                create_at: 0,
-                root_id: String::new().into(),
-                reply_count: 0,
-                is_pinned: false,
-                file_ids: Vec::new(),
-                metadata: Default::default(),
-                post_type: String::new(),
-                username: String::new().into(),
-            },
-        }));
+        let thread = ConversationTarget::Thread("thread".to_owned());
         assert!(
             !navigation_filter_matches(&thread, NavigationFilter::All),
             "threads must NOT appear in the \"All\" (All) tab"

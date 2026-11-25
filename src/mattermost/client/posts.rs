@@ -1,0 +1,371 @@
+use super::*;
+
+impl ApiClient {
+    pub async fn posts(&self, channel_id: &str) -> Result<PostsPage, ApiError> {
+        let posts: PostList = self
+            .get_json(
+                &format!("channels/{channel_id}/posts"),
+                &[
+                    ("page", "0"),
+                    ("per_page", &PAGE_SIZE.to_string()),
+                    ("collapsedThreads", "true"),
+                ],
+            )
+            .await?;
+
+        let has_older = posts.order.len() >= PAGE_SIZE;
+        let posts = posts
+            .ordered_posts()
+            .into_iter()
+            .filter(|post| post.root_id.is_empty())
+            .collect();
+        Ok(PostsPage {
+            posts: self.hydrate_posts(posts).await?,
+            has_older,
+        })
+    }
+    pub async fn pinned_posts(&self, channel_id: &str) -> Result<Vec<Post>, ApiError> {
+        let posts: PostList = self
+            .get_json(&format!("channels/{channel_id}/pinned"), &[])
+            .await?;
+        self.hydrate_posts(posts.ordered_posts()).await
+    }
+    pub async fn post(&self, post_id: &str) -> Result<Post, ApiError> {
+        let post: Post = self.get_json(&format!("posts/{post_id}"), &[]).await?;
+        self.hydrate_posts(vec![post])
+            .await?
+            .pop()
+            .ok_or_else(|| ApiError::Internal("post was not returned".to_owned()))
+    }
+    pub async fn posts_before(
+        &self,
+        channel_id: &str,
+        post_id: &str,
+    ) -> Result<Vec<Post>, ApiError> {
+        self.channel_posts_around(channel_id, "before", post_id)
+            .await
+    }
+    pub async fn posts_after(
+        &self,
+        channel_id: &str,
+        post_id: &str,
+    ) -> Result<Vec<Post>, ApiError> {
+        self.channel_posts_around(channel_id, "after", post_id)
+            .await
+    }
+    async fn channel_posts_around(
+        &self,
+        channel_id: &str,
+        key: &str,
+        post_id: &str,
+    ) -> Result<Vec<Post>, ApiError> {
+        let per_page = PAGE_SIZE.to_string();
+        let posts: PostList = self
+            .get_json(
+                &format!("channels/{channel_id}/posts"),
+                &[
+                    (key, post_id),
+                    ("per_page", per_page.as_str()),
+                    ("collapsedThreads", "true"),
+                ],
+            )
+            .await?;
+        let posts = posts
+            .ordered_posts()
+            .into_iter()
+            .filter(|post| post.root_id.is_empty())
+            .collect::<Vec<_>>();
+        let mut posts = self.hydrate_posts(posts).await?;
+        posts.sort_by_key(|post| post.create_at);
+        Ok(posts)
+    }
+    pub async fn set_post_pinned(&self, post_id: &str, pinned: bool) -> Result<(), ApiError> {
+        let action = if pinned { "pin" } else { "unpin" };
+        let response = {
+            let _permit = self.acquire_permit().await?;
+            self.authorized_json(
+                self.http
+                    .post(self.endpoint(&format!("posts/{post_id}/{action}"))?),
+            )?
+            .json(&serde_json::json!({}))
+            .send()
+            .await?
+        };
+        checked(response).await?;
+        Ok(())
+    }
+    pub async fn add_reaction(
+        &self,
+        post_id: &str,
+        emoji_name: &str,
+    ) -> Result<Reaction, ApiError> {
+        let user_id = self.current_user_id()?.to_owned();
+        self.post_json(
+            "reactions",
+            &serde_json::json!({
+                "user_id": user_id,
+                "post_id": post_id,
+                "emoji_name": emoji_name,
+            }),
+        )
+        .await
+    }
+    pub async fn remove_reaction(&self, post_id: &str, emoji_name: &str) -> Result<(), ApiError> {
+        let user_id = self.current_user_id()?.to_owned();
+        let path = format!(
+            "users/{}/posts/{}/reactions/{}",
+            path_segment(&user_id),
+            path_segment(post_id),
+            path_segment(emoji_name)
+        );
+        let response = {
+            let _permit = self.acquire_permit().await?;
+            self.authorized_json(self.http.delete(self.endpoint(&path)?))?
+                .send()
+                .await?
+        };
+        checked(response).await?;
+        Ok(())
+    }
+    pub async fn thread_posts(&self, post_id: &str) -> Result<ThreadPage, ApiError> {
+        let query = thread_query(PAGE_SIZE + 2);
+        let query = query
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect::<Vec<_>>();
+        let posts: PostList = self
+            .get_json(&format!("posts/{post_id}/thread"), &query)
+            .await?;
+        let posts = self.hydrate_posts(posts.ordered_posts()).await?;
+        Ok(thread_page(posts, post_id))
+    }
+    pub async fn older_thread_posts(
+        &self,
+        root_id: &str,
+        before: &str,
+        before_create_at: i64,
+    ) -> Result<ThreadPage, ApiError> {
+        let query = older_thread_query(before, before_create_at);
+        let query = query
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect::<Vec<_>>();
+        let posts: PostList = self
+            .get_json(&format!("posts/{root_id}/thread"), &query)
+            .await?;
+        let posts = self.hydrate_posts(posts.ordered_posts()).await?;
+        Ok(thread_page(posts, root_id))
+    }
+    pub async fn older_posts(&self, channel_id: &str, before: &str) -> Result<Vec<Post>, ApiError> {
+        let posts: PostList = self
+            .get_json(
+                &format!("channels/{channel_id}/posts"),
+                &[
+                    ("before", before),
+                    ("per_page", &PAGE_SIZE.to_string()),
+                    ("collapsedThreads", "true"),
+                ],
+            )
+            .await?;
+        let posts = posts
+            .ordered_posts()
+            .into_iter()
+            .filter(|post| post.root_id.is_empty())
+            .collect();
+        self.hydrate_posts(posts).await
+    }
+    pub async fn post_file_infos(&self, post_id: &str) -> Result<Vec<FileAttachment>, ApiError> {
+        self.get_json(&format!("posts/{post_id}/files/info"), &[])
+            .await
+    }
+    async fn hydrate_posts(&self, mut posts: Vec<Post>) -> Result<Vec<Post>, ApiError> {
+        for post in &mut posts {
+            clamp_post_message(&mut post.message);
+        }
+        let user_ids = posts
+            .iter()
+            .filter(|post| !post.user_id.is_empty())
+            .map(|post| post.user_id.to_string())
+            .collect::<HashSet<_>>();
+
+        if let Err(error) = self.resolve_message_authors(&user_ids).await
+            && error.is_unauthorized()
+        {
+            return Err(error);
+        }
+        {
+            let names = lock_unpoisoned(&self.user_message_names);
+            for post in &mut posts {
+                post.username = names
+                    .get(post.user_id.as_ref())
+                    .map(|(name, _)| name.clone())
+                    .or_else(|| trimmed_name(&post.username))
+                    .unwrap_or_else(|| SharedString::from(crate::mattermost::UNKNOWN_USER));
+            }
+        }
+        self.hydrate_attachments(&mut posts).await?;
+
+        posts.reverse();
+        Ok(posts)
+    }
+    async fn hydrate_attachments(&self, posts: &mut [Post]) -> Result<(), ApiError> {
+        let missing = posts
+            .iter()
+            .enumerate()
+            .filter(|(_, post)| post.metadata.files.is_empty() && !post.file_ids.is_empty())
+            .map(|(index, post)| (index, post.id.to_string()))
+            .collect();
+        for (index, files) in self.fetch_missing_file_infos(missing).await? {
+            posts[index].metadata.files = files;
+        }
+        Ok(())
+    }
+    pub(super) async fn hydrate_thread_attachments(
+        &self,
+        threads: &mut [UserThread],
+    ) -> Result<(), ApiError> {
+        let missing = threads
+            .iter()
+            .enumerate()
+            .filter(|(_, thread)| {
+                thread.post.metadata.files.is_empty() && !thread.post.file_ids.is_empty()
+            })
+            .map(|(index, thread)| (index, thread.post.id.to_string()))
+            .collect();
+        for (index, files) in self.fetch_missing_file_infos(missing).await? {
+            threads[index].post.metadata.files = files;
+        }
+        Ok(())
+    }
+    async fn fetch_missing_file_infos(
+        &self,
+        missing: Vec<(usize, String)>,
+    ) -> Result<Vec<(usize, Vec<FileAttachment>)>, ApiError> {
+        use futures_util::stream::{self, StreamExt};
+
+        if missing.is_empty() {
+            return Ok(Vec::new());
+        }
+        let results = stream::iter(missing)
+            .map(|(index, post_id)| async move { (index, self.post_file_infos(&post_id).await) })
+            .buffer_unordered(4)
+            .collect::<Vec<_>>()
+            .await;
+        let mut fetched = Vec::new();
+        for (index, result) in results {
+            match result {
+                Ok(files) => fetched.push((index, files)),
+                Err(error) if error.is_unauthorized() => return Err(error),
+                Err(_) => {}
+            }
+        }
+        Ok(fetched)
+    }
+    pub async fn hydrate_post(&self, mut post: Post) -> Result<Post, ApiError> {
+        let fallback_name = trimmed_name(&post.username);
+        if !post.user_id.is_empty()
+            && let Err(error) = self
+                .resolve_message_authors(&HashSet::from([post.user_id.to_string()]))
+                .await
+            && error.is_unauthorized()
+        {
+            return Err(error);
+        }
+        post.username = self
+            .message_name_shared(post.user_id.as_ref())
+            .or(fallback_name)
+            .unwrap_or_else(|| SharedString::from(crate::mattermost::UNKNOWN_USER));
+        let mut posts = [post];
+        self.hydrate_attachments(&mut posts).await?;
+        Ok(posts.into_iter().next().expect("one post"))
+    }
+    pub async fn create_post_with_files(
+        &self,
+        channel_id: &str,
+        message: &str,
+        file_ids: &[String],
+    ) -> Result<Post, ApiError> {
+        self.create_post_with_root(channel_id, message, None, file_ids)
+            .await
+    }
+    pub async fn reply_to_post_with_files(
+        &self,
+        channel_id: &str,
+        root_id: &str,
+        message: &str,
+        file_ids: &[String],
+    ) -> Result<Post, ApiError> {
+        self.create_post_with_root(channel_id, message, Some(root_id), file_ids)
+            .await
+    }
+    pub async fn upload_files(
+        &self,
+        channel_id: &str,
+        paths: &[std::path::PathBuf],
+    ) -> Result<Vec<String>, ApiError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut form = reqwest::multipart::Form::new().text("channel_id", channel_id.to_owned());
+        for path in paths {
+            let metadata = tokio::fs::metadata(path)
+                .await
+                .map_err(|error| ApiError::LocalIo(error.to_string()))?;
+            if !metadata.is_file() {
+                return Err(ApiError::LocalIo("selected path is not a file".to_owned()));
+            }
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("attachment")
+                .to_owned();
+            let part = reqwest::multipart::Part::stream_with_length(
+                reqwest::Body::wrap_stream(file_stream(path.clone())),
+                metadata.len(),
+            )
+            .file_name(file_name)
+            .mime_str("application/octet-stream")
+            .map_err(|error| ApiError::Internal(error.to_string()))?;
+            form = form.part("files", part);
+        }
+
+        let _permit = self.acquire_transfer_permit().await?;
+        let response = self
+            .authorized(self.http.post(self.endpoint("files")?))?
+            .timeout(self.timeouts.upload_total)
+            .multipart(form)
+            .send()
+            .await?;
+        let uploaded: UploadResponse = decode(checked(response).await?).await?;
+        upload_file_ids(uploaded, paths.len())
+    }
+    async fn create_post_with_root(
+        &self,
+        channel_id: &str,
+        message: &str,
+        root_id: Option<&str>,
+        file_ids: &[String],
+    ) -> Result<Post, ApiError> {
+        let mut post: Post = self
+            .post_json(
+                "posts",
+                &CreatePost {
+                    channel_id,
+                    message,
+                    root_id,
+                    file_ids,
+                },
+            )
+            .await?;
+        let username = if !post.username.trim().is_empty() {
+            post.username.to_string()
+        } else {
+            self.username.clone().unwrap_or_default()
+        };
+        post.username = self
+            .message_name_shared(post.user_id.as_ref())
+            .unwrap_or_else(|| SharedString::from(username));
+        Ok(post)
+    }
+}

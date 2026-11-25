@@ -4,6 +4,15 @@ mmzero is an independent, unofficial Mattermost client in Rust. The project is i
 
 mmzero is not affiliated with, endorsed by, or sponsored by Mattermost, Inc. "Mattermost" is a trademark of Mattermost, Inc. and is used here only to describe compatibility. mmzero is not a Mattermost product.
 
+## Supported platforms
+
+- Linux: Ubuntu 22.04 and newer (X11 or Wayland, with OpenGL).
+- Windows: Windows 10 and newer.
+
+macOS and Android are out of scope and are not supported.
+
+Release packages are produced for x86_64 only.
+
 ## Features
 
 - Connect to a single server and sign in with username and password.
@@ -12,7 +21,7 @@ mmzero is not affiliated with, endorsed by, or sponsored by Mattermost, Inc. "Ma
 - The last opened team is remembered and selected on the next sign-in if the user is still a member of it.
 - Channels and conversations are sorted by the time of the last non-system top-level message. System notices (join/leave, presence-like membership events, and other `system_*` posts) and thread replies do not reorder the list.
 - Channel history in batches of 50 messages with loading of older ones.
-- Sending text messages, viewing threads and replying in them; send with Ctrl+Enter (Cmd+Enter on macOS). A message with replies has an "N replies" button that opens the thread. Right-clicking a message opens a context menu with "Open thread" (which also opens a thread with no replies) and "Copy message" (copies the full message text).
+- Sending text messages, viewing threads and replying in them; send with Ctrl+Enter. A message with replies has an "N replies" button that opens the thread. Right-clicking a message opens a context menu with "Open thread" (which also opens a thread with no replies) and "Copy message" (copies the full message text).
 - Message reactions: emoji chips under a message with their counts, with the user's own reactions highlighted; clicking a chip toggles that reaction, and "Add reaction" in the message context menu opens a searchable emoji picker with System and Custom tabs. The bundled system emoji set is Fluent Emoji (MIT); custom server emoji are loaded from the server and their images are cached like other attachments. Reactions are sent to the server and updated in real time. Emoji with skin-tone modifiers are shown as the base variant; country flag emoji are not part of the bundled set; unresolved names fall back to their shortcode.
 - Emoji in message text: Unicode emoji and Mattermost shortcodes (`:smile:`, `:+1:`) are replaced with the same bundled images, and custom server emoji shortcodes render their server image. Code spans and blocks keep the literal text; shortcodes and emoji inside links or bare URLs are left alone. Unsupported sequences (country flags, ZWJ families) are left to the system font.
 - "Threads" filter: all threads the user follows in the selected team, with indicators for unread replies and mentions. Opening a thread shows a dedicated screen with the root message, replies, and a back-to-channel button; the list loads page by page.
@@ -24,7 +33,7 @@ mmzero is not affiliated with, endorsed by, or sponsored by Mattermost, Inc. "Ma
 - Local date separators and unread separators, jump to latest messages.
 - Scrolling of history, threads, and the channel list with the wheel and keys: ↑/↓ arrows and PageUp/PageDown act on the area under the pointer, and outside the side panels on the channel history; arrows are not captured from the input field. The conversation list can be navigated with the keyboard: ↑/↓ move the selection and scroll the list to it, Enter opens the selected conversation; this works when the pointer is over the list or the list has focus (`Tab`, clicking an empty spot in the list). Keyboard selection differs from the open conversation and does not interfere with clicking. `Ctrl+F` or `/` focus the search field, `Esc` closes the open thread.
 - Next to the input field there is a realtime connection indicator: when the WebSocket is lost, an explanation appears, and space for the indicator is reserved so the field does not shift.
-- Markdown in messages: GFM tables, task lists, nested and numbered lists, quotes, headings, code blocks, nested bold/italic/strikethrough/code, explicit and bare `http`/`https` links, and inline images rendered as alt text (or the URL when alt is empty). External links open in the browser; other schemes are blocked. A message with several links offers `Copy link` as a submenu in the message context menu. Message text can be selected with the mouse and copied (`Ctrl+C`, `Cmd+C` on macOS). Messages longer than 64 KiB are rendered as plain text.
+- Markdown in messages: GFM tables, task lists, nested and numbered lists, quotes, headings, code blocks, nested bold/italic/strikethrough/code, explicit and bare `http`/`https` links, and inline images rendered as alt text (or the URL when alt is empty). External links open in the browser; other schemes are blocked. A message with several links offers `Copy link` as a submenu in the message context menu. Message text can be selected with the mouse and copied (`Ctrl+C`). Messages longer than 64 KiB are rendered as plain text.
 - Images attached to messages are shown directly in channel history and in threads: JPEG, PNG, GIF (first frame), WebP, and BMP. The thumbnail uses the server preview; clicking opens an overlay and loads the original in the background. Non-images are shown as a line with name and size. Images live only in process memory; the cache is bounded and cleared on logout.
 - Attachments can be downloaded: non-images have a "Download" button, and the image viewer allows saving the original. The file is streamed to the OS downloads folder; existing files are not overwritten, a ` (1)` suffix is added on name collision. The saved path or an error is shown in the status bar.
 - Files can be attached to a message: pick up to 10 files with the "📎" button next to Send, or paste an image from the clipboard (`Ctrl+V`) while the composer is focused. Uploads are streamed to the server, so large attachments do not have to fit in memory; the server's own file-size limit still applies. Pasted images are written to a private temporary directory and deleted when sent, removed, signed out, or when the app exits.
@@ -40,13 +49,13 @@ Inline images from Markdown are not loaded (their alt text is shown instead), an
 
 ## Running from source
 
-Rust 1.95 or newer is required.
+Rust 1.95 or newer is required. Windows 10 or newer is supported with the MSVC Rust toolchain.
 
 ```sh
 cargo run
 ```
 
-A Linux build needs the system libraries used by `winit`/`glutin`: usually X11 or Wayland and OpenGL. On Debian/Ubuntu:
+A Linux build needs the system libraries used by `winit`/`glutin`: usually X11 or Wayland and OpenGL. Ubuntu 22.04 or newer is supported; on Debian/Ubuntu:
 
 ```sh
 sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev \
@@ -67,15 +76,14 @@ Pushing a tag such as `v0.1.0` builds the release packages and attaches them to 
 
 `THIRD-PARTY-NOTICES.txt` is generated by `cargo-about` from the dependency graph and contains the license text and copyright notice of every third-party component embedded in the binary, including the fonts bundled by egui's `default_fonts` feature (SIL Open Font License, Ubuntu Font Licence, Hack, and the emoji/icon fonts). It is created only by the release workflow and is not stored in the repository.
 
-The Linux package is built on Ubuntu 22.04 and requires X11 or Wayland and OpenGL libraries at runtime. The Windows executable is built as a GUI application and does not open a console window. Running the workflow manually (`workflow_dispatch`) builds the archives as workflow artifacts without publishing a release.
+The Linux package is built on Ubuntu 22.04 and supported on Ubuntu 22.04 and newer; it requires X11 or Wayland and OpenGL libraries at runtime. The Windows executable is supported on Windows 10 and newer, is built as a GUI application, and does not open a console window. Running the workflow manually (`workflow_dispatch`) builds the archives as workflow artifacts without publishing a release.
 
 ## Settings
 
 The settings file is created on first save:
 
 - Linux: `$XDG_CONFIG_HOME/mmzero.ini` or `~/.config/mmzero.ini`;
-- Windows: `%APPDATA%\mmzero\mmzero.ini`;
-- macOS: `~/Library/Application Support/mmzero/mmzero.ini`.
+- Windows: `%APPDATA%\mmzero\mmzero.ini`.
 
 The `MMZERO_CONFIG` variable with an absolute path overrides the file location. On Unix the file is created with `0600` permissions; writes are atomic.
 

@@ -153,21 +153,24 @@ pub fn composer_row_with_attach(
     attach_enabled: bool,
     ctrl_enter: bool,
 ) -> (bool, bool) {
-    composer_row_with_mentions(
+    let mut mention_state = MentionInputState::default();
+    let outcome = composer_row_with_mentions(
         ui,
-        draft,
-        hint,
-        send_label,
-        send_enabled,
-        attach_enabled,
-        ctrl_enter,
-        &[],
-        false,
-        None,
-        &mut MentionInputState::default(),
-        false,
-    )
-    .0
+        ComposerRow {
+            draft,
+            mention_state: &mut mention_state,
+            hint,
+            send_label,
+            send_enabled,
+            attach_enabled,
+            ctrl_enter,
+            users: &[],
+            loading: false,
+            error: None,
+            request_focus: false,
+        },
+    );
+    (outcome.send, outcome.attach)
 }
 
 #[derive(Default)]
@@ -176,21 +179,41 @@ pub struct MentionInputState {
     dismissed: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn composer_row_with_mentions(
-    ui: &mut egui::Ui,
-    draft: &mut String,
-    hint: &str,
-    send_label: &str,
-    send_enabled: bool,
-    attach_enabled: bool,
-    ctrl_enter: bool,
-    users: &[crate::mattermost::MentionUser],
-    loading: bool,
-    error: Option<&str>,
-    mention_state: &mut MentionInputState,
-    request_focus: bool,
-) -> ((bool, bool), bool) {
+pub struct ComposerRow<'a> {
+    pub draft: &'a mut String,
+    pub mention_state: &'a mut MentionInputState,
+    pub hint: &'a str,
+    pub send_label: &'a str,
+    pub send_enabled: bool,
+    pub attach_enabled: bool,
+    pub ctrl_enter: bool,
+    pub users: &'a [crate::mattermost::MentionUser],
+    pub loading: bool,
+    pub error: Option<&'a str>,
+    pub request_focus: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ComposerOutcome {
+    pub send: bool,
+    pub attach: bool,
+    pub mention_active: bool,
+}
+
+pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> ComposerOutcome {
+    let ComposerRow {
+        draft,
+        mention_state,
+        hint,
+        send_label,
+        send_enabled,
+        attach_enabled,
+        ctrl_enter,
+        users,
+        loading,
+        error,
+        request_focus,
+    } = row;
     let mut send_pressed = false;
     let mut attach_pressed = false;
     let mut mention_active = false;
@@ -317,7 +340,11 @@ pub fn composer_row_with_mentions(
         }
         send_pressed = send.clicked() || (response.has_focus() && ctrl_enter && send_enabled);
     });
-    ((send_pressed, attach_pressed), mention_active)
+    ComposerOutcome {
+        send: send_pressed,
+        attach: attach_pressed,
+        mention_active,
+    }
 }
 
 struct MentionQuery {
@@ -751,19 +778,22 @@ mod tests {
         };
         ctx.run_test_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
+                let mut mention_state = MentionInputState::default();
                 let _ = composer_row_with_mentions(
                     ui,
-                    &mut draft,
-                    "Write…",
-                    "Send",
-                    false,
-                    false,
-                    false,
-                    &[],
-                    false,
-                    None,
-                    &mut MentionInputState::default(),
-                    true,
+                    ComposerRow {
+                        draft: &mut draft,
+                        mention_state: &mut mention_state,
+                        hint: "Write…",
+                        send_label: "Send",
+                        send_enabled: false,
+                        attach_enabled: false,
+                        ctrl_enter: false,
+                        users: &[],
+                        loading: false,
+                        error: None,
+                        request_focus: true,
+                    },
                 );
             });
         });

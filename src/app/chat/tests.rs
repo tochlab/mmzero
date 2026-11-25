@@ -1,0 +1,1487 @@
+use super::menu::*;
+use super::message::*;
+use super::profile::*;
+use super::*;
+
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn attachment_composer_keys_distinguish_channels_and_threads() {
+        assert_eq!(channel_composer_key("channel"), "channel:channel");
+        assert_eq!(
+            thread_composer_key("channel", "root"),
+            "thread:channel:root"
+        );
+        assert_ne!(
+            channel_composer_key("channel"),
+            thread_composer_key("channel", "root")
+        );
+    }
+
+    #[test]
+    fn removing_one_attachment_preserves_the_others() {
+        let first = std::path::PathBuf::from("first.txt");
+        let second = std::path::PathBuf::from("second.txt");
+        let mut attachments = HashMap::from([(
+            "channel:one".to_owned(),
+            vec![first.clone(), second.clone()],
+        )]);
+
+        assert!(!remove_selected_files(
+            &mut attachments,
+            "channel:one",
+            &[first]
+        ));
+        assert_eq!(attachments["channel:one"], vec![second.clone()]);
+
+        assert!(remove_selected_files(
+            &mut attachments,
+            "channel:one",
+            &[second]
+        ));
+        assert!(!attachments.contains_key("channel:one"));
+    }
+
+    #[test]
+    fn merging_attachments_filters_non_files_dedupes_and_caps_the_list() {
+        let dir = std::env::temp_dir().join(format!(
+            "mmzero-attachment-test-{}-{:016x}",
+            std::process::id(),
+            crate::attachments::random_token()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = (0..MAX_ATTACHMENTS + 2)
+            .map(|index| {
+                let path = dir.join(format!("file-{index}.txt"));
+                std::fs::write(&path, b"x").unwrap();
+                path
+            })
+            .collect::<Vec<_>>();
+
+        let mut selected = Vec::new();
+        let (added, skipped) = merge_attachments(&mut selected, &paths);
+        assert_eq!(added, MAX_ATTACHMENTS);
+        assert_eq!(skipped, 2);
+
+        let (added, skipped) = merge_attachments(&mut selected, &[paths[0].clone(), dir.clone()]);
+        assert_eq!(added, 0);
+        assert_eq!(skipped, 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+use crate::mattermost::{CustomEmoji, Reaction, UserPresence};
+use crate::ui::TestContextExt;
+
+fn sample_post(reply_count: i64) -> Post {
+    Post {
+        id: "post-1".to_owned().into(),
+        user_id: "user-1".to_owned().into(),
+        channel_id: "channel-1".to_owned().into(),
+        message: "Hello".to_owned().into(),
+        create_at: 1_700_000_000_000,
+        root_id: String::new().into(),
+        reply_count,
+        is_pinned: false,
+        file_ids: Vec::new(),
+        metadata: crate::mattermost::PostMetadata::default(),
+        post_type: String::new(),
+        username: "Alice".to_owned().into(),
+    }
+}
+
+fn sample_profile() -> UserProfile {
+    UserProfile {
+        id: "user-1".to_owned(),
+        username: "alice".to_owned(),
+        author_name: "Alice Example".to_owned(),
+        first_name: "Alice".to_owned(),
+        last_name: "Example".to_owned(),
+        nickname: "Ali".to_owned(),
+        position: "Engineer".to_owned(),
+        email: "alice@example.org".to_owned(),
+        locale: "en".to_owned(),
+        roles: "system_user system_admin".to_owned(),
+        auth_service: "ldap".to_owned(),
+        create_at: 1_700_000_000_000,
+        update_at: 1_700_000_100_000,
+        delete_at: 0,
+        timezone: "Europe/Berlin".to_owned(),
+        status: Some(UserPresence {
+            status: "online".to_owned(),
+            manual: false,
+            last_activity_at: 1_700_000_200_000,
+            dnd_end_time: 0,
+        }),
+        custom_status: Some(CustomStatus {
+            emoji: "calendar".to_owned(),
+            text: "In a meeting".to_owned(),
+            expires_at: "2999-01-01T00:00:00Z".to_owned(),
+        }),
+    }
+}
+
+#[test]
+fn message_author_uses_the_prepared_full_name() {
+    let mut post = sample_post(0);
+    post.username = "Alice Example".to_owned().into();
+    let (texts, action, _) = message_frame(&egui::Context::default(), &post, true, Vec::new());
+
+    assert_eq!(action, MessageAction::None);
+    assert!(has_text(&texts, "Alice Example"));
+    assert!(!has_text(&texts, "Alice"));
+}
+
+#[test]
+fn message_author_uses_fallback_username_when_full_name_is_unavailable() {
+    let mut post = sample_post(0);
+    post.username = "alice-login".to_owned().into();
+    let (texts, _, _) = message_frame(&egui::Context::default(), &post, true, Vec::new());
+
+    assert!(has_text(&texts, "alice-login"));
+}
+
+type RenderedText = (String, egui::Pos2, egui::Vec2);
+
+fn raw_input(events: Vec<egui::Event>) -> egui::RawInput {
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(360.0, 220.0),
+        )),
+        ..Default::default()
+    };
+    input.events.extend(events);
+    input
+}
+
+fn collect_texts(shape: &egui::epaint::Shape, texts: &mut Vec<RenderedText>) {
+    match shape {
+        egui::epaint::Shape::Text(text) => {
+            texts.push((text.galley.text().to_owned(), text.pos, text.galley.size()))
+        }
+        egui::epaint::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_texts(shape, texts);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rendered_texts(output: &egui::FullOutput) -> Vec<RenderedText> {
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_texts(&clipped.shape, &mut texts);
+    }
+    texts
+}
+
+fn copied_text(output: &egui::FullOutput) -> Option<String> {
+    output
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+}
+
+fn has_text(texts: &[RenderedText], needle: &str) -> bool {
+    texts.iter().any(|(text, _, _)| text == needle)
+}
+
+fn text_rect(texts: &[RenderedText], needle: &str) -> egui::Rect {
+    texts
+        .iter()
+        .find(|(text, _, _)| text == needle)
+        .map(|(_, pos, size)| egui::Rect::from_min_size(*pos, *size))
+        .unwrap_or_else(|| panic!("{needle:?} was not rendered: {texts:?}"))
+}
+
+fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn secondary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn message_frame(
+    ctx: &egui::Context,
+    post: &Post,
+    can_open_thread: bool,
+    events: Vec<egui::Event>,
+) -> (Vec<RenderedText>, MessageAction, Option<String>) {
+    let mut images = ImageCache::default();
+    message_frame_with_images(ctx, post, can_open_thread, events, &mut images, true)
+}
+
+fn message_frame_with_images(
+    ctx: &egui::Context,
+    post: &Post,
+    can_open_thread: bool,
+    events: Vec<egui::Event>,
+    images: &mut ImageCache,
+    load_images: bool,
+) -> (Vec<RenderedText>, MessageAction, Option<String>) {
+    message_frame_with_custom(
+        ctx,
+        post,
+        can_open_thread,
+        events,
+        images,
+        load_images,
+        &CustomEmojiState::default(),
+    )
+}
+
+fn message_frame_with_custom(
+    ctx: &egui::Context,
+    post: &Post,
+    can_open_thread: bool,
+    events: Vec<egui::Event>,
+    images: &mut ImageCache,
+    load_images: bool,
+    custom_emoji: &CustomEmojiState,
+) -> (Vec<RenderedText>, MessageAction, Option<String>) {
+    ctx.add_plugin(SelectionCapture::new());
+    let mut markdown = MarkdownCache::default();
+    let mut emoji_textures = EmojiTextures::default();
+    let mut heights = HeightCache::default();
+    let mut caches = CardCaches {
+        images,
+        markdown: &mut markdown,
+        emoji_textures: &mut emoji_textures,
+        custom_emoji,
+        heights: &mut heights,
+    };
+    let mut card_context = CardContext {
+        current_user_id: Some("me"),
+        caches: &mut caches,
+        load_images,
+    };
+    let action = std::cell::RefCell::new(MessageAction::None);
+    let output = ctx.run_test_ui(raw_input(events), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            action.replace(message_card(
+                ui,
+                post,
+                can_open_thread,
+                false,
+                &mut card_context,
+            ));
+        });
+    });
+    (
+        rendered_texts(&output),
+        action.into_inner(),
+        copied_text(&output),
+    )
+}
+
+fn image_post() -> (Post, FileAttachment) {
+    let mut post = sample_post(0);
+    let file = FileAttachment {
+        id: "file-1".to_owned(),
+        name: "photo.jpg".to_owned(),
+        extension: "jpg".to_owned(),
+        mime_type: "image/jpeg".to_owned(),
+        size: 2048,
+        width: 800,
+        height: 600,
+        has_preview_image: true,
+    };
+    post.metadata.files.push(file.clone());
+    (post, file)
+}
+
+#[test]
+fn only_clicking_the_author_requests_a_profile() {
+    let ctx = egui::Context::default();
+    let post = sample_post(0);
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+    let pos = text_rect(&texts, "Alice").center();
+
+    let (_, hover_action, _) =
+        message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+    assert_eq!(hover_action, MessageAction::None);
+    let (_, action, _) = message_frame(
+        &ctx,
+        &post,
+        true,
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        matches!(action, MessageAction::OpenUserProfile { user_id, fallback_name, .. } if user_id == "user-1" && fallback_name == "Alice")
+    );
+}
+
+#[test]
+fn profile_popup_remains_open_while_pointer_moves_away() {
+    let ctx = egui::Context::default();
+    let popup_id = ctx
+        .viewport_id()
+        .root_ui_id()
+        .with_salt(egui::IdSalt::new("author-profile-popup"));
+    let anchor = egui::Rect::from_min_size(egui::pos2(80.0, 80.0), egui::vec2(70.0, 20.0));
+    let mut card = Some(ProfileCardState {
+        user_id: "u1".to_owned(),
+        anchor,
+        fallback_name: "Alice".to_owned(),
+        opened_frame: ctx.cumulative_frame_nr(),
+    });
+    let profiles = super::super::profiles::ProfileCache::default();
+    let mut input = raw_input(Vec::new());
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(500.0, 700.0),
+    ));
+    ctx.run_test_ui(input, |ctx| {
+        egui::Popup::open_id(ctx, popup_id);
+        show_test_profile_popup(ctx, &mut card, &profiles);
+    });
+    assert!(card.is_some());
+
+    let mut input = raw_input(vec![egui::Event::PointerMoved(egui::pos2(20.0, 20.0))]);
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(500.0, 700.0),
+    ));
+    ctx.run_test_ui(input, |ctx| {
+        show_test_profile_popup(ctx, &mut card, &profiles)
+    });
+    assert!(card.is_some());
+}
+
+#[test]
+fn profile_popup_closes_on_escape() {
+    let ctx = egui::Context::default();
+    let popup_id = ctx
+        .viewport_id()
+        .root_ui_id()
+        .with_salt(egui::IdSalt::new("author-profile-popup"));
+    let anchor = egui::Rect::from_min_size(egui::pos2(80.0, 80.0), egui::vec2(70.0, 20.0));
+    let mut card = Some(ProfileCardState {
+        user_id: "u1".to_owned(),
+        anchor,
+        fallback_name: "Alice".to_owned(),
+        opened_frame: ctx.cumulative_frame_nr(),
+    });
+    let profiles = super::super::profiles::ProfileCache::default();
+    let mut input = raw_input(Vec::new());
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(500.0, 700.0),
+    ));
+    ctx.run_test_ui(input, |ctx| {
+        egui::Popup::open_id(ctx, popup_id);
+        show_test_profile_popup(ctx, &mut card, &profiles);
+    });
+    let mut input = raw_input(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: Some(egui::Key::Escape),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(500.0, 700.0),
+    ));
+    ctx.run_test_ui(input, |ctx| {
+        show_test_profile_popup(ctx, &mut card, &profiles)
+    });
+    assert!(card.is_none());
+}
+
+#[test]
+fn profile_popup_closes_on_outside_click() {
+    let ctx = egui::Context::default();
+    let popup_id = ctx
+        .viewport_id()
+        .root_ui_id()
+        .with_salt(egui::IdSalt::new("author-profile-popup"));
+    let anchor = egui::Rect::from_min_size(egui::pos2(80.0, 80.0), egui::vec2(70.0, 20.0));
+    let mut card = Some(ProfileCardState {
+        user_id: "u1".to_owned(),
+        anchor,
+        fallback_name: "Alice".to_owned(),
+        opened_frame: ctx.cumulative_frame_nr(),
+    });
+    let profiles = super::super::profiles::ProfileCache::default();
+    let pos = egui::pos2(20.0, 20.0);
+    let mut input = raw_input(vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(500.0, 700.0),
+    ));
+    ctx.run_test_ui(input, |ctx| {
+        egui::Popup::open_id(ctx, popup_id);
+        show_test_profile_popup(ctx, &mut card, &profiles);
+    });
+    assert!(card.is_some());
+    let mut input = raw_input(vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(500.0, 700.0),
+    ));
+    ctx.run_test_ui(input, |ctx| {
+        show_test_profile_popup(ctx, &mut card, &profiles)
+    });
+    assert!(card.is_none());
+}
+
+fn show_test_profile_popup(
+    ctx: &egui::Context,
+    card: &mut Option<ProfileCardState>,
+    profiles: &super::super::profiles::ProfileCache,
+) {
+    let Some(state) = card.as_ref() else {
+        return;
+    };
+    let user_id = state.user_id.clone();
+    let name = state.fallback_name.clone();
+    let anchor = state.anchor;
+    let opened_frame = state.opened_frame;
+    let current_frame = ctx.cumulative_frame_nr();
+    let root_id = ctx.viewport_id().root_ui_id();
+    let layer_id = egui::LayerId::new(
+        egui::Order::Foreground,
+        root_id.with_salt(egui::IdSalt::new("profile-card-layer")),
+    );
+    let id = root_id.with_salt(egui::IdSalt::new("author-profile-popup"));
+    let mut images = ImageCache::default();
+    if let Some(popup) = egui::Popup::new(id, ctx.clone(), anchor, layer_id)
+        .open(true)
+        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+        .width(360.0)
+        .show(|ui| {
+            profile_card(
+                ui,
+                &user_id,
+                profiles.get(&user_id),
+                &name,
+                &mut images,
+                false,
+            )
+        })
+    {
+        if current_frame > opened_frame
+            && ctx.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            ..
+                        } if !popup.response.rect.contains(*pos)
+                    )
+                })
+            })
+        {
+            *card = None;
+        }
+    } else {
+        *card = None;
+    }
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        *card = None;
+    }
+}
+
+#[test]
+fn profile_card_shows_selected_profile_fields_without_presence_or_metadata() {
+    let ctx = egui::Context::default();
+    let profile = sample_profile();
+    let mut input = raw_input(Vec::new());
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(480.0, 700.0),
+    ));
+    let mut images = ImageCache::default();
+    let output = ctx.run_test_ui(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            profile_details(ui, &profile, &mut images, false);
+        });
+    });
+    let texts = rendered_texts(&output);
+    for expected in [
+        "Alice Example",
+        "@alice",
+        ":calendar: In a meeting",
+        "@alice",
+        "Alice Example",
+        "Ali",
+        "Engineer",
+        "alice@example.org",
+        "System administrator",
+        "Europe/Berlin",
+        "LDAP",
+    ] {
+        assert!(
+            has_text(&texts, expected),
+            "{expected:?} missing: {texts:?}"
+        );
+    }
+    for removed in [
+        "Online",
+        "Away",
+        "Offline",
+        "Do not disturb",
+        "Language",
+        "Account created",
+        "Profile updated",
+    ] {
+        assert!(!has_text(&texts, removed), "{removed:?} should be hidden");
+    }
+}
+
+#[test]
+fn an_image_attachment_reserves_a_placeholder() {
+    let ctx = egui::Context::default();
+    let (post, _) = image_post();
+    let (texts, action, _) = message_frame(&ctx, &post, true, Vec::new());
+    assert!(has_text(&texts, "Image"), "{texts:?}");
+    assert_eq!(action, MessageAction::None);
+}
+
+#[test]
+fn a_covered_conversation_does_not_start_image_loads() {
+    let ctx = egui::Context::default();
+    let (post, file) = image_post();
+    let mut images = ImageCache::default();
+    let key = ImageKey::preview(&file.id);
+    let (texts, action, _) =
+        message_frame_with_images(&ctx, &post, true, Vec::new(), &mut images, false);
+    assert!(has_text(&texts, "Image"), "{texts:?}");
+    assert_eq!(action, MessageAction::None);
+    assert!(
+        matches!(images.peek(&key), ImageSlot::Missing),
+        "an image behind the viewer was requested"
+    );
+}
+
+#[test]
+fn clicking_an_unloaded_image_placeholder_opens_the_viewer() {
+    let ctx = egui::Context::default();
+    let (post, file) = image_post();
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+    let pos = text_rect(&texts, "Image").center();
+    message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+    message_frame(&ctx, &post, true, vec![primary(pos, true)]);
+    let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(pos, false)]);
+    assert_eq!(action, MessageAction::OpenImage(file));
+}
+
+#[test]
+fn clicking_a_loading_placeholder_opens_the_viewer() {
+    let ctx = egui::Context::default();
+    let (post, file) = image_post();
+    let mut images = ImageCache::default();
+    let key = ImageKey::preview(&file.id);
+    assert!(images.request(key));
+    let (texts, _, _) = message_frame_with_images(&ctx, &post, true, Vec::new(), &mut images, true);
+    let pos = text_rect(&texts, "Loading image…").center();
+    message_frame_with_images(
+        &ctx,
+        &post,
+        true,
+        vec![egui::Event::PointerMoved(pos)],
+        &mut images,
+        true,
+    );
+    message_frame_with_images(
+        &ctx,
+        &post,
+        true,
+        vec![primary(pos, true)],
+        &mut images,
+        true,
+    );
+    let (_, action, _) = message_frame_with_images(
+        &ctx,
+        &post,
+        true,
+        vec![primary(pos, false)],
+        &mut images,
+        true,
+    );
+    assert_eq!(action, MessageAction::OpenImage(file));
+}
+
+#[test]
+fn clicking_a_failed_placeholder_opens_the_viewer_and_retries() {
+    let ctx = egui::Context::default();
+    let (post, file) = image_post();
+    let mut images = ImageCache::default();
+    let key = ImageKey::preview(&file.id);
+    assert!(images.request(key.clone()));
+    images.fail(key.clone());
+    let (texts, _, _) = message_frame_with_images(&ctx, &post, true, Vec::new(), &mut images, true);
+    let pos = text_rect(&texts, "Failed to load image").center();
+    message_frame_with_images(
+        &ctx,
+        &post,
+        true,
+        vec![egui::Event::PointerMoved(pos)],
+        &mut images,
+        true,
+    );
+    message_frame_with_images(
+        &ctx,
+        &post,
+        true,
+        vec![primary(pos, true)],
+        &mut images,
+        true,
+    );
+    let (_, action, _) = message_frame_with_images(
+        &ctx,
+        &post,
+        true,
+        vec![primary(pos, false)],
+        &mut images,
+        true,
+    );
+    assert_eq!(action, MessageAction::OpenImage(file));
+    assert!(
+        matches!(images.peek(&key), ImageSlot::Loading),
+        "the failed preview was not retried"
+    );
+}
+
+#[test]
+fn a_non_image_attachment_is_listed_with_its_size() {
+    let ctx = egui::Context::default();
+    let mut post = sample_post(0);
+    post.metadata.files.push(FileAttachment {
+        id: "file-1".to_owned(),
+        name: "report.pdf".to_owned(),
+        extension: "pdf".to_owned(),
+        mime_type: "application/pdf".to_owned(),
+        size: 2048,
+        ..FileAttachment::default()
+    });
+    let (texts, action, _) = message_frame(&ctx, &post, true, Vec::new());
+    assert!(
+        texts.iter().any(|(text, _, _)| text.contains("report.pdf")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|(text, _, _)| text.contains("2.0 KiB")),
+        "{texts:?}"
+    );
+    assert_eq!(action, MessageAction::None);
+}
+
+#[test]
+fn clicking_download_requests_the_non_image_attachment() {
+    let ctx = egui::Context::default();
+    let mut post = sample_post(0);
+    let file = FileAttachment {
+        id: "file-1".to_owned(),
+        name: "report.pdf".to_owned(),
+        extension: "pdf".to_owned(),
+        mime_type: "application/pdf".to_owned(),
+        size: 2048,
+        ..FileAttachment::default()
+    };
+    post.metadata.files.push(file.clone());
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+    let pos = text_rect(&texts, "Download").center();
+    message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+    message_frame(&ctx, &post, true, vec![primary(pos, true)]);
+    let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(pos, false)]);
+    assert_eq!(action, MessageAction::DownloadFile(file));
+}
+
+#[test]
+fn forced_bottom_scroll_reaches_the_latest_content() {
+    let ctx = egui::Context::default();
+    for frame in 0..3 {
+        let mut reached_latest = false;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_test_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let output = egui::ScrollArea::vertical()
+                    .id_salt("forced-bottom-test")
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .animated(false)
+                    .show(ui, |ui| {
+                        for index in 0..200 {
+                            ui.label(format!("message {index}"));
+                        }
+                        ui.scroll_to_cursor_animation(
+                            Some(egui::Align::BOTTOM),
+                            egui::style::ScrollAnimation::none(),
+                        );
+                    });
+                reached_latest = output.state.clamped_offset().y + output.inner_rect.height()
+                    >= output.content_size.y - 12.0;
+            });
+        });
+        assert!(
+            reached_latest,
+            "frame {frame}: scroll area did not reach the bottom"
+        );
+    }
+}
+
+#[test]
+fn thread_screen_composer_and_reply_controls_fit_first_frame() {
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 650.0));
+    let mut composer_rect = None;
+    let mut back_rect = None;
+    let mut draft = String::new();
+    let input = egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+    let _ = ctx.run_test_ui(input, |ctx| {
+        egui::Panel::bottom("thread-screen-test-composer")
+            .default_size(ui::composer_panel_height(ctx))
+            .show(ctx, |ui| {
+                let _ = ui::composer_row(ui, &mut draft, "Reply in thread…", "Reply", true, false);
+                composer_rect = Some(ui.min_rect());
+            });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                back_rect = Some(ui.button("← Back to channel").rect);
+            });
+            ui.separator();
+            ui.add_space(240.0);
+            let _ = ui.button("Show earlier replies");
+        });
+    });
+    assert!(screen.contains_rect(composer_rect.unwrap()));
+    assert!(screen.contains_rect(back_rect.unwrap()));
+}
+
+#[test]
+fn a_thread_with_replies_keeps_the_reply_count_button() {
+    let ctx = egui::Context::default();
+    let (texts, action, _) = message_frame(&ctx, &sample_post(3), true, Vec::new());
+    assert!(has_text(&texts, "3 replies"), "{texts:?}");
+    assert_eq!(action, MessageAction::None);
+}
+
+#[test]
+fn an_empty_thread_has_no_open_thread_button() {
+    let ctx = egui::Context::default();
+    let (texts, action, _) = message_frame(&ctx, &sample_post(0), true, Vec::new());
+    assert!(!has_text(&texts, "Open thread"), "{texts:?}");
+    assert_eq!(action, MessageAction::None);
+}
+
+#[test]
+fn right_clicking_the_message_text_requests_the_thread_menu() {
+    let ctx = egui::Context::default();
+    let post = sample_post(0);
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+    let pos = text_rect(&texts, "Hello").left_center();
+    message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+    message_frame(&ctx, &post, true, vec![secondary(pos, true)]);
+    let (_, action, _) = message_frame(&ctx, &post, true, vec![secondary(pos, false)]);
+    assert_eq!(
+        action,
+        MessageAction::ShowThreadMenu {
+            pos,
+            copy_text: None,
+            links: Vec::new(),
+            message: "Hello".to_owned(),
+            can_open_thread: true,
+            pinned: false,
+        }
+    );
+}
+
+#[test]
+fn a_reply_card_does_not_offer_open_thread_from_the_channel_context_menu() {
+    let ctx = egui::Context::default();
+    let mut post = sample_post(0);
+    post.root_id = "root-post".to_owned().into();
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+    let pos = text_rect(&texts, "Hello").center();
+    message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+    message_frame(&ctx, &post, true, vec![secondary(pos, true)]);
+    let (_, action, _) = message_frame(&ctx, &post, true, vec![secondary(pos, false)]);
+    let MessageAction::ShowThreadMenu {
+        can_open_thread, ..
+    } = action
+    else {
+        panic!("expected a message context menu");
+    };
+    assert!(!can_open_thread);
+}
+
+#[test]
+fn right_click_without_selection_or_link_offers_copy_message_for_replies() {
+    let ctx = egui::Context::default();
+    let post = sample_post(0);
+    let (texts, _, _) = message_frame(&ctx, &post, false, Vec::new());
+    let pos = text_rect(&texts, "Hello").center();
+    message_frame(&ctx, &post, false, vec![egui::Event::PointerMoved(pos)]);
+    message_frame(&ctx, &post, false, vec![secondary(pos, true)]);
+    let (_, action, _) = message_frame(&ctx, &post, false, vec![secondary(pos, false)]);
+    assert_eq!(
+        action,
+        MessageAction::ShowThreadMenu {
+            pos,
+            copy_text: None,
+            links: Vec::new(),
+            message: "Hello".to_owned(),
+            can_open_thread: false,
+            pinned: false,
+        }
+    );
+}
+
+#[test]
+fn right_clicking_a_hyperlink_requests_a_link_copy_menu() {
+    let ctx = egui::Context::default();
+    let mut post = sample_post(0);
+    post.message = "[Docs](https://example.com/docs)".to_owned().into();
+    let (texts, _, _) = message_frame(&ctx, &post, false, Vec::new());
+    let pos = text_rect(&texts, "Docs").center();
+    message_frame(&ctx, &post, false, vec![egui::Event::PointerMoved(pos)]);
+    message_frame(&ctx, &post, false, vec![secondary(pos, true)]);
+    let (_, action, _) = message_frame(&ctx, &post, false, vec![secondary(pos, false)]);
+    assert_eq!(
+        action,
+        MessageAction::ShowThreadMenu {
+            pos,
+            copy_text: None,
+            links: vec!["https://example.com/docs".to_owned()],
+            message: "[Docs](https://example.com/docs)".to_owned(),
+            can_open_thread: false,
+            pinned: false,
+        }
+    );
+}
+
+#[test]
+fn right_click_after_selecting_text_carries_only_that_selection() {
+    let ctx = egui::Context::default();
+    let post = sample_post(0);
+    let (texts, _, _) = message_frame(&ctx, &post, false, Vec::new());
+    let rect = text_rect(&texts, "Hello");
+    let from = rect.left_center() + egui::vec2(1.0, 0.0);
+    let to = rect.right_center() - egui::vec2(1.0, 0.0);
+    message_frame(&ctx, &post, false, vec![egui::Event::PointerMoved(from)]);
+    message_frame(&ctx, &post, false, vec![primary(from, true)]);
+    message_frame(&ctx, &post, false, vec![egui::Event::PointerMoved(to)]);
+    message_frame(&ctx, &post, false, vec![primary(to, false)]);
+    message_frame(&ctx, &post, false, vec![egui::Event::PointerMoved(to)]);
+    message_frame(&ctx, &post, false, vec![secondary(to, true)]);
+    let (_, action, _) = message_frame(&ctx, &post, false, vec![secondary(to, false)]);
+    assert_eq!(
+        action,
+        MessageAction::ShowThreadMenu {
+            pos: to,
+            copy_text: Some("Hello".to_owned()),
+            links: Vec::new(),
+            message: "Hello".to_owned(),
+            can_open_thread: false,
+            pinned: false,
+        }
+    );
+    let (_, _, copied) = message_frame(&ctx, &post, false, vec![egui::Event::Copy]);
+    assert_eq!(copied.as_deref(), Some("Hello"));
+}
+
+#[test]
+fn dragging_over_the_message_text_copies_the_selection() {
+    let ctx = egui::Context::default();
+    let post = sample_post(0);
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+    let rect = text_rect(&texts, "Hello");
+    let from = rect.left_center() + egui::vec2(1.0, 0.0);
+    let to = rect.right_center() - egui::vec2(1.0, 0.0);
+    message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(from)]);
+    message_frame(&ctx, &post, true, vec![primary(from, true)]);
+    message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(to)]);
+    message_frame(&ctx, &post, true, vec![primary(to, false)]);
+    let (_, _, copied) = message_frame(&ctx, &post, true, vec![egui::Event::Copy]);
+    assert_eq!(copied.as_deref(), Some("Hello"));
+}
+
+#[test]
+fn the_reply_count_button_opens_the_thread() {
+    let ctx = egui::Context::default();
+    let post = sample_post(3);
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+    let center = text_rect(&texts, "3 replies").center();
+    message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(center)]);
+    message_frame(&ctx, &post, true, vec![primary(center, true)]);
+    let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(center, false)]);
+    assert_eq!(action, MessageAction::OpenThread);
+}
+
+fn sample_menu() -> Option<ThreadMenu> {
+    Some(ThreadMenu {
+        post_id: "post-1".to_owned(),
+        channel_id: "channel-1".to_owned(),
+        view_thread_id: None,
+        copy_text: Some("Hello".to_owned()),
+        links: Vec::new(),
+        message: "Hello".to_owned(),
+        can_open_thread: true,
+        pinned: false,
+        pos: egui::pos2(80.0, 80.0),
+        fresh: true,
+    })
+}
+
+fn menu_frame(
+    ctx: &egui::Context,
+    menu: &mut Option<ThreadMenu>,
+    events: Vec<egui::Event>,
+) -> (Vec<RenderedText>, Option<ThreadMenuAction>, Option<String>) {
+    let mut opened = None;
+    let output = ctx.run_test_ui(raw_input(events), |ctx| {
+        opened = thread_context_menu(ctx, menu);
+    });
+    (rendered_texts(&output), opened, copied_text(&output))
+}
+
+fn open_menu(ctx: &egui::Context, menu: &mut Option<ThreadMenu>) -> Vec<RenderedText> {
+    menu_frame(ctx, menu, Vec::new());
+    menu_frame(ctx, menu, Vec::new()).0
+}
+
+#[test]
+fn reaction_chips_show_group_counts_and_toggle_the_users_own_reaction() {
+    let ctx = egui::Context::default();
+    let mut post = sample_post(0);
+    post.metadata.reactions = vec![
+        Reaction {
+            user_id: "me".into(),
+            post_id: "post-1".into(),
+            emoji_name: "smile".to_owned(),
+            create_at: 1,
+        },
+        Reaction {
+            user_id: "u2".into(),
+            post_id: "post-1".into(),
+            emoji_name: "smile".to_owned(),
+            create_at: 2,
+        },
+        Reaction {
+            user_id: "u2".into(),
+            post_id: "post-1".into(),
+            emoji_name: "+1".to_owned(),
+            create_at: 3,
+        },
+    ];
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+    assert!(has_text(&texts, "2"), "{texts:?}");
+    let pos = text_rect(&texts, "2").center();
+    message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+    message_frame(&ctx, &post, true, vec![primary(pos, true)]);
+    let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(pos, false)]);
+    assert_eq!(
+        action,
+        MessageAction::ToggleReaction {
+            post_id: "post-1".to_owned(),
+            emoji_name: "smile".to_owned(),
+            own: true,
+        }
+    );
+}
+
+#[test]
+fn custom_emoji_reactions_fall_back_to_text_and_toggle() {
+    let ctx = egui::Context::default();
+    let mut post = sample_post(0);
+    post.metadata.reactions = vec![Reaction {
+        user_id: "me".into(),
+        post_id: "post-1".into(),
+        emoji_name: "party_parrot".to_owned(),
+        create_at: 1,
+    }];
+    let mut custom = CustomEmojiState::default();
+    custom.add(CustomEmoji {
+        id: "emoji-1".into(),
+        name: "party_parrot".to_owned(),
+    });
+    let mut images = ImageCache::default();
+    let (texts, _, _) =
+        message_frame_with_custom(&ctx, &post, true, Vec::new(), &mut images, true, &custom);
+    assert!(has_text(&texts, ":party_parrot:"), "{texts:?}");
+
+    let pos = text_rect(&texts, ":party_parrot:").center();
+    message_frame_with_custom(
+        &ctx,
+        &post,
+        true,
+        vec![egui::Event::PointerMoved(pos)],
+        &mut images,
+        true,
+        &custom,
+    );
+    message_frame_with_custom(
+        &ctx,
+        &post,
+        true,
+        vec![primary(pos, true)],
+        &mut images,
+        true,
+        &custom,
+    );
+    let (_, action, _) = message_frame_with_custom(
+        &ctx,
+        &post,
+        true,
+        vec![primary(pos, false)],
+        &mut images,
+        true,
+        &custom,
+    );
+    assert_eq!(
+        action,
+        MessageAction::ToggleReaction {
+            post_id: "post-1".to_owned(),
+            emoji_name: "party_parrot".to_owned(),
+            own: true,
+        }
+    );
+}
+
+#[test]
+fn the_message_menu_opens_the_reaction_picker() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Add reaction"), "{texts:?}");
+
+    let center = text_rect(&texts, "Add reaction").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, opened, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert!(matches!(
+        opened,
+        Some(ThreadMenuAction::AddReaction(ref post_id)) if post_id == "post-1"
+    ));
+    assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
+fn the_message_menu_opens_the_thread() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Open thread"), "{texts:?}");
+    assert!(menu.is_some());
+
+    let center = text_rect(&texts, "Open thread").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, opened, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert!(matches!(
+        opened,
+        Some(ThreadMenuAction::OpenThread(ref post_id)) if post_id == "post-1"
+    ));
+    assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
+fn the_message_menu_copies_only_the_selected_text() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    menu.as_mut().unwrap().copy_text = Some("Hello".to_owned());
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Copy"), "{texts:?}");
+
+    let center = text_rect(&texts, "Copy").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, opened, copied) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert!(opened.is_none(), "copying must not open the thread");
+    assert_eq!(copied.as_deref(), Some("Hello"));
+    assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
+fn the_message_menu_pins_and_unpins_the_message() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Pin message"), "{texts:?}");
+    let center = text_rect(&texts, "Pin message").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, action, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert!(matches!(
+        action,
+        Some(ThreadMenuAction::SetPinned {
+            ref channel_id,
+            ref post_id,
+            pinned: true,
+        }) if channel_id == "channel-1" && post_id == "post-1"
+    ));
+    assert!(menu.is_none());
+
+    let mut menu = sample_menu();
+    menu.as_mut().unwrap().pinned = true;
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Unpin message"), "{texts:?}");
+    let center = text_rect(&texts, "Unpin message").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, action, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert!(matches!(
+        action,
+        Some(ThreadMenuAction::SetPinned { pinned: false, .. })
+    ));
+}
+#[test]
+fn thread_message_menu_allows_copy_without_open_thread() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    menu.as_mut().unwrap().copy_text = None;
+    menu.as_mut().unwrap().can_open_thread = false;
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(!has_text(&texts, "Open thread"), "{texts:?}");
+    assert!(has_text(&texts, "Copy message"), "{texts:?}");
+
+    let center = text_rect(&texts, "Copy message").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, opened, copied) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert!(opened.is_none());
+    assert_eq!(copied.as_deref(), Some("Hello"));
+    assert!(menu.is_none());
+}
+
+#[test]
+fn message_menu_labels_the_fallback_as_copy_message() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    menu.as_mut().unwrap().copy_text = None;
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Copy message"), "{texts:?}");
+    assert!(menu.is_some());
+}
+
+#[test]
+fn message_menu_copies_a_single_link_instead_of_selected_text() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    menu.as_mut().unwrap().links = vec!["https://example.com/path".to_owned()];
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Copy link"), "{texts:?}");
+
+    let center = text_rect(&texts, "Copy link").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, _, copied) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert_eq!(copied.as_deref(), Some("https://example.com/path"));
+}
+
+#[test]
+fn message_menu_lists_multiple_links() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    let state = menu.as_mut().unwrap();
+    state.copy_text = None;
+    state.links = vec![
+        "https://one.test/a".to_owned(),
+        "https://two.test/b".to_owned(),
+    ];
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Copy link"), "{texts:?}");
+
+    let center = text_rect(&texts, "Copy link").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (texts, _, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    let texts = if has_text(&texts, "https://one.test/a") {
+        texts
+    } else {
+        menu_frame(&ctx, &mut menu, Vec::new()).0
+    };
+    assert!(has_text(&texts, "https://one.test/a"), "{texts:?}");
+    assert!(has_text(&texts, "https://two.test/b"), "{texts:?}");
+
+    let item = text_rect(&texts, "https://one.test/a").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(item)]);
+    menu_frame(&ctx, &mut menu, vec![primary(item, true)]);
+    let (_, _, copied) = menu_frame(&ctx, &mut menu, vec![primary(item, false)]);
+    assert_eq!(copied.as_deref(), Some("https://one.test/a"));
+}
+
+#[test]
+fn the_message_menu_stays_open_until_it_is_dismissed() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    let texts = open_menu(&ctx, &mut menu);
+    let outside = text_rect(&texts, "Open thread").left_top() - egui::vec2(40.0, 40.0);
+
+    menu_frame(&ctx, &mut menu, Vec::new());
+    assert!(menu.is_some());
+
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(outside)]);
+    menu_frame(&ctx, &mut menu, vec![primary(outside, true)]);
+    menu_frame(&ctx, &mut menu, vec![primary(outside, false)]);
+    assert!(menu.is_none(), "a click outside must close the menu");
+}
+
+#[test]
+fn the_message_menu_closes_on_secondary_click_outside() {
+    let ctx = egui::Context::default();
+    ctx.add_plugin(SelectionCapture::new());
+    let mut menu = sample_menu();
+    let texts = open_menu(&ctx, &mut menu);
+    let outside = text_rect(&texts, "Open thread").left_top() - egui::vec2(40.0, 40.0);
+
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(outside)]);
+    menu_frame(&ctx, &mut menu, vec![secondary(outside, true)]);
+    menu_frame(&ctx, &mut menu, vec![secondary(outside, false)]);
+
+    assert!(menu.is_none(), "a right click outside must close the menu");
+}
+
+#[test]
+fn a_thread_menu_is_dismissed_when_its_thread_is_closed() {
+    let mut menu = sample_menu();
+    menu.as_mut().unwrap().view_thread_id = Some("thread-1".to_owned());
+    let current = menu.as_ref().unwrap();
+    assert!(menu_matches_view(
+        current,
+        Some("channel-1"),
+        Some("thread-1")
+    ));
+
+    if menu
+        .as_ref()
+        .is_some_and(|menu| !menu_matches_view(menu, Some("channel-1"), None))
+    {
+        menu = None;
+    }
+    assert!(menu.is_none());
+}
+
+#[test]
+fn the_message_menu_closes_on_escape() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    menu_frame(&ctx, &mut menu, Vec::new());
+    let (_, opened, _) = menu_frame(
+        &ctx,
+        &mut menu,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(opened.is_none());
+    assert!(menu.is_none(), "Escape must close the menu");
+}
+
+fn many_posts(count: usize) -> Vec<Post> {
+    (0..count)
+        .map(|i| {
+            let mut post = sample_post(0);
+            post.id = format!("post-{i}").into();
+            post.message = format!("message {i}").into();
+            post
+        })
+        .collect()
+}
+
+fn render_cull_frame(
+    posts: &[Post],
+    images: &mut ImageCache,
+    markdown: &mut MarkdownCache,
+    heights: &mut HeightCache,
+    scroll_anchor: Option<&str>,
+) -> (Vec<RenderedText>, f32) {
+    let ctx = egui::Context::default();
+    let content_height = std::cell::Cell::new(0.0);
+    let mut emoji_textures = EmojiTextures::default();
+    let custom_emoji = CustomEmojiState::default();
+    let output = ctx.run_test_ui(raw_input(Vec::new()), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let output = egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let font_size = ui
+                        .style()
+                        .text_styles
+                        .get(&egui::TextStyle::Body)
+                        .map(|font_id| font_id.size)
+                        .unwrap_or(12.0);
+                    heights.prepare(
+                        ui.clip_rect().width(),
+                        font_size,
+                        ui.ctx().pixels_per_point(),
+                    );
+                    let mut caches = CardCaches {
+                        images,
+                        markdown,
+                        emoji_textures: &mut emoji_textures,
+                        custom_emoji: &custom_emoji,
+                        heights,
+                    };
+                    let mut card_context = CardContext {
+                        current_user_id: None,
+                        caches: &mut caches,
+                        load_images: true,
+                    };
+                    for post in posts {
+                        draw_or_cull_card(
+                            ui,
+                            post,
+                            true,
+                            false,
+                            &mut card_context,
+                            false,
+                            scroll_anchor == Some(post.id.as_str()),
+                        );
+                    }
+                });
+            content_height.set(output.content_size.y);
+        });
+    });
+    (rendered_texts(&output), content_height.get())
+}
+
+#[test]
+fn culling_preserves_content_height_and_hides_offscreen_cards() {
+    let posts = many_posts(400);
+    let mut images = ImageCache::default();
+    let mut markdown = MarkdownCache::default();
+    let mut heights = HeightCache::default();
+
+    cull_stats::reset();
+    let (_, first_height) =
+        render_cull_frame(&posts, &mut images, &mut markdown, &mut heights, None);
+    let first_drawn = cull_stats::drawn();
+    assert!(
+        first_drawn >= 400,
+        "the first frame draws every card, drawn={first_drawn}"
+    );
+
+    cull_stats::reset();
+    let (_, second_height) =
+        render_cull_frame(&posts, &mut images, &mut markdown, &mut heights, None);
+    let second_drawn = cull_stats::drawn();
+    let second_culled = cull_stats::culled();
+    assert!(
+        second_drawn < first_drawn && second_culled > 0,
+        "off-screen cards must be culled, drawn={second_drawn} culled={second_culled}"
+    );
+    assert!(
+        (first_height - second_height).abs() < 0.5,
+        "culling must not change the content height: {first_height} vs {second_height}"
+    );
+}
+
+#[test]
+fn the_scroll_anchor_card_is_never_culled() {
+    let posts = many_posts(400);
+    let mut images = ImageCache::default();
+    let mut markdown = MarkdownCache::default();
+    let mut heights = HeightCache::default();
+
+    render_cull_frame(&posts, &mut images, &mut markdown, &mut heights, None);
+
+    cull_stats::reset();
+    render_cull_frame(
+        &posts,
+        &mut images,
+        &mut markdown,
+        &mut heights,
+        Some("post-399"),
+    );
+    let culled = cull_stats::culled();
+    let drawn = cull_stats::drawn();
+    assert!(culled > 0, "other off-screen cards are still culled");
+
+    assert!(drawn >= 1, "the anchor card must be drawn, drawn={drawn}");
+}
+
+#[test]
+fn height_cache_invalidates_on_message_and_layout_change() {
+    let mut heights = HeightCache::default();
+    heights.prepare(400.0, 12.0, 1.0);
+    heights.insert("p".to_owned(), 1, 40.0);
+    assert_eq!(heights.get("p", 1), Some(40.0));
+    assert_eq!(heights.get("p", 2), None, "an edited message re-measures");
+
+    heights.prepare(401.0, 12.0, 1.0);
+    assert_eq!(heights.get("p", 1), None);
+
+    heights.insert("p".to_owned(), 1, 40.0);
+    heights.prepare(401.0, 14.0, 1.0);
+    assert_eq!(heights.get("p", 1), None);
+}

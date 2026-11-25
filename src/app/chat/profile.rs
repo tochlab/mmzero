@@ -1,0 +1,298 @@
+use super::*;
+
+pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
+    if app.profile_card.is_none() {
+        return;
+    }
+    let esc = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if esc {
+        app.profile_card = None;
+        return;
+    }
+
+    let card_state = app.profile_card.as_ref().expect("checked above");
+    let user_id = card_state.user_id.clone();
+    let anchor = card_state.anchor;
+    let fallback_name = card_state.fallback_name.clone();
+    let opened_frame = card_state.opened_frame;
+    let current_frame = ctx.cumulative_frame_nr();
+    let entry = app.profiles.get(&user_id);
+    let load_images = app.image_viewer.is_none();
+    let images = &mut app.images;
+    let close_clicked = std::cell::Cell::new(false);
+    let open_direct_chat = std::cell::Cell::new(false);
+    let root_id = ctx.viewport_id().root_ui_id();
+    let layer_id = egui::LayerId::new(
+        egui::Order::Foreground,
+        root_id.with_salt(egui::IdSalt::new("profile-card-layer")),
+    );
+    let popup_id = root_id.with_salt(egui::IdSalt::new("author-profile-popup"));
+    if let Some(popup) = egui::Popup::new(popup_id, ctx.clone(), anchor, layer_id)
+        .open(true)
+        .align(egui::RectAlign::TOP_START)
+        .align_alternatives(&[egui::RectAlign::BOTTOM_START, egui::RectAlign::TOP_END])
+        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+        .width(360.0)
+        .show(|ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(520.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        profile_card(ui, &user_id, entry, &fallback_name, images, load_images)
+                    });
+                ui.horizontal(|ui| {
+                    if user_id != app.state.current_user_id().unwrap_or_default()
+                        && ui.button("Direct chat").clicked()
+                    {
+                        open_direct_chat.set(true);
+                    }
+                    if ui.button("Close").clicked() {
+                        close_clicked.set(true);
+                    }
+                });
+            });
+        })
+    {
+        if open_direct_chat.get() {
+            app.profile_card = None;
+            let author_name = match entry {
+                Some(ProfileEntry::Loaded(profile)) => profile.author_name.clone(),
+                _ => fallback_name,
+            };
+            app.open_direct_chat(user_id, author_name);
+            return;
+        }
+        let pointer_clicked_outside = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    } if !popup.response.rect.contains(*pos)
+                )
+            })
+        });
+        if close_clicked.get() || (pointer_clicked_outside && current_frame > opened_frame) {
+            app.profile_card = None;
+        }
+    } else {
+        app.profile_card = None;
+    }
+}
+
+pub(super) fn profile_card(
+    ui: &mut egui::Ui,
+    user_id: &str,
+    entry: Option<&ProfileEntry>,
+    fallback_name: &str,
+    images: &mut ImageCache,
+    load_images: bool,
+) {
+    ui.set_max_width(360.0);
+    match entry {
+        Some(ProfileEntry::Loaded(profile)) => {
+            profile_details(ui, profile, images, load_images);
+        }
+        Some(ProfileEntry::Failed { .. }) => {
+            ui.horizontal_top(|ui| {
+                avatar::user_avatar(
+                    ui,
+                    user_id,
+                    fallback_name,
+                    avatar::PROFILE_SIZE,
+                    images,
+                    load_images,
+                );
+                ui.vertical(|ui| {
+                    ui.strong(fallback_name);
+                    ui.colored_label(ui.visuals().error_fg_color, "Could not load profile");
+                });
+            });
+        }
+        Some(ProfileEntry::Loading) | None => {
+            ui.horizontal_top(|ui| {
+                avatar::user_avatar(
+                    ui,
+                    user_id,
+                    fallback_name,
+                    avatar::PROFILE_SIZE,
+                    images,
+                    load_images,
+                );
+                ui.vertical(|ui| {
+                    ui.strong(fallback_name);
+                    ui.weak("Loading profile…");
+                });
+            });
+        }
+    }
+}
+
+pub(super) fn profile_details(
+    ui: &mut egui::Ui,
+    profile: &UserProfile,
+    images: &mut ImageCache,
+    load_images: bool,
+) {
+    ui.horizontal_top(|ui| {
+        avatar::user_avatar(
+            ui,
+            &profile.id,
+            &profile.author_name,
+            avatar::PROFILE_SIZE,
+            images,
+            load_images,
+        );
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(&profile.author_name)
+                        .strong()
+                        .size(16.0),
+                );
+                if !profile.username.is_empty() && profile.author_name != profile.username {
+                    ui.label(egui::RichText::new(format!("@{}", profile.username)).weak());
+                }
+            });
+            if profile.delete_at > 0 {
+                ui.colored_label(ui.visuals().warn_fg_color, "Deactivated account");
+            }
+            if let Some(custom) = &profile.custom_status
+                && custom_status_is_active(custom)
+            {
+                let text = custom_status_text(custom);
+                if !text.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(text);
+                        if let Some(expires) = custom_status_expiry(custom) {
+                            ui.weak(format!("until {expires}"));
+                        }
+                    });
+                }
+            }
+        });
+    });
+    ui.add_space(4.0);
+    egui::Grid::new(ui.scope_id().with("user-profile-fields"))
+        .num_columns(2)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            if !profile.username.is_empty() {
+                profile_field(ui, "Username", format!("@{}", profile.username));
+            }
+            let full_name = format!("{} {}", profile.first_name.trim(), profile.last_name.trim());
+            if !full_name.trim().is_empty() {
+                profile_field(ui, "Full name", full_name.trim());
+            }
+            if !profile.nickname.trim().is_empty() {
+                profile_field(ui, "Nickname", profile.nickname.trim());
+            }
+            if !profile.position.trim().is_empty() {
+                profile_field(ui, "Position", profile.position.trim());
+            }
+            if !profile.email.trim().is_empty() {
+                profile_field(ui, "Email", profile.email.trim());
+            }
+            if let Some(roles) = role_label(&profile.roles) {
+                profile_field(ui, "Roles", roles);
+            }
+            if !profile.timezone.trim().is_empty() {
+                profile_field(ui, "Time zone", profile.timezone.trim());
+            }
+            if let Some(service) = auth_service_label(&profile.auth_service) {
+                profile_field(ui, "Sign-in", service);
+            }
+            if let Some(status) = &profile.status
+                && status.last_activity_at > 0
+            {
+                profile_field(
+                    ui,
+                    "Last activity",
+                    display::format_full_local(status.last_activity_at),
+                );
+            }
+        });
+}
+
+fn profile_field(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
+    ui.label(egui::RichText::new(label).weak());
+    ui.add(egui::Label::new(value.into()).wrap());
+    ui.end_row();
+}
+
+fn role_label(roles: &str) -> Option<String> {
+    let roles = roles.split_whitespace().collect::<Vec<_>>();
+    if roles.is_empty() {
+        return None;
+    }
+    let mut labels = Vec::new();
+    if roles.contains(&"system_admin") {
+        labels.push("System administrator");
+    }
+    if roles.contains(&"team_admin") {
+        labels.push("Team administrator");
+    }
+    if labels.is_empty() {
+        if roles.contains(&"system_user") {
+            labels.push("Member");
+        } else {
+            return Some(roles.join(", "));
+        }
+    }
+    Some(labels.join(", "))
+}
+
+fn auth_service_label(service: &str) -> Option<&str> {
+    let service = service.trim();
+    if service.is_empty() {
+        return None;
+    }
+    Some(match service.to_ascii_lowercase().as_str() {
+        "email" => "Email and password",
+        "gitlab" => "GitLab",
+        "ldap" => "LDAP",
+        "saml" => "SAML",
+        "openid" => "OpenID Connect",
+        "oauth" => "OAuth",
+        _ => service,
+    })
+}
+
+fn custom_status_is_active(custom: &CustomStatus) -> bool {
+    custom_status_expiry_at(custom).is_none_or(|expires_at| expires_at > chrono::Utc::now())
+}
+
+fn custom_status_expiry(custom: &CustomStatus) -> Option<String> {
+    custom_status_expiry_at(custom)
+        .map(|expires_at| display::format_full_local(expires_at.timestamp_millis()))
+}
+
+fn custom_status_expiry_at(custom: &CustomStatus) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    let expires_at = custom.expires_at.trim();
+    if expires_at.is_empty() {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(expires_at).ok()
+}
+
+fn custom_status_text(custom: &CustomStatus) -> String {
+    let emoji = custom.emoji.trim();
+    let emoji = if !emoji.is_empty()
+        && emoji.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        }) {
+        format!(":{emoji}:")
+    } else {
+        emoji.to_owned()
+    };
+    match (emoji.is_empty(), custom.text.trim().is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => custom.text.trim().to_owned(),
+        (false, true) => emoji,
+        (false, false) => format!("{emoji} {}", custom.text.trim()),
+    }
+}

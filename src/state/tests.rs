@@ -82,13 +82,13 @@ fn created_channels_are_added_once_and_replace_existing_entries() {
 }
 
 fn unread_with_thread(thread_unread: bool) -> UiEvent {
-    UiEvent::UnreadRefreshed(Ok((
-        0,
-        UnreadSnapshot {
+    UiEvent::UnreadRefreshed {
+        generation: 0,
+        result: Ok(UnreadSnapshot {
             thread_unread: Some(thread_unread),
             ..UnreadSnapshot::default()
-        },
-    )))
+        }),
+    }
 }
 #[test]
 fn server_unread_snapshot_is_not_wiped_and_prunes_unknown_channels() {
@@ -221,7 +221,11 @@ fn history_is_capped_and_stops_offering_older_pages() {
     state.prepend_older_posts(older);
     assert_eq!(state.posts.posts.len(), MAX_HISTORY_POSTS);
     assert!(!state.posts.can_load_older);
-    assert!(state.status.contains("limit"));
+    assert!(
+        state
+            .notice_text()
+            .is_some_and(|text| text.contains("limit"))
+    );
 }
 #[test]
 fn history_text_budget_keeps_the_newest_posts() {
@@ -1005,7 +1009,11 @@ fn failed_read_mark_is_not_retried_for_the_same_post() {
             message: "temporary failure".to_owned(),
         },
     });
-    assert!(state.status.contains("temporary failure"));
+    assert!(
+        state
+            .notice_text()
+            .is_some_and(|text| text.contains("temporary failure"))
+    );
     assert!(state.mark_current_channel_read().is_none());
 }
 #[test]
@@ -1114,22 +1122,29 @@ fn login_falls_back_to_the_first_team_when_the_saved_one_is_gone() {
 fn unauthorized_error_resets_session_and_requests_stop() {
     let mut state = state_with_channels();
     state.api = None;
-    let actions = state.apply_event(UiEvent::PostsLoaded(Err(ApiError::Unauthorized)));
+    let actions = state.apply_event(UiEvent::PostsLoaded {
+        generation: state.data_generation,
+        result: Err(ApiError::Unauthorized),
+    });
     assert_eq!(actions, vec![Action::ExpireSession]);
-    assert!(state.status.contains("expired"));
+    assert!(
+        state
+            .notice_text()
+            .is_some_and(|text| text.contains("expired"))
+    );
     assert!(state.channels.is_empty());
 }
 #[test]
 fn stale_generation_is_ignored() {
     let mut state = state_with_channels();
     state.data_generation = 5;
-    state.apply_event(UiEvent::PostsLoaded(Ok((
-        4,
-        PostsPage {
+    state.apply_event(UiEvent::PostsLoaded {
+        generation: 4,
+        result: Ok(PostsPage {
             posts: vec![post("stale", "a", 1)],
             has_older: false,
-        },
-    ))));
+        }),
+    });
     assert!(state.posts.posts.is_empty());
 }
 #[test]
@@ -1323,16 +1338,16 @@ fn loaded_history_supplies_official_recent_activity_correction_including_system_
     state.set_channels(vec![channel("a", 100), channel("b", 70)]);
     state.selected_channel = Some("a".to_owned());
     let generation = state.data_generation;
-    state.apply_event(UiEvent::PostsLoaded(Ok((
+    state.apply_event(UiEvent::PostsLoaded {
         generation,
-        PostsPage {
+        result: Ok(PostsPage {
             posts: vec![
                 post("human", "a", 50),
                 system_post("presence", "a", 100, "system_join_channel"),
             ],
             has_older: false,
-        },
-    ))));
+        }),
+    });
     assert_eq!(
         state
             .channels
@@ -1365,13 +1380,13 @@ fn loaded_history_does_not_roll_back_a_confirmed_realtime_time() {
     }
     state.selected_channel = Some("a".to_owned());
     let generation = state.data_generation;
-    state.apply_event(UiEvent::PostsLoaded(Ok((
+    state.apply_event(UiEvent::PostsLoaded {
         generation,
-        PostsPage {
+        result: Ok(PostsPage {
             posts: vec![post("older", "a", 100)],
             has_older: false,
-        },
-    ))));
+        }),
+    });
     assert_eq!(
         state
             .channels
@@ -1423,11 +1438,10 @@ fn navigation_preserves_open_channel_and_drops_unknown_selection() {
     let mut state = state_with_channels();
     state.navigation_generation = 2;
     state.selected_channel = Some("a".to_owned());
-    state.apply_event(UiEvent::NavigationLoaded(Ok((
-        2,
-        vec![channel("b", 1)],
-        vec![channel("dm", 2)],
-    ))));
+    state.apply_event(UiEvent::NavigationLoaded {
+        generation: 2,
+        result: Ok((vec![channel("b", 1)], vec![channel("dm", 2)])),
+    });
     assert!(state.selected_channel.is_none());
     assert_eq!(state.channel_label("b"), "b");
 }
@@ -1499,11 +1513,11 @@ fn loading_a_thread_requests_scrolling_the_panel_not_the_channel() {
         posts: vec![reply("r", "root", 2)],
         has_older: false,
     };
-    state.apply_event(UiEvent::ThreadLoaded(Ok((
+    state.apply_event(UiEvent::ThreadLoaded {
         generation,
-        "root".to_owned(),
-        page,
-    ))));
+        root_id: "root".to_owned(),
+        result: Ok(page),
+    });
     assert_eq!(state.thread.thread_posts.len(), 1);
     assert!(state.thread.thread_jump_to_latest);
     assert!(!state.posts.jump_to_latest);
@@ -1524,27 +1538,27 @@ fn thread_pages_reset_and_append_without_duplicates() {
     let mut state = state_with_channels();
     let (generation, before) = state.begin_threads_load(true).unwrap();
     assert!(before.is_none());
-    state.apply_event(UiEvent::ThreadsLoaded(Ok((
+    state.apply_event(UiEvent::ThreadsLoaded {
         generation,
-        true,
-        ThreadsPage {
+        reset: true,
+        result: Ok(ThreadsPage {
             threads: vec![user_thread("t1", "a", 10), user_thread("t2", "a", 20)],
             total: 3,
-        },
-    ))));
+        }),
+    });
     assert_eq!(state.threads.threads.len(), 2);
     assert!(state.threads.threads_loaded);
     assert!(state.threads.threads_has_more);
     let (generation, before) = state.begin_threads_load(false).unwrap();
     assert_eq!(before.as_deref(), Some("t2"));
-    state.apply_event(UiEvent::ThreadsLoaded(Ok((
+    state.apply_event(UiEvent::ThreadsLoaded {
         generation,
-        false,
-        ThreadsPage {
+        reset: false,
+        result: Ok(ThreadsPage {
             threads: vec![user_thread("t2", "a", 20), user_thread("t3", "a", 30)],
             total: 3,
-        },
-    ))));
+        }),
+    });
     assert_eq!(state.threads.threads.len(), 3);
     assert!(!state.threads.threads_has_more);
 }
@@ -1571,14 +1585,14 @@ fn channel_opened_thread_without_membership_is_not_marked_read() {
     state.threads.threads_loaded = true;
     state.selected_channel = Some("a".to_owned());
     let generation = state.prepare_load_thread("root".to_owned());
-    state.apply_event(UiEvent::ThreadLoaded(Ok((
+    state.apply_event(UiEvent::ThreadLoaded {
         generation,
-        "root".to_owned(),
-        ThreadPage {
+        root_id: "root".to_owned(),
+        result: Ok(ThreadPage {
             posts: vec![reply("r", "root", 2)],
             has_older: false,
-        },
-    ))));
+        }),
+    });
     assert!(state.mark_current_thread_read().is_none());
 }
 #[test]
@@ -1586,23 +1600,27 @@ fn thread_read_is_attempted_while_the_followed_list_is_unknown() {
     let mut state = state_with_channels();
     state.selected_channel = Some("a".to_owned());
     let generation = state.prepare_load_thread("root".to_owned());
-    state.apply_event(UiEvent::ThreadLoaded(Ok((
+    state.apply_event(UiEvent::ThreadLoaded {
         generation,
-        "root".to_owned(),
-        ThreadPage {
+        root_id: "root".to_owned(),
+        result: Ok(ThreadPage {
             posts: vec![reply("r", "root", 2)],
             has_older: false,
-        },
-    ))));
+        }),
+    });
     assert!(state.mark_current_thread_read().is_some());
 }
 #[test]
 fn thread_read_is_attempted_after_a_failed_threads_load() {
     let mut state = state_with_channels();
-    state.apply_event(UiEvent::ThreadsLoaded(Err(ApiError::Server {
-        status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-        message: "temporary failure".to_owned(),
-    })));
+    state.apply_event(UiEvent::ThreadsLoaded {
+        generation: state.threads.threads_generation,
+        reset: true,
+        result: Err(ApiError::Server {
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            message: "temporary failure".to_owned(),
+        }),
+    });
     assert!(state.threads.threads_loaded);
     assert!(state.threads.threads_load_failed);
     state.select_thread(user_thread("root", "a", 20));
@@ -1720,14 +1738,14 @@ fn complete_threads_reload_does_not_clear_the_signal_without_a_server_answer() {
     let mut read_thread = user_thread("t1", "a", 10);
     read_thread.unread_replies = 0;
     let (generation, _) = state.begin_threads_load(true).unwrap();
-    state.apply_event(UiEvent::ThreadsLoaded(Ok((
+    state.apply_event(UiEvent::ThreadsLoaded {
         generation,
-        true,
-        ThreadsPage {
+        reset: true,
+        result: Ok(ThreadsPage {
             threads: vec![read_thread],
             total: 1,
-        },
-    ))));
+        }),
+    });
     assert!(state.threads.threads_loaded);
     assert!(!state.threads.threads_has_more);
 
@@ -1743,14 +1761,14 @@ fn incomplete_threads_reload_leaves_the_tray_signal_with_the_server() {
     let mut state = state_with_channels();
     state.threads.tray_signal = TraySignal::Unread;
     let (generation, _) = state.begin_threads_load(true).unwrap();
-    state.apply_event(UiEvent::ThreadsLoaded(Ok((
+    state.apply_event(UiEvent::ThreadsLoaded {
         generation,
-        true,
-        ThreadsPage {
+        reset: true,
+        result: Ok(ThreadsPage {
             threads: vec![],
             total: 5,
-        },
-    ))));
+        }),
+    });
 
     state.threads.tray_signal = TraySignal::Read;
     assert!(!state.tray_has_unread());
@@ -1778,14 +1796,14 @@ fn stale_threads_snapshot_does_not_resurrect_a_read_thread() {
     });
 
     let (generation, _) = state.begin_threads_load(true).unwrap();
-    state.apply_event(UiEvent::ThreadsLoaded(Ok((
+    state.apply_event(UiEvent::ThreadsLoaded {
         generation,
-        true,
-        ThreadsPage {
+        reset: true,
+        result: Ok(ThreadsPage {
             threads: vec![user_thread("t1", "a", 20)],
             total: 1,
-        },
-    ))));
+        }),
+    });
     assert!(
         !state.threads.threads[0].is_unread(),
         "a stale unread snapshot must not resurrect a thread already read locally"
@@ -1826,10 +1844,16 @@ fn tray_poll_answer_sets_the_signal_and_stale_answers_are_dropped() {
 
     let generation = state.begin_tray_threads_refresh();
     assert_eq!(generation, 1);
-    let actions = state.apply_event(UiEvent::TrayThreadsUnread(Ok((0, false))));
+    let actions = state.apply_event(UiEvent::TrayThreadsUnread {
+        generation: 0,
+        result: Ok(false),
+    });
     assert!(actions.is_empty());
     assert_eq!(state.threads.tray_signal, TraySignal::Unread);
-    let actions = state.apply_event(UiEvent::TrayThreadsUnread(Ok((generation, false))));
+    let actions = state.apply_event(UiEvent::TrayThreadsUnread {
+        generation,
+        result: Ok(false),
+    });
     assert!(actions.is_empty());
     assert_eq!(state.threads.tray_signal, TraySignal::Read);
 }
@@ -1839,17 +1863,26 @@ fn tray_poll_failure_keeps_the_previous_signal_but_unauthorized_expires() {
     state.threads.tray_signal = TraySignal::Unread;
     state.api = Some(crate::mattermost::ApiClient::new("https://example.org").unwrap());
     let generation = state.begin_tray_threads_refresh();
-    let actions = state.apply_event(UiEvent::TrayThreadsUnread(Err(ApiError::Server {
-        status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-        message: "boom".to_owned(),
-    })));
+    let actions = state.apply_event(UiEvent::TrayThreadsUnread {
+        generation,
+        result: Err(ApiError::Server {
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            message: "boom".to_owned(),
+        }),
+    });
     assert!(actions.is_empty());
     assert_eq!(state.threads.tray_signal, TraySignal::Unread);
-    let actions = state.apply_event(UiEvent::TrayThreadsUnread(Ok((generation, false))));
+    let actions = state.apply_event(UiEvent::TrayThreadsUnread {
+        generation,
+        result: Ok(false),
+    });
     assert!(actions.is_empty());
     assert_eq!(state.threads.tray_signal, TraySignal::Read);
 
-    let actions = state.apply_event(UiEvent::TrayThreadsUnread(Err(ApiError::Unauthorized)));
+    let actions = state.apply_event(UiEvent::TrayThreadsUnread {
+        generation: state.threads.tray_generation,
+        result: Err(ApiError::Unauthorized),
+    });
     assert_eq!(actions, vec![Action::ExpireSession]);
 }
 #[test]
@@ -1883,10 +1916,10 @@ fn a_refresh_does_not_invalidate_an_older_page_result() {
     state.begin_refresh_posts();
     assert_eq!(state.data_generation, data_generation);
 
-    let actions = state.apply_event(UiEvent::OlderPostsLoaded(Ok((
-        data_generation,
-        vec![post("older", "a", 10)],
-    ))));
+    let actions = state.apply_event(UiEvent::OlderPostsLoaded {
+        generation: data_generation,
+        result: Ok(vec![post("older", "a", 10)]),
+    });
     assert!(actions.is_empty());
     assert_eq!(
         state
@@ -1905,14 +1938,14 @@ fn a_refresh_result_is_dropped_after_a_channel_switch() {
     let (data_generation, refresh_generation) = state.begin_refresh_posts();
 
     state.prepare_load_posts("b".to_owned());
-    let actions = state.apply_event(UiEvent::PostsRefreshed(Ok((
+    let actions = state.apply_event(UiEvent::PostsRefreshed {
         data_generation,
         refresh_generation,
-        PostsPage {
+        result: Ok(PostsPage {
             posts: vec![post("x", "a", 10)],
             has_older: false,
-        },
-    ))));
+        }),
+    });
     assert!(actions.is_empty());
     assert!(state.posts.posts.is_empty());
 }
@@ -2072,13 +2105,20 @@ fn realtime_refresh_is_postponed_until_the_client_is_no_longer_busy() {
 fn api_errors_set_the_explicit_error_status_flag() {
     let mut state = state_with_channels();
     state.set_status("Realtime disconnected; reconnecting");
-    assert!(!state.status_is_error);
-    state.apply_event(UiEvent::PostsLoaded(Err(ApiError::Server {
-        status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-        message: "boom".to_owned(),
-    })));
-    assert!(state.status_is_error);
-    assert!(state.status.contains("boom"));
+    assert!(!state.notice_is_error());
+    state.apply_event(UiEvent::PostsLoaded {
+        generation: state.data_generation,
+        result: Err(ApiError::Server {
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            message: "boom".to_owned(),
+        }),
+    });
+    assert!(state.notice_is_error());
+    assert!(
+        state
+            .notice_text()
+            .is_some_and(|text| text.contains("boom"))
+    );
 }
 
 fn with_current_user(state: &mut AppState, user_id: &str) {
@@ -2369,4 +2409,108 @@ fn recent_emoji_events_update_the_state_and_failures_keep_it_dirty() {
         }),
     });
     assert!(state.recent_emoji.dirty);
+}
+
+#[test]
+fn stale_posts_errors_do_not_replace_the_current_notice() {
+    let mut state = state_with_channels();
+    state.data_generation = 3;
+    state.set_status("current view");
+    state.apply_event(UiEvent::PostsLoaded {
+        generation: 2,
+        result: Err(ApiError::Server {
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            message: "stale failure".to_owned(),
+        }),
+    });
+    assert!(!state.notice_is_error());
+    assert_eq!(state.notice_text(), Some("current view"));
+}
+
+#[test]
+fn thread_errors_after_closing_the_thread_are_ignored() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    let generation = state.prepare_load_thread("root".to_owned());
+    state.close_thread();
+    state.apply_event(UiEvent::ThreadLoaded {
+        generation,
+        root_id: "root".to_owned(),
+        result: Err(ApiError::Server {
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            message: "late failure".to_owned(),
+        }),
+    });
+    assert!(!state.notice_is_error());
+}
+
+#[test]
+fn loading_history_does_not_reload_an_already_loaded_empty_thread() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    let generation = state.prepare_load_thread("root".to_owned());
+    state.apply_event(UiEvent::ThreadLoaded {
+        generation,
+        root_id: "root".to_owned(),
+        result: Ok(ThreadPage {
+            posts: Vec::new(),
+            has_older: false,
+        }),
+    });
+    assert!(state.thread.thread_loaded);
+
+    let actions = state.apply_event(UiEvent::PostsLoaded {
+        generation: state.data_generation,
+        result: Ok(PostsPage {
+            posts: vec![post("latest", "a", 10)],
+            has_older: false,
+        }),
+    });
+    assert!(actions.is_empty());
+}
+
+#[test]
+fn reactions_and_reply_counts_stay_in_sync_across_post_copies() {
+    let mut state = state_with_channels();
+    with_current_user(&mut state, "me");
+    let root = post("root", "a", 10);
+    state.posts.posts = vec![root.clone()];
+    state.thread.thread_root_post = Some(root.clone());
+    state.pinned.posts = vec![root.clone()];
+    state.threads.threads = vec![user_thread("root", "a", 10)];
+
+    let reaction = Reaction {
+        user_id: "me".into(),
+        post_id: "root".into(),
+        emoji_name: "smile".to_owned(),
+        create_at: 1,
+    };
+    assert!(state.apply_reaction(&reaction, true));
+    for copy in [
+        &state.posts.posts[0],
+        state.thread.thread_root_post.as_ref().unwrap(),
+        &state.pinned.posts[0],
+        &state.threads.threads[0].post,
+    ] {
+        assert_eq!(copy.metadata.reactions.len(), 1);
+    }
+
+    state.thread.selected_thread = Some("root".to_owned());
+    state.insert_reply(reply("r", "root", 11));
+    assert_eq!(state.posts.posts[0].reply_count, 1);
+    assert_eq!(
+        state.thread.thread_root_post.as_ref().unwrap().reply_count,
+        1
+    );
+    assert_eq!(state.pinned.posts[0].reply_count, 1);
+    assert_eq!(state.threads.threads[0].post.reply_count, 1);
+
+    state.remove_post("r", "a");
+    assert_eq!(state.posts.posts[0].reply_count, 0);
+    assert_eq!(
+        state.thread.thread_root_post.as_ref().unwrap().reply_count,
+        0
+    );
+    assert_eq!(state.pinned.posts[0].reply_count, 0);
+    assert_eq!(state.threads.threads[0].post.reply_count, 0);
 }

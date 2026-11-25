@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use eframe::egui;
 
@@ -7,7 +8,7 @@ use crate::images::ImageCache;
 use crate::markdown::{MarkdownCache, block_disallowed_open_urls};
 use crate::preview::PreviewCache;
 use crate::settings::{LoadedSettings, SettingsStore};
-use crate::state::{AppState, UiEvent};
+use crate::state::AppState;
 use crate::ui;
 
 mod about;
@@ -33,10 +34,22 @@ use navigation::{ConversationMenu, NavigationFilter, NavigationMenu};
 
 const IMAGE_PARALLELISM: usize = 3;
 
+pub(super) const EVENT_QUEUE_CAPACITY: usize = 1024;
+
+pub(super) const MAX_EVENTS_PER_FRAME: usize = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SessionEnd {
+    Expired,
+    SignedOut,
+    Exit,
+}
+
 pub struct App {
     state: AppState,
-    rx: mpsc::Receiver<(u64, UiEvent)>,
+    rx: tokio::sync::mpsc::Receiver<(u64, events::IncomingEvent)>,
     events: EventSender,
+    events_overflow: Arc<AtomicBool>,
     runtime: Arc<tokio::runtime::Runtime>,
     tasks: Tasks,
     realtime_stop: tokio::sync::watch::Sender<bool>,
@@ -104,11 +117,13 @@ impl App {
             values,
             warning,
         } = loaded;
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = tokio::sync::mpsc::channel(EVENT_QUEUE_CAPACITY);
+        let events_overflow = Arc::new(AtomicBool::new(false));
         let events = EventSender {
             tx,
             ctx: cc.egui_ctx.clone(),
             generation: 0,
+            overflow: events_overflow.clone(),
         };
         let (realtime_stop, _) = tokio::sync::watch::channel(false);
         let tray = crate::tray::SystemTray::new(cc.egui_ctx.clone(), runtime.handle());
@@ -131,6 +146,7 @@ impl App {
             state,
             rx,
             events,
+            events_overflow,
             runtime,
             tasks: Tasks::default(),
             realtime_stop,
@@ -293,7 +309,7 @@ impl eframe::App for App {
                     && generation == self.state.login_generation
                 {
                     if self.current_composer_key().as_deref() == Some(composer_key.as_str()) {
-                        self.sender().send(crate::state::UiEvent::FilesSelected {
+                        self.sender().send_app(events::AppEvent::FilesSelected {
                             composer_key,
                             result: Ok(paths),
                         });
@@ -309,7 +325,7 @@ impl eframe::App for App {
                     && self.current_composer_key().as_deref() == Some(composer_key.as_str())
                 {
                     self.sender()
-                        .send(crate::state::UiEvent::AttachmentPickerClosed { composer_key });
+                        .send_app(events::AppEvent::AttachmentPickerClosed { composer_key });
                 }
             }
             _ => {}

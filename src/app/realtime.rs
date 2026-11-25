@@ -90,6 +90,7 @@ impl App {
                                     api.clone(),
                                     events.clone(),
                                     hydration.clone(),
+                                    stop_rx.clone(),
                                     post,
                                     false,
                                 );
@@ -99,6 +100,7 @@ impl App {
                                     api.clone(),
                                     events.clone(),
                                     hydration.clone(),
+                                    stop_rx.clone(),
                                     post,
                                     true,
                                 );
@@ -175,16 +177,27 @@ fn hydrate_post(
     api: ApiClient,
     events: EventSender,
     hydration: Arc<Semaphore>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
     mut post: Post,
     edited: bool,
 ) {
     tokio::spawn(async move {
-        let permit = match hydration.acquire_owned().await {
-            Ok(permit) => permit,
-            Err(_) => return,
+        if *stop.borrow() {
+            return;
+        }
+        let permit = tokio::select! {
+            _ = stop.changed() => return,
+            permit = hydration.acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return,
+            },
         };
         let _permit = permit;
-        match api.hydrate_post(post.clone()).await {
+        let result = tokio::select! {
+            _ = stop.changed() => return,
+            result = api.hydrate_post(post.clone()) => result,
+        };
+        match result {
             Ok(post) => events.send(UiEvent::WebSocketPost { post, edited }),
             Err(error) if error.is_unauthorized() => {
                 events.send(UiEvent::WebSocketDisconnected {

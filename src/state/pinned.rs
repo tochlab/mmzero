@@ -86,23 +86,7 @@ impl AppState {
     }
 
     pub(crate) fn set_post_pinned_local(&mut self, post_id: &str, pinned: bool) {
-        for post in self
-            .posts
-            .posts
-            .iter_mut()
-            .chain(self.thread.thread_posts.iter_mut())
-            .chain(self.thread.thread_root_post.iter_mut())
-            .chain(self.pinned.posts.iter_mut())
-        {
-            if post.id == post_id {
-                post.is_pinned = pinned;
-            }
-        }
-        for thread in &mut self.threads.threads {
-            if thread.post.id == post_id {
-                thread.post.is_pinned = pinned;
-            }
-        }
+        self.for_each_post_copy_mut(post_id, |post| post.is_pinned = pinned);
         if !pinned {
             self.pinned.posts.retain(|post| post.id != post_id);
         }

@@ -1,0 +1,460 @@
+use super::*;
+
+pub(super) fn message_card(
+    ui: &mut egui::Ui,
+    post: &Post,
+    can_open_thread: bool,
+    is_own: bool,
+    context: &mut CardContext<'_, '_>,
+) -> MessageAction {
+    let current_user_id = context.current_user_id;
+    let load_images = context.load_images;
+    let caches = &mut *context.caches;
+    let images = &mut *caches.images;
+    let markdown = &mut *caches.markdown;
+    let emoji_textures = &mut *caches.emoji_textures;
+    let custom_emoji = caches.custom_emoji;
+    let opens_thread = can_open_thread && post.root_id.is_empty();
+
+    let secondary_click = context_secondary_click(ui.ctx());
+    let mut action = MessageAction::None;
+    let mut profile_request = None;
+    let mut context_links = Vec::new();
+    ui.push_id(&post.id, |ui| {
+        let fill = if is_own {
+            ui.visuals().selection.bg_fill.gamma_multiply(0.48)
+        } else {
+            ui.visuals().faint_bg_color
+        };
+        let author = if post.username.trim().is_empty() {
+            crate::mattermost::UNKNOWN_USER
+        } else {
+            &post.username
+        };
+        let card = egui::Frame::new()
+            .fill(fill)
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    avatar::user_avatar(
+                        ui,
+                        &post.user_id,
+                        author,
+                        avatar::MESSAGE_SIZE,
+                        images,
+                        load_images,
+                    );
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let author_response = ui
+                                .add(
+                                    egui::Label::new(egui::RichText::new(author).strong())
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if !post.user_id.is_empty() && author_response.clicked() {
+                                profile_request = Some((
+                                    post.user_id.to_string(),
+                                    author_global_rect(&author_response),
+                                    author.to_owned(),
+                                ));
+                            }
+                            ui.small(display::format_timestamp_local(post.create_at))
+                                .on_hover_text(display::format_full_local(post.create_at));
+                            if post.is_pinned {
+                                ui.small("📌").on_hover_text("Pinned message");
+                            }
+                        });
+                        context_links = markdown.render(ui, &post.message, custom_emoji);
+                        for file in &post.metadata.files {
+                            ui.add_space(4.0);
+                            if file.is_displayable_image() {
+                                if image_attachment(ui, file, images, load_images) {
+                                    action = MessageAction::OpenImage(file.clone());
+                                }
+                            } else if attachment_row(ui, file) {
+                                action = MessageAction::DownloadFile(file.clone());
+                            }
+                        }
+
+                        if let Some(reaction_action) = reaction_row(
+                            ui,
+                            post,
+                            current_user_id,
+                            images,
+                            emoji_textures,
+                            custom_emoji,
+                        ) {
+                            action = reaction_action;
+                        }
+
+                        if opens_thread
+                            && post.reply_count > 0
+                            && ui
+                                .button(display::reply_count_label(post.reply_count))
+                                .clicked()
+                        {
+                            action = MessageAction::OpenThread;
+                        }
+                    });
+                });
+            });
+        if let Some(pos) = secondary_click.filter(|pos| card.response.rect.contains(*pos)) {
+            let copy_text =
+                context_selection(ui.ctx()).filter(|text| post.message.contains(text.as_str()));
+            action = MessageAction::ShowThreadMenu {
+                pos,
+                copy_text,
+                links: context_links,
+                message: post.message.to_string(),
+                can_open_thread: opens_thread,
+                pinned: post.is_pinned,
+            };
+        }
+    });
+
+    if matches!(action, MessageAction::None)
+        && let Some((user_id, anchor, fallback_name)) = profile_request
+    {
+        action = MessageAction::OpenUserProfile {
+            user_id,
+            anchor,
+            fallback_name,
+        };
+    }
+    action
+}
+
+fn reaction_row(
+    ui: &mut egui::Ui,
+    post: &Post,
+    current_user_id: Option<&str>,
+    images: &mut ImageCache,
+    textures: &mut EmojiTextures,
+    custom_emoji: &CustomEmojiState,
+) -> Option<MessageAction> {
+    let groups = reactions::groups(&post.metadata.reactions, current_user_id);
+    if groups.is_empty() {
+        return None;
+    }
+    let mut action = None;
+    ui.add_space(3.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for group in groups {
+            let emoji_name = group.emoji_name.to_owned();
+            let count = if group.count > 1 {
+                group.count.to_string()
+            } else {
+                String::new()
+            };
+            let tooltip = format!(
+                ":{emoji_name}: {}",
+                if group.count == 1 {
+                    "reaction".to_owned()
+                } else {
+                    format!("{} reactions", group.count)
+                }
+            );
+            let chip = match emoji::find_display(&emoji_name) {
+                Some(entry) => textures
+                    .texture(ui.ctx(), entry)
+                    .map(|texture| reaction_chip(ui, &texture, &count, group.own)),
+                None => custom_emoji.get(&emoji_name).and_then(|custom| {
+                    let key = ImageKey::custom_emoji(custom.id.as_str());
+                    images
+                        .ready_or_request(&key)
+                        .map(|texture| reaction_chip(ui, &texture, &count, group.own))
+                }),
+            };
+            let response = match chip {
+                Some(response) => {
+                    let accessible = tooltip.clone();
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            ui.is_enabled(),
+                            accessible.clone(),
+                        )
+                    });
+                    response
+                }
+                None => {
+                    let label = if group.count > 1 {
+                        format!(":{emoji_name}: {}", group.count)
+                    } else {
+                        format!(":{emoji_name}:")
+                    };
+                    ui.small_button(label)
+                }
+            };
+            if response.on_hover_text(tooltip).clicked() {
+                action = Some(MessageAction::ToggleReaction {
+                    post_id: post.id.to_string(),
+                    emoji_name,
+                    own: group.own,
+                });
+            }
+            if action.is_some() {
+                break;
+            }
+        }
+        if action.is_none() && ui.small_button("+").on_hover_text("Add reaction").clicked() {
+            action = Some(MessageAction::OpenReactionPicker {
+                post_id: post.id.to_string(),
+            });
+        }
+    });
+    action
+}
+
+fn reaction_chip(
+    ui: &mut egui::Ui,
+    texture: &egui::TextureHandle,
+    count: &str,
+    own: bool,
+) -> egui::Response {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(count.to_owned(), font, color);
+    let size = egui::vec2(16.0 + 4.0 + galley.size().x + 12.0, 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let fill = if own {
+        ui.visuals().selection.bg_fill.gamma_multiply(0.6)
+    } else if response.hovered() {
+        ui.visuals().widgets.hovered.bg_fill
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(8), fill);
+    let natural = texture.size_vec2();
+    let scale = (16.0 / natural.x.max(1.0)).min(16.0 / natural.y.max(1.0));
+    let image_size = egui::vec2((natural.x * scale).max(1.0), (natural.y * scale).max(1.0));
+    let image_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 6.0 + 8.0, rect.center().y),
+        image_size,
+    );
+    painter.image(
+        texture.id(),
+        image_rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+    if !count.is_empty() {
+        let text_pos = egui::pos2(
+            rect.left() + 6.0 + 16.0 + 4.0,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        painter.galley(text_pos, galley, color);
+    }
+    if response.hovered() {
+        response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+fn layout_hash(post: &Post) -> u128 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    post.message.hash(&mut hasher);
+    post.metadata.reactions.len().hash(&mut hasher);
+    for reaction in &post.metadata.reactions {
+        reaction.user_id.as_str().hash(&mut hasher);
+        reaction.emoji_name.hash(&mut hasher);
+    }
+    u128::from(hasher.finish())
+}
+
+fn author_global_rect(response: &egui::Response) -> egui::Rect {
+    response
+        .ctx
+        .layer_transform_to_global(response.layer_id)
+        .map(|transform| transform * response.rect)
+        .unwrap_or(response.rect)
+}
+pub(super) struct CardCaches<'a> {
+    pub(super) images: &'a mut ImageCache,
+    pub(super) markdown: &'a mut MarkdownCache,
+    pub(super) emoji_textures: &'a mut EmojiTextures,
+    pub(super) custom_emoji: &'a CustomEmojiState,
+    pub(super) heights: &'a mut HeightCache,
+}
+
+pub(super) struct CardContext<'a, 'b> {
+    pub(super) current_user_id: Option<&'a str>,
+    pub(super) caches: &'b mut CardCaches<'a>,
+    pub(super) load_images: bool,
+}
+
+pub(super) fn draw_or_cull_card(
+    ui: &mut egui::Ui,
+    post: &Post,
+    can_open_thread: bool,
+    own: bool,
+    context: &mut CardContext<'_, '_>,
+    focused: bool,
+    scroll_anchor: bool,
+) -> MessageAction {
+    let has_image = post
+        .metadata
+        .files
+        .iter()
+        .any(FileAttachment::is_displayable_image);
+    let hash = layout_hash(post);
+    if !has_image
+        && !scroll_anchor
+        && let Some(height) = context.caches.heights.get(&post.id, hash)
+    {
+        let clip = ui.clip_rect().expand(ui.clip_rect().height());
+        let top = ui.next_widget_position().y;
+        if top > clip.max.y || top + height < clip.min.y {
+            #[cfg(test)]
+            crate::app::chat::cull_stats::culled_add();
+            ui.allocate_space(egui::vec2(ui.available_width(), height));
+            return MessageAction::None;
+        }
+    }
+    let rendered = ui.scope(|ui| message_card(ui, post, can_open_thread, own, context));
+    #[cfg(test)]
+    crate::app::chat::cull_stats::drawn_add();
+    if focused {
+        ui.painter().rect_stroke(
+            rendered.response.rect.expand(1.0),
+            egui::CornerRadius::same(10),
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    context
+        .caches
+        .heights
+        .insert(post.id.to_string(), hash, rendered.response.rect.height());
+    if scroll_anchor {
+        rendered.response.scroll_to_me(Some(egui::Align::TOP));
+    }
+    rendered.inner
+}
+
+fn image_attachment(
+    ui: &mut egui::Ui,
+    file: &FileAttachment,
+    images: &mut ImageCache,
+    load_images: bool,
+) -> bool {
+    let key = ImageKey::preview(&file.id);
+    let available_width = ui.available_width();
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    let placeholder_size = attachment_size(file, available_width, pixels_per_point);
+
+    let placeholder_rect = egui::Rect::from_min_size(ui.next_widget_position(), placeholder_size);
+    let visible = load_images && ui.clip_rect().intersects(placeholder_rect.expand(160.0));
+    let mut request = false;
+    let mut retry = false;
+    let open;
+    let slot = if visible {
+        images.slot(&key)
+    } else {
+        images.peek(&key)
+    };
+    match slot {
+        ImageSlot::Ready(texture) => {
+            let [width, height] = texture.size();
+            let size = fit_attachment_size(
+                (width as u32, height as u32),
+                available_width,
+                pixels_per_point,
+            );
+            return ui
+                .add(
+                    egui::Image::new(egui::load::SizedTexture::new(texture.id(), size))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_text(file.display_name())
+                .clicked();
+        }
+        ImageSlot::Failed => {
+            open = image_placeholder(ui, placeholder_size, "Failed to load image")
+                .on_hover_text(file.display_name())
+                .clicked();
+            retry = open;
+        }
+        ImageSlot::Loading => {
+            open = image_placeholder(ui, placeholder_size, "Loading image…")
+                .on_hover_text(file.display_name())
+                .clicked();
+        }
+        ImageSlot::Missing => {
+            let (rect, response) = ui.allocate_exact_size(placeholder_size, egui::Sense::click());
+            draw_image_placeholder(ui, rect, "Image");
+            open = response.on_hover_text(file.display_name()).clicked();
+            request = visible;
+        }
+    }
+    if retry {
+        images.retry(&key);
+        images.request(key);
+    } else if request {
+        images.request(key);
+    }
+    open
+}
+
+fn attachment_row(ui: &mut egui::Ui, file: &FileAttachment) -> bool {
+    let mut download = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            download = ui
+                .small_button("Download")
+                .on_hover_text("Save the file to the downloads folder")
+                .clicked();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new("Attachment:").weak());
+                let name = if file.name.trim().is_empty() {
+                    "Unnamed"
+                } else {
+                    file.name.trim()
+                };
+                let size = display::format_file_size(file.size);
+                let text = if size.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{name} · {size}")
+                };
+                ui.add(egui::Label::new(text).truncate())
+                    .on_hover_text(name);
+            });
+        });
+    });
+    download
+}
+
+fn image_placeholder(ui: &mut egui::Ui, size: egui::Vec2, text: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    draw_image_placeholder(ui, rect, text);
+    response
+}
+
+fn draw_image_placeholder(ui: &egui::Ui, rect: egui::Rect, text: &str) {
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius::same(8),
+        ui.visuals().faint_bg_color,
+    );
+    ui.painter().rect_stroke(
+        rect,
+        egui::CornerRadius::same(8),
+        ui.visuals().widgets.noninteractive.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(12.0),
+        ui.visuals().weak_text_color(),
+    );
+}

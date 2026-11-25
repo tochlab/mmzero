@@ -238,6 +238,41 @@ impl AppState {
             self.unread.unread.remove(channel_id);
         }
     }
+
+    pub(crate) fn note_unread_post(&mut self, channel_id: &str, active_channel: bool) {
+        if active_channel
+            && self.window_active
+            && self.thread.selected_thread.is_none()
+            && self.posts.viewing_latest_messages
+        {
+            return;
+        }
+        if !self.is_known_channel(channel_id) || self.is_channel_muted(channel_id) {
+            return;
+        }
+        let entry = self.unread.unread.entry(channel_id.to_owned()).or_default();
+
+        entry.msg_count = entry.msg_count.saturating_add(1);
+        entry.all_msg_count = entry.all_msg_count.saturating_add(1);
+    }
+
+    pub(crate) fn note_direct_reply_unread(&mut self, channel_id: &str, root_id: &str) {
+        if self.window_active
+            && self.selected_channel.as_deref() == Some(channel_id)
+            && self.thread.selected_thread.as_deref() == Some(root_id)
+            && self.thread.thread_viewing_latest
+        {
+            return;
+        }
+        if !self.is_known_channel(channel_id)
+            || !self.is_direct_channel(channel_id)
+            || self.is_channel_muted(channel_id)
+        {
+            return;
+        }
+        let entry = self.unread.unread.entry(channel_id.to_owned()).or_default();
+        entry.all_msg_count = entry.all_msg_count.saturating_add(1);
+    }
 }
 
 fn snapshot_has_read_watermark(

@@ -1,16 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::display;
-use crate::download::DownloadError;
-use crate::images::{DecodedImage, ImageKey};
 use crate::mattermost::{
-    ApiClient, ApiError, Channel, ChannelUnread, CustomEmoji, MentionUser, PAGE_SIZE, Post,
-    PostsPage, Reaction, RecentEmoji, THREADS_PAGE_SIZE, Team, ThreadPage, ThreadsPage,
-    UnreadSnapshot, UserProfile, UserThread,
+    ApiClient, ApiError, Channel, ChannelUnread, CustomEmoji, PAGE_SIZE, Post, PostsPage, Reaction,
+    RecentEmoji, THREADS_PAGE_SIZE, Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserThread,
 };
 
 mod custom_emoji;
@@ -97,6 +94,7 @@ pub struct ThreadState {
     pub selected_thread: Option<String>,
     pub thread_posts: Vec<Post>,
     pub thread_generation: u64,
+    pub thread_loaded: bool,
     pub can_load_older_thread: bool,
     pub thread_viewing_latest: bool,
     pub thread_jump_to_latest: bool,
@@ -113,6 +111,7 @@ impl Default for ThreadState {
             selected_thread: None,
             thread_posts: Vec::new(),
             thread_generation: 0,
+            thread_loaded: false,
             can_load_older_thread: false,
             thread_viewing_latest: true,
             thread_jump_to_latest: false,
@@ -184,10 +183,76 @@ pub struct ThreadReadAdjustment {
     pub mentions: i64,
 }
 
+pub struct Notice {
+    pub text: String,
+}
+
+#[derive(Default)]
+pub struct Notices {
+    info: Option<Notice>,
+    errors: VecDeque<Notice>,
+}
+
+impl Notices {
+    const MAX_ERRORS: usize = 20;
+
+    pub fn info(&mut self, text: impl Into<String>) {
+        self.info = Some(Notice { text: text.into() });
+    }
+
+    pub fn error(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if self.errors.back().is_some_and(|notice| notice.text == text) {
+            return;
+        }
+        self.errors.push_back(Notice { text });
+        while self.errors.len() > Self::MAX_ERRORS {
+            self.errors.pop_front();
+        }
+    }
+
+    pub fn clear_info(&mut self) {
+        self.info = None;
+    }
+
+    pub fn clear(&mut self) {
+        self.info = None;
+        self.errors.clear();
+    }
+
+    pub fn display(&self) -> Option<&Notice> {
+        self.errors.back().or(self.info.as_ref())
+    }
+
+    pub fn is_error(&self) -> bool {
+        !self.errors.is_empty()
+    }
+
+    pub fn dismiss_error(&mut self) {
+        self.errors.pop_back();
+    }
+
+    pub fn hover_text(&self) -> Option<String> {
+        let mut lines = self
+            .errors
+            .iter()
+            .rev()
+            .take(5)
+            .map(|notice| notice.text.clone())
+            .collect::<Vec<_>>();
+        if let Some(info) = &self.info
+            && lines.is_empty()
+        {
+            lines.push(info.text.clone());
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+}
+
 pub struct AppState {
     pub server_url: String,
     pub username: String,
-    pub password: String,
+    pub password: Zeroizing<String>,
     pub api: Option<ApiClient>,
 
     pub teams: Vec<Team>,
@@ -216,9 +281,8 @@ pub struct AppState {
 
     pub unread: UnreadState,
 
-    pub status: String,
-    pub status_is_error: bool,
-    pub busy: bool,
+    pub notices: Notices,
+
     pub ws_connected: bool,
 
     pub window_active: bool,
@@ -238,7 +302,7 @@ impl AppState {
         Self {
             server_url,
             username,
-            password: String::new(),
+            password: Zeroizing::new(String::new()),
             api: None,
             teams: Vec::new(),
             channels: Vec::new(),
@@ -257,9 +321,7 @@ impl AppState {
             custom_emoji: CustomEmojiState::default(),
             recent_emoji: RecentEmojiState::default(),
             unread: UnreadState::default(),
-            status: String::new(),
-            status_is_error: false,
-            busy: false,
+            notices: Notices::default(),
             ws_connected: false,
 
             window_active: true,
@@ -363,18 +425,25 @@ impl AppState {
     }
 
     pub fn set_status(&mut self, status: impl Into<String>) {
-        self.status = status.into();
-        self.status_is_error = false;
+        self.notices.info(status);
     }
 
     pub fn set_error_status(&mut self, status: impl Into<String>) {
-        self.status = status.into();
-        self.status_is_error = true;
+        self.notices.error(status);
     }
 
     pub fn clear_status(&mut self) {
-        self.status.clear();
-        self.status_is_error = false;
+        self.notices.clear_info();
+    }
+
+    #[cfg(test)]
+    pub fn notice_text(&self) -> Option<&str> {
+        self.notices.display().map(|notice| notice.text.as_str())
+    }
+
+    #[cfg(test)]
+    pub fn notice_is_error(&self) -> bool {
+        self.notices.is_error()
     }
 
     pub fn channel_read_retry_delay(&self) -> Option<Duration> {
@@ -384,7 +453,7 @@ impl AppState {
     }
 
     pub fn take_pending_refresh_posts(&mut self) -> Option<Action> {
-        if self.busy {
+        if self.posts_loading() {
             return None;
         }
         let channel_id = self.posts.pending_refresh_posts.take()?;
@@ -591,6 +660,7 @@ impl AppState {
         self.thread.thread_root_post = None;
         self.thread.thread_channel_id = None;
         self.thread.thread_last_reply_at = 0;
+        self.thread.thread_loaded = false;
         self.thread.thread_posts.clear();
         self.thread.can_load_older_thread = false;
         self.thread.thread_viewing_latest = true;
@@ -607,6 +677,7 @@ impl AppState {
 
         root.reply_count = root.reply_count.max(thread.reply_count);
         self.thread.thread_root_post = Some(root);
+        self.thread.thread_loaded = false;
         self.thread.thread_posts.clear();
         self.thread.can_load_older_thread = false;
         self.thread.thread_viewing_latest = true;
@@ -630,6 +701,7 @@ impl AppState {
             .find(|post| post.id == root_id)
             .cloned();
         self.thread.thread_last_reply_at = 0;
+        self.thread.thread_loaded = false;
         self.thread.thread_posts.clear();
         self.thread.can_load_older_thread = false;
         self.thread.thread_viewing_latest = true;
@@ -641,7 +713,6 @@ impl AppState {
 
     pub fn begin_operation(&mut self, kind: OperationKind) {
         *self.pending_operations.entry(kind).or_default() += 1;
-        self.busy = true;
     }
 
     pub fn finish_operation(&mut self, kind: OperationKind) {
@@ -651,7 +722,26 @@ impl AppState {
                 self.pending_operations.remove(&kind);
             }
         }
-        self.busy = !self.pending_operations.is_empty();
+    }
+
+    fn pending(&self, kind: OperationKind) -> usize {
+        self.pending_operations.get(&kind).copied().unwrap_or(0)
+    }
+
+    pub fn is_busy(&self) -> bool {
+        !self.pending_operations.is_empty()
+    }
+
+    pub fn posts_loading(&self) -> bool {
+        self.pending(OperationKind::Posts) > 0 || self.pending(OperationKind::OlderPosts) > 0
+    }
+
+    pub fn thread_loading(&self) -> bool {
+        self.pending(OperationKind::Thread) > 0
+    }
+
+    pub fn sending(&self) -> bool {
+        self.pending(OperationKind::SendPost) > 0
     }
 
     pub fn reset_session(&mut self) {
@@ -672,52 +762,30 @@ impl AppState {
         self.selected_channel = None;
         self.thread.selected_thread = None;
         self.previous_channel = None;
-        self.unread.unread.clear();
-        self.unread.unread_initialized = false;
-        self.unread.last_read_post_by_channel.clear();
-        self.unread.pending_read_channels.clear();
-        self.unread.last_read_request_at.clear();
-        self.unread.muted.clear();
-        self.unread.pending_mute.clear();
-        self.unread.thread_read_adjustments.clear();
-        self.unread.pending_thread_read_adjustments.clear();
         self.draft.clear();
         self.drafts.clear();
-        self.thread.thread_draft.clear();
         self.password.zeroize();
-        self.posts.can_load_older = false;
-        self.thread.can_load_older_thread = false;
-        self.posts.viewing_latest_messages = true;
-        self.posts.latest_loaded = true;
-        self.posts.focus_post_id = None;
-        self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
+        self.unread = UnreadState::default();
+        self.posts = PostsState {
+            jump_generation: self.posts.jump_generation.wrapping_add(1),
+            ..PostsState::default()
+        };
         self.pinned = PinnedState::default();
         self.custom_emoji = CustomEmojiState::default();
         self.recent_emoji = RecentEmojiState::default();
-        self.thread.thread_viewing_latest = true;
-        self.posts.jump_to_latest = false;
-        self.thread.thread_jump_to_latest = false;
-        self.posts.scroll_anchor_post_id = None;
-        self.thread.thread_scroll_anchor_post_id = None;
-        self.posts.pending_refresh_posts = None;
-        self.threads.threads.clear();
-        self.threads.threads_total = 0;
-        self.threads.threads_has_more = false;
-        self.threads.threads_loaded = false;
-        self.threads.threads_load_failed = false;
-        self.threads.tray_signal = TraySignal::Unknown;
-        self.threads.threads_generation = self.threads.threads_generation.wrapping_add(1);
-        self.threads.tray_generation = self.threads.tray_generation.wrapping_add(1);
-        self.thread.thread_root_post = None;
-        self.thread.thread_channel_id = None;
-        self.thread.thread_last_reply_at = 0;
-        self.threads.pending_thread_reads.clear();
-        self.threads.thread_last_read_at.clear();
+        self.thread = ThreadState {
+            thread_jump_to_latest: false,
+            ..ThreadState::default()
+        };
+        self.threads = ThreadsState {
+            threads_generation: self.threads.threads_generation.wrapping_add(1),
+            tray_generation: self.threads.tray_generation.wrapping_add(1),
+            ..ThreadsState::default()
+        };
         self.ws_connected = false;
         self.pending_operations.clear();
         self.pending_reactions.clear();
-        self.busy = false;
-        self.status_is_error = false;
+        self.notices.clear();
     }
 }
 

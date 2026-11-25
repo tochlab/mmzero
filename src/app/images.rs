@@ -5,9 +5,10 @@ use crate::images::{
     emoji_decode_side, fit_attachment_size, preview_decode_side,
 };
 use crate::mattermost::{ApiClient, ApiError, FileAttachment, FileVariant};
-use crate::state::{Action, SESSION_EXPIRED_MESSAGE, UiEvent};
+use crate::state::Action;
 
 use super::App;
+use super::events::AppEvent;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OriginalState {
@@ -50,7 +51,7 @@ impl App {
             let permit = ImagePermit::new(permit, self.events.ctx.clone());
             let handle = self.runtime.spawn(async move {
                 let result = load_image(&api, &task_key, permit, max_side).await;
-                events.send(UiEvent::ImageLoaded {
+                events.send_app(AppEvent::ImageLoaded {
                     key: task_key,
                     result,
                 });
@@ -109,8 +110,6 @@ impl App {
                     self.images.fail(key);
                 }
                 if unauthorized {
-                    self.state.reset_session();
-                    self.state.set_error_status(SESSION_EXPIRED_MESSAGE);
                     self.handle_action(Action::ExpireSession);
                 }
             }

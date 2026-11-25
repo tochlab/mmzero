@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eframe::egui;
@@ -20,6 +21,7 @@ struct LoaderCache {
     decoded: HashMap<String, Arc<egui::ColorImage>>,
     pending: HashSet<String>,
     failed: HashSet<String>,
+    handles: HashMap<String, tokio::task::AbortHandle>,
 }
 
 impl LoaderCache {
@@ -48,6 +50,9 @@ impl LoaderCache {
     }
 
     fn clear(&mut self) {
+        for (_, handle) in self.handles.drain() {
+            handle.abort();
+        }
         self.textures.clear();
         self.order.clear();
         self.decoded.clear();
@@ -60,6 +65,7 @@ pub(super) struct EmojiImageLoader {
     runtime: tokio::runtime::Handle,
     api: Mutex<Option<ApiClient>>,
     cache: Arc<Mutex<LoaderCache>>,
+    generation: Arc<AtomicU64>,
 }
 
 impl EmojiImageLoader {
@@ -68,14 +74,17 @@ impl EmojiImageLoader {
             runtime,
             api: Mutex::new(None),
             cache: Arc::new(Mutex::new(LoaderCache::default())),
+            generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
     pub(super) fn set_api(&self, api: Option<ApiClient>) {
         *lock(&self.api) = api;
+        self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(super) fn clear(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
         lock(&self.cache).clear();
     }
 
@@ -137,16 +146,22 @@ impl EmojiImageLoader {
         drop(cache);
 
         let cache_handle = Arc::clone(&self.cache);
+        let generation_handle = Arc::clone(&self.generation);
+        let generation = self.generation.load(Ordering::Relaxed);
         let ctx_handle = ctx.clone();
         let key = uri.to_owned();
+        let task_key = key.clone();
         let emoji_id = id.to_owned();
-        self.runtime.spawn(async move {
+        let handle = self.runtime.spawn(async move {
             let bytes = match api.file_bytes(&emoji_id, FileVariant::CustomEmoji).await {
                 Ok(bytes) => bytes,
                 Err(_) => {
                     let mut cache = lock(&cache_handle);
-                    cache.pending.remove(&key);
-                    cache.failed.insert(key);
+                    cache.pending.remove(&task_key);
+                    cache.handles.remove(&task_key);
+                    if generation == generation_handle.load(Ordering::Relaxed) {
+                        cache.failed.insert(task_key);
+                    }
                     ctx_handle.request_repaint();
                     return;
                 }
@@ -156,19 +171,24 @@ impl EmojiImageLoader {
                 .ok()
                 .and_then(Result::ok);
             let mut cache = lock(&cache_handle);
-            cache.pending.remove(&key);
+            cache.pending.remove(&task_key);
+            cache.handles.remove(&task_key);
+            if generation != generation_handle.load(Ordering::Relaxed) {
+                return;
+            }
             match decoded {
                 Some(image) => {
                     cache
                         .decoded
-                        .insert(key, Arc::new(image.into_color_image()));
+                        .insert(task_key, Arc::new(image.into_color_image()));
                 }
                 None => {
-                    cache.failed.insert(key);
+                    cache.failed.insert(task_key);
                 }
             }
             ctx_handle.request_repaint();
         });
+        lock(&self.cache).handles.insert(key, handle.abort_handle());
         Ok(pending(size))
     }
 }
@@ -196,6 +216,10 @@ impl TextureLoader for EmojiImageLoader {
 
     fn forget(&self, uri: &str) {
         let mut cache = lock(&self.cache);
+        if let Some(handle) = cache.handles.remove(uri) {
+            handle.abort();
+        }
+        cache.pending.remove(uri);
         cache.textures.remove(uri);
         cache.decoded.remove(uri);
         cache.failed.remove(uri);

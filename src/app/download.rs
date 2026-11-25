@@ -2,9 +2,10 @@ use std::path::PathBuf;
 
 use crate::download::DownloadError;
 use crate::mattermost::FileAttachment;
-use crate::state::{Action, SESSION_EXPIRED_MESSAGE, UiEvent};
+use crate::state::Action;
 
 use super::App;
+use super::events::AppEvent;
 
 impl App {
     pub(super) fn start_download(&mut self, file: FileAttachment) {
@@ -28,7 +29,7 @@ impl App {
         let events = self.sender();
         let handle = self.runtime.spawn(async move {
             let result = crate::download::save_attachment(&api, &file, &dir).await;
-            events.send(UiEvent::FileDownloaded {
+            events.send_app(AppEvent::FileDownloaded {
                 file_id: event_file_id,
                 file_name,
                 result,
@@ -50,8 +51,6 @@ impl App {
                 .state
                 .set_status(format!("File saved: {}", path.display())),
             Err(error) if error.is_unauthorized() => {
-                self.state.reset_session();
-                self.state.set_error_status(SESSION_EXPIRED_MESSAGE);
                 self.handle_action(Action::ExpireSession);
             }
             Err(error) => self

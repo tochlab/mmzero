@@ -4,7 +4,7 @@ use crate::mattermost::{ApiClient, ApiError, Reaction, THREADS_PAGE_SIZE, UserTh
 use crate::state::{LoginData, OperationKind, PostWindow, UiEvent};
 
 use super::App;
-use super::events::TaskKind;
+use super::events::{AppEvent, TaskKind};
 
 const THREADS_REFRESH_DEBOUNCE: Duration = Duration::from_millis(750);
 
@@ -66,7 +66,7 @@ impl App {
         let events = self.sender();
         self.spawn_task(TaskKind::Mentions, async move {
             let result = api.mention_users(&channel_id, peer_id.as_deref()).await;
-            events.send(UiEvent::MentionUsersLoaded { generation, result });
+            events.send_app(AppEvent::MentionUsersLoaded { generation, result });
         });
     }
 
@@ -78,9 +78,9 @@ impl App {
             return;
         }
         let events = self.sender();
-        self.runtime.spawn(async move {
-            let result = api.user_profile(&user_id).await;
-            events.send(UiEvent::UserProfileLoaded { user_id, result });
+        self.spawn_tracked_task(TaskKind::Profile, async move {
+            let result = api.user_profile(&user_id).await.map(Box::new);
+            events.send_app(AppEvent::UserProfileLoaded { user_id, result });
         });
     }
 
@@ -88,7 +88,7 @@ impl App {
         let url = self.state.server_url.clone();
         let username = self.state.username.clone();
 
-        let password = zeroize::Zeroizing::new(self.state.password.clone());
+        let password = self.state.password.clone();
         self.cancel_task(TaskKind::Login);
         let generation = self.state.begin_login();
         let events = self.sender();
@@ -96,7 +96,7 @@ impl App {
             let result = async {
                 let mut client = ApiClient::new(&url)?;
                 client.login(&username, password.as_str()).await?;
-                events.send(UiEvent::CredentialsAccepted);
+                events.send_app(AppEvent::CredentialsAccepted);
                 let teams = client.teams().await?;
 
                 let direct_channels = match client.direct_channels().await {
@@ -138,11 +138,8 @@ impl App {
         self.settings.team_id = team_id.clone();
         let events = self.sender();
         self.spawn_task(TaskKind::Channels, async move {
-            let result = api
-                .channels(&team_id)
-                .await
-                .map(|channels| (generation, channels));
-            events.send(UiEvent::ChannelsLoaded(result));
+            let result = api.channels(&team_id).await;
+            events.send(UiEvent::ChannelsLoaded { generation, result });
         });
     }
 
@@ -167,8 +164,8 @@ impl App {
         self.load_pinned(channel_id.clone());
         let events = self.sender();
         self.spawn_task(TaskKind::Posts, async move {
-            let result = api.posts(&channel_id).await.map(|page| (generation, page));
-            events.send(UiEvent::PostsLoaded(result));
+            let result = api.posts(&channel_id).await;
+            events.send(UiEvent::PostsLoaded { generation, result });
         });
     }
 
@@ -185,11 +182,12 @@ impl App {
         let (generation, refresh_generation) = self.state.begin_refresh_posts();
         let events = self.sender();
         self.spawn_task(TaskKind::RefreshPosts, async move {
-            let result = api
-                .posts(&channel_id)
-                .await
-                .map(|page| (generation, refresh_generation, page));
-            events.send(UiEvent::PostsRefreshed(result));
+            let result = api.posts(&channel_id).await;
+            events.send(UiEvent::PostsRefreshed {
+                data_generation: generation,
+                refresh_generation,
+                result,
+            });
         });
     }
 
@@ -205,11 +203,12 @@ impl App {
         let generation = self.state.prepare_load_thread(root_id.clone());
         let events = self.sender();
         self.spawn_task(TaskKind::Thread, async move {
-            let result = api
-                .thread_posts(&root_id)
-                .await
-                .map(|page| (generation, root_id, page));
-            events.send(UiEvent::ThreadLoaded(result));
+            let result = api.thread_posts(&root_id).await;
+            events.send(UiEvent::ThreadLoaded {
+                generation,
+                root_id,
+                result,
+            });
         });
     }
 
@@ -227,11 +226,8 @@ impl App {
         };
         let events = self.sender();
         self.spawn_task(TaskKind::OlderPosts, async move {
-            let result = api
-                .older_posts(&channel_id, &oldest)
-                .await
-                .map(|posts| (generation, posts));
-            events.send(UiEvent::OlderPostsLoaded(result));
+            let result = api.older_posts(&channel_id, &oldest).await;
+            events.send(UiEvent::OlderPostsLoaded { generation, result });
         });
     }
 
@@ -252,9 +248,12 @@ impl App {
         self.spawn_task(TaskKind::Thread, async move {
             let result = api
                 .older_thread_posts(&root_id, &oldest, oldest_create_at)
-                .await
-                .map(|page| (generation, root_id, page));
-            events.send(UiEvent::OlderThreadLoaded(result));
+                .await;
+            events.send(UiEvent::OlderThreadLoaded {
+                generation,
+                root_id,
+                result,
+            });
         });
     }
 
@@ -267,7 +266,7 @@ impl App {
             return;
         };
         let events = self.sender();
-        self.runtime.spawn(async move {
+        self.spawn_tracked_task(TaskKind::Mute, async move {
             let result = api.set_channel_muted(&channel_id, muted).await;
             events.send(UiEvent::ChannelMuteUpdated {
                 channel_id,
@@ -320,7 +319,7 @@ impl App {
             return;
         };
         let events = self.sender();
-        self.runtime.spawn(async move {
+        self.spawn_tracked_task(TaskKind::Pin, async move {
             let result = api.set_post_pinned(&post_id, pinned).await;
             events.send(UiEvent::PostPinUpdated {
                 channel_id,
@@ -354,7 +353,7 @@ impl App {
             added,
         );
         let events = self.sender();
-        self.runtime.spawn(async move {
+        self.spawn_tracked_task(TaskKind::Reaction, async move {
             let result = if added {
                 api.add_reaction(&post_id, &emoji_name).await.map(|_| ())
             } else {
@@ -516,9 +515,8 @@ impl App {
         self.spawn_task(TaskKind::Unread, async move {
             let result = api
                 .unread_snapshot(&channels, team_id.as_deref(), &all_team_ids)
-                .await
-                .map(|snapshot| (generation, snapshot));
-            events.send(UiEvent::UnreadRefreshed(result));
+                .await;
+            events.send(UiEvent::UnreadRefreshed { generation, result });
         });
     }
 
@@ -537,11 +535,8 @@ impl App {
         let generation = self.state.begin_tray_threads_refresh();
         let events = self.sender();
         self.spawn_task(TaskKind::TrayThreads, async move {
-            let result = api
-                .has_unread_threads(&team_ids, &muted_channels)
-                .await
-                .map(|unread| (generation, unread));
-            events.send(UiEvent::TrayThreadsUnread(result));
+            let result = api.has_unread_threads(&team_ids, &muted_channels).await;
+            events.send(UiEvent::TrayThreadsUnread { generation, result });
         });
     }
 
@@ -561,9 +556,8 @@ impl App {
                 let direct_channels = api.direct_channels().await?;
                 Ok::<_, ApiError>((channels, direct_channels))
             }
-            .await
-            .map(|(channels, direct_channels)| (generation, channels, direct_channels));
-            events.send(UiEvent::NavigationLoaded(result));
+            .await;
+            events.send(UiEvent::NavigationLoaded { generation, result });
         });
     }
 
@@ -582,9 +576,12 @@ impl App {
         self.spawn_task(TaskKind::Threads, async move {
             let result = api
                 .user_threads(&team_id, THREADS_PAGE_SIZE, before.as_deref())
-                .await
-                .map(|page| (generation, reset, page));
-            events.send(UiEvent::ThreadsLoaded(result));
+                .await;
+            events.send(UiEvent::ThreadsLoaded {
+                generation,
+                reset,
+                result,
+            });
         });
     }
 
@@ -626,7 +623,7 @@ impl App {
         };
         let events = self.sender();
 
-        self.runtime.spawn(async move {
+        self.spawn_tracked_task(TaskKind::ThreadRead, async move {
             match api.mark_thread_read(&team_id, &thread_id, timestamp).await {
                 Ok(()) => events.send(UiEvent::ThreadMarkedRead {
                     thread_id,
@@ -676,7 +673,7 @@ impl App {
         };
         let events = self.sender();
 
-        self.runtime.spawn(async move {
+        self.spawn_tracked_task(TaskKind::ChannelRead, async move {
             match api
                 .mark_channel_viewed(&channel_id, previous_channel_id.as_deref())
                 .await
@@ -713,7 +710,7 @@ impl App {
             let result = api
                 .create_channel(&team_id, &name, &display_name, &channel_type)
                 .await;
-            events.send(UiEvent::ChannelCreated {
+            events.send_app(AppEvent::ChannelCreated {
                 request_id,
                 team_id,
                 result,
@@ -735,7 +732,7 @@ impl App {
                 api.search_users_by_name(&term, &team_id, super::create_chat::SEARCH_LIMIT)
                     .await
             };
-            events.send(UiEvent::UserDirectoryLoaded {
+            events.send_app(AppEvent::UserDirectoryLoaded {
                 request_id,
                 term,
                 result,
@@ -827,30 +824,42 @@ impl App {
         self.recent_emoji_save_due = None;
     }
 
-    pub(super) fn logout(&mut self) {
+    pub(super) fn end_session(&mut self, end: super::SessionEnd) {
         let _ = self.realtime_stop.send(true);
         self.tasks.abort_all();
         self.reset_session_ui();
-        if let Some(api) = self.state.api.clone() {
+        self.state.reset_session();
+        match end {
+            super::SessionEnd::Expired => {
+                self.state
+                    .set_error_status(crate::state::SESSION_EXPIRED_MESSAGE);
+            }
+            super::SessionEnd::SignedOut => {
+                self.state.set_status("Signed out of Mattermost");
+            }
+            super::SessionEnd::Exit => {}
+        }
+    }
+
+    pub(super) fn logout(&mut self) {
+        let api = self.state.api.clone();
+        self.end_session(super::SessionEnd::SignedOut);
+        if let Some(api) = api {
             self.runtime.spawn(async move {
                 let _ = api.logout().await;
             });
         }
-        self.state.reset_session();
-        self.state.set_status("Signed out of Mattermost");
     }
 
     pub(super) fn logout_on_exit(&mut self) {
-        let _ = self.realtime_stop.send(true);
-        self.tasks.abort_all();
-        self.reset_session_ui();
-        let Some(api) = self.state.api.clone() else {
+        let api = self.state.api.clone();
+        self.end_session(super::SessionEnd::Exit);
+        let Some(api) = api else {
             return;
         };
 
         let _ = self
             .runtime
             .block_on(async { tokio::time::timeout(EXIT_LOGOUT_TIMEOUT, api.logout()).await });
-        self.state.reset_session();
     }
 }

@@ -1,28 +1,88 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::mpsc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use eframe::egui;
 use tokio::task::AbortHandle;
 
-use crate::mattermost::Post;
+use crate::mattermost::{ApiError, Channel, MentionUser, Post, UserProfile};
 use crate::state::{Action, OperationKind, UiEvent};
 use crate::ui;
 
 use super::session::RECENT_EMOJI_RETRY_DELAY;
-use super::{App, chat};
+use super::{App, MAX_EVENTS_PER_FRAME, SessionEnd, chat};
+
+pub(super) enum AppEvent {
+    CredentialsAccepted,
+    MentionUsersLoaded {
+        generation: u64,
+        result: Result<Vec<MentionUser>, ApiError>,
+    },
+    UserProfileLoaded {
+        user_id: String,
+        result: Result<Box<UserProfile>, ApiError>,
+    },
+    DirectChatOpened {
+        request_id: u64,
+        author_name: String,
+        result: Result<Channel, ApiError>,
+    },
+    ChannelCreated {
+        request_id: u64,
+        team_id: String,
+        result: Result<Channel, ApiError>,
+    },
+    UserDirectoryLoaded {
+        request_id: u64,
+        term: String,
+        result: Result<Vec<MentionUser>, ApiError>,
+    },
+    FilesSelected {
+        composer_key: String,
+        result: Result<Vec<std::path::PathBuf>, String>,
+    },
+    AttachmentPickerClosed {
+        composer_key: String,
+    },
+    ImageLoaded {
+        key: crate::images::ImageKey,
+        result: Result<crate::images::DecodedImage, ApiError>,
+    },
+    FileDownloaded {
+        file_id: String,
+        file_name: String,
+        result: Result<std::path::PathBuf, crate::download::DownloadError>,
+    },
+}
+
+pub(super) enum IncomingEvent {
+    Domain(UiEvent),
+    App(AppEvent),
+}
 
 #[derive(Clone)]
 pub(super) struct EventSender {
-    pub(super) tx: mpsc::Sender<(u64, UiEvent)>,
+    pub(super) tx: tokio::sync::mpsc::Sender<(u64, IncomingEvent)>,
     pub(super) ctx: egui::Context,
     pub(super) generation: u64,
+    pub(super) overflow: Arc<AtomicBool>,
 }
 
 impl EventSender {
     pub(super) fn send(&self, event: UiEvent) {
-        let _ = self.tx.send((self.generation, event));
+        self.send_event(IncomingEvent::Domain(event));
+    }
+
+    pub(super) fn send_app(&self, event: AppEvent) {
+        self.send_event(IncomingEvent::App(event));
+    }
+
+    fn send_event(&self, event: IncomingEvent) {
+        if self.tx.try_send((self.generation, event)).is_err() {
+            self.overflow.store(true, Ordering::Relaxed);
+        }
         self.ctx.request_repaint();
     }
 
@@ -31,6 +91,7 @@ impl EventSender {
             tx: self.tx.clone(),
             ctx: self.ctx.clone(),
             generation,
+            overflow: self.overflow.clone(),
         }
     }
 
@@ -61,6 +122,12 @@ pub(super) enum TaskKind {
     CustomEmoji,
     RecentEmojiLoad,
     RecentEmojiSave,
+    Profile,
+    Mute,
+    Pin,
+    Reaction,
+    ThreadRead,
+    ChannelRead,
 }
 
 impl TaskKind {
@@ -86,28 +153,66 @@ impl TaskKind {
             Self::CustomEmoji => None,
             Self::RecentEmojiLoad => None,
             Self::RecentEmojiSave => None,
+            Self::Profile => None,
+            Self::Mute => None,
+            Self::Pin => None,
+            Self::Reaction => None,
+            Self::ThreadRead => None,
+            Self::ChannelRead => None,
         }
     }
+}
+
+struct TaskEntry {
+    kind: TaskKind,
+    handle: AbortHandle,
 }
 
 #[derive(Default)]
 pub(super) struct Tasks {
-    handles: HashMap<TaskKind, AbortHandle>,
+    next_id: u64,
+    entries: HashMap<u64, TaskEntry>,
 }
 
 impl Tasks {
-    pub(super) fn abort(&mut self, kind: TaskKind) -> bool {
-        if let Some(handle) = self.handles.remove(&kind) {
-            handle.abort();
-            true
-        } else {
-            false
-        }
+    fn insert(&mut self, kind: TaskKind, handle: AbortHandle) {
+        self.next_id = self.next_id.wrapping_add(1);
+        self.entries
+            .insert(self.next_id, TaskEntry { kind, handle });
+    }
+
+    fn take_kind(&mut self, kind: TaskKind) -> Vec<AbortHandle> {
+        let ids = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.kind == kind)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        ids.into_iter()
+            .filter_map(|id| self.entries.remove(&id))
+            .map(|entry| entry.handle)
+            .collect()
+    }
+
+    fn take_finished(&mut self) -> Vec<TaskKind> {
+        let finished = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.handle.is_finished())
+            .map(|(id, entry)| (*id, entry.kind))
+            .collect::<Vec<_>>();
+        finished
+            .into_iter()
+            .map(|(id, kind)| {
+                self.entries.remove(&id);
+                kind
+            })
+            .collect()
     }
 
     pub(super) fn abort_all(&mut self) {
-        for (_, handle) in self.handles.drain() {
-            handle.abort();
+        for (_, entry) in self.entries.drain() {
+            entry.handle.abort();
         }
     }
 }
@@ -117,171 +222,99 @@ impl App {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        let previous = self.tasks.take_kind(kind);
+        self.finish_aborted_tasks(kind, previous);
         let handle = self.runtime.spawn(future);
-        if let Some(previous) = self.tasks.handles.insert(kind, handle.abort_handle()) {
-            previous.abort();
+        self.tasks.insert(kind, handle.abort_handle());
+    }
 
-            if let Some(operation) = kind.operation() {
+    pub(super) fn spawn_tracked_task<F>(&mut self, kind: TaskKind, future: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let handle = self.runtime.spawn(future);
+        self.tasks.insert(kind, handle.abort_handle());
+    }
+
+    fn finish_aborted_tasks(&mut self, kind: TaskKind, handles: Vec<AbortHandle>) {
+        if let Some(operation) = kind.operation() {
+            for handle in handles {
+                handle.abort();
                 self.state.finish_operation(operation);
+            }
+        } else {
+            for handle in handles {
+                handle.abort();
             }
         }
     }
 
     pub(super) fn cancel_task(&mut self, kind: TaskKind) {
-        if self.tasks.abort(kind)
-            && let Some(operation) = kind.operation()
-        {
-            self.state.finish_operation(operation);
-        }
+        let handles = self.tasks.take_kind(kind);
+        self.finish_aborted_tasks(kind, handles);
     }
 
     pub(super) fn settle_tasks(&mut self) {
-        let finished = self
-            .tasks
-            .handles
-            .iter()
-            .filter(|(_, handle)| handle.is_finished())
-            .map(|(kind, _)| *kind)
-            .collect::<Vec<_>>();
-        for kind in finished {
-            self.tasks.handles.remove(&kind);
+        for kind in self.tasks.take_finished() {
             if let Some(operation) = kind.operation() {
                 self.state.finish_operation(operation);
             }
         }
     }
 
+    fn recover_from_dropped_events(&mut self) {
+        if !self.events_overflow.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        if self.state.api.is_none() {
+            return;
+        }
+        self.state.set_error_status(
+            "Some realtime updates could not be delivered; reloading the current view",
+        );
+        let mut actions = vec![
+            Action::RefreshNavigation,
+            Action::RefreshUnread,
+            Action::RefreshThreads,
+        ];
+        if self.state.posts.latest_loaded
+            && let Some(channel_id) = self.state.selected_channel.clone()
+        {
+            actions.push(Action::RefreshPosts(channel_id));
+        }
+        if let Some(channel_id) = self.state.pinned.channel_id.clone() {
+            actions.push(Action::LoadPinned { channel_id });
+        }
+        self.handle_actions(actions);
+    }
+
     pub(super) fn drain_events(&mut self) {
-        while let Ok((generation, event)) = self.rx.try_recv() {
+        let mut processed = 0usize;
+        for _ in 0..MAX_EVENTS_PER_FRAME {
+            let Ok((generation, event)) = self.rx.try_recv() else {
+                break;
+            };
+            processed += 1;
             if generation != self.state.login_generation {
                 continue;
             }
-            if self.state.api.is_none() && !retains_without_session(&event) {
-                continue;
-            }
-            if let UiEvent::UserProfileLoaded { user_id, result } = event {
-                match result {
-                    Ok(profile) => self.profiles.complete(&user_id, profile),
-                    Err(error) if error.is_unauthorized() => {
-                        let actions = self.state.expire_session();
-                        self.handle_actions(actions);
-                    }
-                    Err(_) => self.profiles.fail(&user_id),
-                }
-                continue;
-            }
-            if let UiEvent::ChannelCreated {
-                request_id,
-                team_id,
-                result,
-            } = event
-            {
-                self.handle_channel_created(request_id, team_id, result);
-                continue;
-            }
-            if let UiEvent::UserDirectoryLoaded {
-                request_id,
-                term,
-                result,
-            } = event
-            {
-                self.handle_user_directory_loaded(request_id, term, result);
-                continue;
-            }
-            if let UiEvent::DirectChatOpened { request_id, .. } = &event
-                && *request_id != self.direct_chat_request_id
-            {
-                continue;
-            }
-            if let UiEvent::DirectChatOpened {
-                request_id,
-                author_name,
-                result,
-            } = event
-            {
-                let waiting = self.is_waiting_for_direct_chat(request_id);
-                self.profile_card = None;
-                match result {
-                    Ok(mut channel) => {
-                        let channel_id = channel.id.clone();
-
-                        channel.peer_name = Some(author_name.clone());
-                        if !self
-                            .state
-                            .direct_channels
-                            .iter()
-                            .any(|existing| existing.id == channel_id)
-                        {
-                            self.state.direct_channels.push(channel);
-                            self.state.rebuild_labels_and_sort();
-                        } else if let Some(existing) = self
-                            .state
-                            .direct_channels
-                            .iter_mut()
-                            .find(|existing| existing.id == channel_id)
-                        {
-                            existing.peer_name = Some(author_name.clone());
-                            self.state.rebuild_labels_and_sort();
-                        }
-                        self.state.close_thread();
-                        self.state
-                            .set_status(format!("Opened direct chat with {author_name}"));
-                        self.focus_composer = true;
-                        if waiting {
-                            self.complete_direct_chat();
-                        }
-                        self.load_posts(channel_id);
-                    }
-                    Err(error) if error.is_unauthorized() => {
-                        let actions = self.state.expire_session();
-                        self.handle_actions(actions);
-                    }
-                    Err(error) => {
-                        let message = format!("Could not open direct chat: {error}");
-                        if waiting {
-                            self.fail_direct_chat(request_id, message);
-                        } else {
-                            self.state.set_error_status(message);
-                        }
-                    }
-                }
-                continue;
-            }
-            if let UiEvent::MentionUsersLoaded { generation, result } = event {
-                if generation != self.mention_generation || !self.mention_loading {
-                    continue;
-                }
-                self.mention_loading = false;
-                match result {
-                    Ok(users) => {
-                        self.mention_users = Some(users);
-                    }
-                    Err(error) => {
-                        if error.is_unauthorized() {
-                            let actions = self.state.expire_session();
-                            self.handle_actions(actions);
-                        } else {
-                            self.mention_error = Some("Could not load chat members".to_owned());
-                            self.mention_error_at = Some(std::time::Instant::now());
-                        }
-                    }
-                }
-                continue;
-            }
             let event = match event {
-                UiEvent::ImageLoaded { key, result } => {
-                    self.complete_image(key, result);
+                IncomingEvent::App(AppEvent::CredentialsAccepted) => {
+                    self.persist_settings();
                     continue;
                 }
-                UiEvent::FileDownloaded {
-                    file_id,
-                    file_name,
-                    result,
-                } => {
-                    self.complete_download(file_id, file_name, result);
+                IncomingEvent::App(event) => {
+                    if self.state.api.is_some() {
+                        self.handle_app_event(event);
+                    }
                     continue;
                 }
-                event => event,
+                IncomingEvent::Domain(event) => {
+                    if self.state.api.is_none() && !matches!(event, UiEvent::LoggedIn { .. }) {
+                        continue;
+                    }
+                    event
+                }
             };
             let reset_composer = match &event {
                 UiEvent::PostSent(Ok(post), sent, _, _)
@@ -308,7 +341,6 @@ impl App {
                 } => Some(*generation),
                 _ => None,
             };
-            let save_credentials = matches!(event, UiEvent::CredentialsAccepted);
             let read_mark = match &event {
                 UiEvent::ReadMarkSucceeded {
                     channel_id,
@@ -319,20 +351,24 @@ impl App {
             };
 
             match &event {
-                UiEvent::PostsLoaded(Ok((generation, page))) => {
-                    if *generation == self.state.data_generation
-                        && let Some(channel_id) = self.state.selected_channel.clone()
-                    {
+                UiEvent::PostsLoaded {
+                    generation,
+                    result: Ok(page),
+                } if *generation == self.state.data_generation => {
+                    if let Some(channel_id) = self.state.selected_channel.clone() {
                         for post in &page.posts {
                             self.cache_preview(&channel_id, post);
                         }
                     }
                 }
-                UiEvent::PostsRefreshed(Ok((generation, refresh_generation, page))) => {
-                    if *generation == self.state.data_generation
-                        && *refresh_generation == self.state.refresh_generation
-                        && let Some(channel_id) = self.state.selected_channel.clone()
-                    {
+                UiEvent::PostsRefreshed {
+                    data_generation,
+                    refresh_generation,
+                    result: Ok(page),
+                } if *data_generation == self.state.data_generation
+                    && *refresh_generation == self.state.refresh_generation =>
+                {
+                    if let Some(channel_id) = self.state.selected_channel.clone() {
                         for post in &page.posts {
                             self.cache_preview(&channel_id, post);
                         }
@@ -350,35 +386,6 @@ impl App {
                 _ => {}
             }
 
-            if let UiEvent::FilesSelected {
-                composer_key,
-                result,
-            } = &event
-            {
-                match result {
-                    Ok(paths) => {
-                        if !paths.is_empty() {
-                            let selected =
-                                self.attachments.entry(composer_key.clone()).or_default();
-                            let (added, skipped) = chat::merge_attachments(selected, paths);
-                            if skipped > 0 {
-                                self.state.set_status(format!(
-                                    "Attached {added} file(s); {skipped} skipped \
-                                     (only files are accepted, at most {} per message)",
-                                    chat::MAX_ATTACHMENTS
-                                ));
-                            }
-                        }
-                    }
-                    Err(error) => self.state.set_error_status(error.clone()),
-                }
-            }
-            if let UiEvent::AttachmentPickerClosed { composer_key } = &event
-                && self.attachments.get(composer_key).is_none_or(Vec::is_empty)
-            {
-                self.state
-                    .set_status("File picker closed without selecting files");
-            }
             if let UiEvent::PostSent(Ok(_), _, composer_key, sent_files) = &event {
                 if let Some(selected) = self.attachments.get_mut(composer_key) {
                     for sent in sent_files {
@@ -392,7 +399,7 @@ impl App {
                 }
 
                 for sent in sent_files {
-                    chat::delete_pasted_image(sent);
+                    crate::attachments::delete_pasted_image(sent);
                 }
             }
 
@@ -440,9 +447,6 @@ impl App {
                 let marker = self.read_markers.entry(channel_id).or_insert(create_at);
                 *marker = (*marker).max(create_at);
             }
-            if save_credentials {
-                self.persist_settings();
-            }
             if let Some(generation) = starting_login
                 && generation == self.state.login_generation
             {
@@ -455,6 +459,144 @@ impl App {
             }
             self.refresh_read_markers();
             self.handle_actions(actions);
+        }
+        if processed == MAX_EVENTS_PER_FRAME {
+            self.events.ctx.request_repaint();
+        }
+        self.recover_from_dropped_events();
+    }
+
+    fn handle_app_event(&mut self, event: AppEvent) {
+        match event {
+            AppEvent::CredentialsAccepted => {}
+            AppEvent::UserProfileLoaded { user_id, result } => match result {
+                Ok(profile) => self.profiles.complete(&user_id, *profile),
+                Err(error) if error.is_unauthorized() => {
+                    let actions = self.state.expire_session();
+                    self.handle_actions(actions);
+                }
+                Err(_) => self.profiles.fail(&user_id),
+            },
+            AppEvent::ChannelCreated {
+                request_id,
+                team_id,
+                result,
+            } => self.handle_channel_created(request_id, team_id, result),
+            AppEvent::UserDirectoryLoaded {
+                request_id,
+                term,
+                result,
+            } => self.handle_user_directory_loaded(request_id, term, result),
+            AppEvent::DirectChatOpened {
+                request_id,
+                author_name,
+                result,
+            } => {
+                if request_id != self.direct_chat_request_id {
+                    return;
+                }
+                let waiting = self.is_waiting_for_direct_chat(request_id);
+                self.profile_card = None;
+                match result {
+                    Ok(mut channel) => {
+                        let channel_id = channel.id.clone();
+
+                        channel.peer_name = Some(author_name.clone());
+                        if !self
+                            .state
+                            .direct_channels
+                            .iter()
+                            .any(|existing| existing.id == channel_id)
+                        {
+                            self.state.direct_channels.push(channel);
+                            self.state.rebuild_labels_and_sort();
+                        } else if let Some(existing) = self
+                            .state
+                            .direct_channels
+                            .iter_mut()
+                            .find(|existing| existing.id == channel_id)
+                        {
+                            existing.peer_name = Some(author_name.clone());
+                            self.state.rebuild_labels_and_sort();
+                        }
+                        self.state.close_thread();
+                        self.state
+                            .set_status(format!("Opened direct chat with {author_name}"));
+                        self.focus_composer = true;
+                        if waiting {
+                            self.complete_direct_chat();
+                        }
+                        self.load_posts(channel_id);
+                    }
+                    Err(error) if error.is_unauthorized() => {
+                        let actions = self.state.expire_session();
+                        self.handle_actions(actions);
+                    }
+                    Err(error) => {
+                        let message = format!("Could not open direct chat: {error}");
+                        if waiting {
+                            self.fail_direct_chat(request_id, message);
+                        } else {
+                            self.state.set_error_status(message);
+                        }
+                    }
+                }
+            }
+            AppEvent::MentionUsersLoaded { generation, result } => {
+                if generation != self.mention_generation || !self.mention_loading {
+                    return;
+                }
+                self.mention_loading = false;
+                match result {
+                    Ok(users) => {
+                        self.mention_users = Some(users);
+                    }
+                    Err(error) => {
+                        if error.is_unauthorized() {
+                            let actions = self.state.expire_session();
+                            self.handle_actions(actions);
+                        } else {
+                            self.mention_error = Some("Could not load chat members".to_owned());
+                            self.mention_error_at = Some(std::time::Instant::now());
+                        }
+                    }
+                }
+            }
+            AppEvent::FilesSelected {
+                composer_key,
+                result,
+            } => match result {
+                Ok(paths) => {
+                    if !paths.is_empty() {
+                        let selected = self.attachments.entry(composer_key).or_default();
+                        let (added, skipped) = chat::merge_attachments(selected, &paths);
+                        if skipped > 0 {
+                            self.state.set_status(format!(
+                                "Attached {added} file(s); {skipped} skipped \
+                                 (only files are accepted, at most {} per message)",
+                                chat::MAX_ATTACHMENTS
+                            ));
+                        }
+                    }
+                }
+                Err(error) => self.state.set_error_status(error),
+            },
+            AppEvent::AttachmentPickerClosed { composer_key } => {
+                if self
+                    .attachments
+                    .get(&composer_key)
+                    .is_none_or(Vec::is_empty)
+                {
+                    self.state
+                        .set_status("File picker closed without selecting files");
+                }
+            }
+            AppEvent::ImageLoaded { key, result } => self.complete_image(key, result),
+            AppEvent::FileDownloaded {
+                file_id,
+                file_name,
+                result,
+            } => self.complete_download(file_id, file_name, result),
         }
     }
 
@@ -544,20 +686,9 @@ impl App {
                 thread_id,
                 timestamp,
             } => self.mark_thread_read(thread_id, timestamp),
-            Action::ExpireSession => {
-                let _ = self.realtime_stop.send(true);
-                self.tasks.abort_all();
-                self.reset_session_ui();
-            }
+            Action::ExpireSession => self.end_session(SessionEnd::Expired),
         }
     }
-}
-
-fn retains_without_session(event: &UiEvent) -> bool {
-    matches!(
-        event,
-        UiEvent::LoggedIn { .. } | UiEvent::CredentialsAccepted
-    )
 }
 
 #[cfg(test)]
@@ -566,33 +697,53 @@ mod tests {
 
     #[test]
     fn events_are_tagged_with_the_session_generation() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let overflow = Arc::new(AtomicBool::new(false));
         let sender = EventSender {
             tx,
             ctx: egui::Context::default(),
             generation: 7,
+            overflow,
         };
         sender.send(UiEvent::ChannelsChanged);
         let (generation, event) = rx.try_recv().unwrap();
         assert_eq!(generation, 7);
-        assert!(matches!(event, UiEvent::ChannelsChanged));
+        assert!(matches!(
+            event,
+            IncomingEvent::Domain(UiEvent::ChannelsChanged)
+        ));
 
         sender.at_generation(8).send(UiEvent::ChannelsChanged);
         assert_eq!(rx.try_recv().unwrap().0, 8);
     }
 
     #[test]
-    fn events_without_a_session_keep_only_login_related_items() {
-        assert!(retains_without_session(&UiEvent::CredentialsAccepted));
-        assert!(retains_without_session(&UiEvent::LoggedIn {
-            generation: 0,
-            result: Err(crate::mattermost::ApiError::Unauthorized),
-        }));
-        assert!(!retains_without_session(&UiEvent::ChannelsChanged));
-        assert!(!retains_without_session(&UiEvent::PostDeleted {
-            post_id: "post".to_owned(),
-            channel_id: "channel".to_owned(),
-        }));
+    fn a_full_queue_records_an_overflow_instead_of_growing() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let overflow = Arc::new(AtomicBool::new(false));
+        let sender = EventSender {
+            tx,
+            ctx: egui::Context::default(),
+            generation: 7,
+            overflow: overflow.clone(),
+        };
+        sender.send(UiEvent::ChannelsChanged);
+        sender.send(UiEvent::ChannelsChanged);
+        assert!(overflow.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_task_registry_tracks_concurrent_tasks_of_one_kind() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut tasks = Tasks::default();
+        let first = runtime.spawn(std::future::pending::<()>());
+        let second = runtime.spawn(std::future::pending::<()>());
+        tasks.insert(TaskKind::Reaction, first.abort_handle());
+        tasks.insert(TaskKind::Reaction, second.abort_handle());
+        assert_eq!(tasks.take_kind(TaskKind::Reaction).len(), 2);
+        assert!(tasks.take_kind(TaskKind::Reaction).is_empty());
     }
 
     #[test]

@@ -501,15 +501,6 @@ fn config_path() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(appdata).join("mmzero").join("mmzero.ini"));
     }
 
-    #[cfg(target_os = "macos")]
-    if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join("mmzero")
-            .join("mmzero.ini"));
-    }
-
     config_path_from(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),

@@ -34,18 +34,23 @@ impl App {
                         ui.label(egui::RichText::new(symbol).color(color))
                             .on_hover_text(tooltip);
                     }
-                    if self.state.busy {
+                    if self.state.is_busy() {
                         ui.spinner();
                     }
-                    if !self.state.status.is_empty() {
-                        let status = if self.state.status_is_error {
-                            egui::RichText::new(&self.state.status)
-                                .color(ui.visuals().error_fg_color)
+                    if let Some(notice) = self.state.notices.display() {
+                        let text = notice.text.clone();
+                        let is_error = self.state.notices.is_error();
+                        let hover = self.state.notices.hover_text().unwrap_or_default();
+                        let rich = if is_error {
+                            egui::RichText::new(&text).color(ui.visuals().error_fg_color)
                         } else {
-                            egui::RichText::new(&self.state.status).weak()
+                            egui::RichText::new(&text).weak()
                         };
-                        ui.add(egui::Label::new(status).truncate())
-                            .on_hover_text(&self.state.status);
+                        ui.add(egui::Label::new(rich).truncate())
+                            .on_hover_text(hover);
+                        if is_error && ui.small_button("×").on_hover_text("Dismiss").clicked() {
+                            self.state.notices.dismiss_error();
+                        }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.state.api.is_some() && ui.small_button("Sign out").clicked() {
@@ -117,7 +122,7 @@ impl App {
 
     pub(super) fn show_login(&mut self, ui: &mut egui::Ui) {
         let mut login = false;
-        let editing = !self.state.busy;
+        let editing = !self.state.is_busy();
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(60.0);
@@ -146,7 +151,7 @@ impl App {
                 ui.label("Password");
                 let password = ui.add_enabled(
                     editing,
-                    egui::TextEdit::singleline(&mut self.state.password)
+                    egui::TextEdit::singleline(&mut *self.state.password)
                         .id(egui::Id::unique(crate::ui::LOGIN_PASSWORD_ID))
                         .password(true)
                         .hint_text("The password is not saved"),

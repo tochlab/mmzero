@@ -253,41 +253,6 @@ impl AppState {
         }
     }
 
-    pub(crate) fn note_unread_post(&mut self, channel_id: &str, active_channel: bool) {
-        if active_channel
-            && self.window_active
-            && self.thread.selected_thread.is_none()
-            && self.posts.viewing_latest_messages
-        {
-            return;
-        }
-        if !self.is_known_channel(channel_id) || self.is_channel_muted(channel_id) {
-            return;
-        }
-        let entry = self.unread.unread.entry(channel_id.to_owned()).or_default();
-
-        entry.msg_count = entry.msg_count.saturating_add(1);
-        entry.all_msg_count = entry.all_msg_count.saturating_add(1);
-    }
-
-    pub(crate) fn note_direct_reply_unread(&mut self, channel_id: &str, root_id: &str) {
-        if self.window_active
-            && self.selected_channel.as_deref() == Some(channel_id)
-            && self.thread.selected_thread.as_deref() == Some(root_id)
-            && self.thread.thread_viewing_latest
-        {
-            return;
-        }
-        if !self.is_known_channel(channel_id)
-            || !self.is_direct_channel(channel_id)
-            || self.is_channel_muted(channel_id)
-        {
-            return;
-        }
-        let entry = self.unread.unread.entry(channel_id.to_owned()).or_default();
-        entry.all_msg_count = entry.all_msg_count.saturating_add(1);
-    }
-
     pub(crate) fn insert_root_post(&mut self, post: Post) {
         if self
             .posts
@@ -321,17 +286,7 @@ impl AppState {
             self.thread.thread_posts.remove(0);
         }
         enforce_text_budget(&mut self.thread.thread_posts, MAX_THREAD_TEXT_BYTES);
-        if let Some(root) = self.posts.posts.iter_mut().find(|root| root.id == root_id) {
-            root.reply_count += 1;
-        }
-        if let Some(root) = self
-            .thread
-            .thread_root_post
-            .as_mut()
-            .filter(|root| root.id == root_id)
-        {
-            root.reply_count += 1;
-        }
+        self.for_each_post_copy_mut(&root_id, |root| root.reply_count += 1);
     }
 
     pub(crate) fn apply_own_post(&mut self, post: Post) {
@@ -374,29 +329,96 @@ impl AppState {
         let Some(user_id) = self.current_user_id() else {
             return false;
         };
-        let reacted = |post: &Post| {
-            post.id == post_id
-                && post.metadata.reactions.iter().any(|reaction| {
-                    reaction.user_id == user_id && reaction.emoji_name == emoji_name
-                })
-        };
-        self.posts.posts.iter().any(reacted)
-            || self.thread.thread_posts.iter().any(reacted)
-            || self.thread.thread_root_post.as_ref().is_some_and(reacted)
-            || self.pinned.posts.iter().any(reacted)
+        self.any_post_copy(post_id, |post| {
+            post.metadata
+                .reactions
+                .iter()
+                .any(|reaction| reaction.user_id == user_id && reaction.emoji_name == emoji_name)
+        })
+    }
+
+    pub(crate) fn for_each_post_copy_mut(
+        &mut self,
+        post_id: &str,
+        mut apply: impl FnMut(&mut Post),
+    ) {
+        for post in self
+            .posts
+            .posts
+            .iter_mut()
+            .filter(|post| post.id == post_id)
+        {
+            apply(post);
+        }
+        for post in self
+            .thread
+            .thread_posts
+            .iter_mut()
+            .filter(|post| post.id == post_id)
+        {
+            apply(post);
+        }
+        if let Some(root) = self
+            .thread
+            .thread_root_post
+            .as_mut()
+            .filter(|post| post.id == post_id)
+        {
+            apply(root);
+        }
+        for post in self
+            .pinned
+            .posts
+            .iter_mut()
+            .filter(|post| post.id == post_id)
+        {
+            apply(post);
+        }
+        for thread in self
+            .threads
+            .threads
+            .iter_mut()
+            .filter(|thread| thread.post.id == post_id)
+        {
+            apply(&mut thread.post);
+        }
+    }
+
+    pub(crate) fn any_post_copy(&self, post_id: &str, predicate: impl Fn(&Post) -> bool) -> bool {
+        self.posts
+            .posts
+            .iter()
+            .filter(|post| post.id == post_id)
+            .any(&predicate)
+            || self
+                .thread
+                .thread_posts
+                .iter()
+                .filter(|post| post.id == post_id)
+                .any(&predicate)
+            || self
+                .thread
+                .thread_root_post
+                .as_ref()
+                .filter(|post| post.id == post_id)
+                .is_some_and(&predicate)
+            || self
+                .pinned
+                .posts
+                .iter()
+                .filter(|post| post.id == post_id)
+                .any(&predicate)
             || self
                 .threads
                 .threads
                 .iter()
-                .any(|thread| reacted(&thread.post))
+                .filter(|thread| thread.post.id == post_id)
+                .any(|thread| predicate(&thread.post))
     }
 
     pub(crate) fn apply_reaction(&mut self, reaction: &Reaction, added: bool) -> bool {
         let mut changed = false;
-        let mut update = |post: &mut Post| {
-            if post.id != reaction.post_id {
-                return;
-            }
+        self.for_each_post_copy_mut(&reaction.post_id, |post| {
             let existing = post.metadata.reactions.iter().position(|current| {
                 current.user_id == reaction.user_id && current.emoji_name == reaction.emoji_name
             });
@@ -409,22 +431,7 @@ impl AppState {
                 post.metadata.reactions.remove(index);
                 changed = true;
             }
-        };
-        for post in &mut self.posts.posts {
-            update(post);
-        }
-        for post in &mut self.thread.thread_posts {
-            update(post);
-        }
-        if let Some(root) = self.thread.thread_root_post.as_mut() {
-            update(root);
-        }
-        for post in &mut self.pinned.posts {
-            update(post);
-        }
-        for thread in &mut self.threads.threads {
-            update(&mut thread.post);
-        }
+        });
         changed
     }
 
@@ -451,17 +458,9 @@ impl AppState {
             self.close_thread();
         }
         if let Some(root_id) = root_id {
-            if let Some(root) = self.posts.posts.iter_mut().find(|post| post.id == root_id) {
+            self.for_each_post_copy_mut(&root_id, |root| {
                 root.reply_count = root.reply_count.saturating_sub(1);
-            }
-            if let Some(root) = self
-                .thread
-                .thread_root_post
-                .as_mut()
-                .filter(|post| post.id == root_id)
-            {
-                root.reply_count = root.reply_count.saturating_sub(1);
-            }
+            });
         }
     }
 }

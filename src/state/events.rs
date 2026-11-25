@@ -1,49 +1,42 @@
 use super::*;
 
 pub enum UiEvent {
-    CredentialsAccepted,
     LoggedIn {
         generation: u64,
         result: Result<LoginData, ApiError>,
     },
-    ChannelsLoaded(Result<(u64, Vec<Channel>), ApiError>),
-    NavigationLoaded(Result<(u64, Vec<Channel>, Vec<Channel>), ApiError>),
-    MentionUsersLoaded {
+    ChannelsLoaded {
         generation: u64,
-        result: Result<Vec<MentionUser>, ApiError>,
+        result: Result<Vec<Channel>, ApiError>,
     },
-    UserProfileLoaded {
-        user_id: String,
-        result: Result<UserProfile, ApiError>,
+    NavigationLoaded {
+        generation: u64,
+        result: Result<(Vec<Channel>, Vec<Channel>), ApiError>,
     },
-    DirectChatOpened {
-        request_id: u64,
-        author_name: String,
-        result: Result<Channel, ApiError>,
+    PostsLoaded {
+        generation: u64,
+        result: Result<PostsPage, ApiError>,
     },
-    ChannelCreated {
-        request_id: u64,
-        team_id: String,
-        result: Result<Channel, ApiError>,
+    PostsRefreshed {
+        data_generation: u64,
+        refresh_generation: u64,
+        result: Result<PostsPage, ApiError>,
     },
-    UserDirectoryLoaded {
-        request_id: u64,
-        term: String,
-        result: Result<Vec<MentionUser>, ApiError>,
-    },
-    PostsLoaded(Result<(u64, PostsPage), ApiError>),
-    PostsRefreshed(Result<(u64, u64, PostsPage), ApiError>),
     PostSent(Result<Post, ApiError>, String, String, Vec<PathBuf>),
-    FilesSelected {
-        composer_key: String,
-        result: Result<Vec<PathBuf>, String>,
+    ThreadLoaded {
+        generation: u64,
+        root_id: String,
+        result: Result<ThreadPage, ApiError>,
     },
-    AttachmentPickerClosed {
-        composer_key: String,
+    OlderThreadLoaded {
+        generation: u64,
+        root_id: String,
+        result: Result<ThreadPage, ApiError>,
     },
-    ThreadLoaded(Result<(u64, String, ThreadPage), ApiError>),
-    OlderThreadLoaded(Result<(u64, String, ThreadPage), ApiError>),
-    OlderPostsLoaded(Result<(u64, Vec<Post>), ApiError>),
+    OlderPostsLoaded {
+        generation: u64,
+        result: Result<Vec<Post>, ApiError>,
+    },
     WebSocketConnected {
         reconnect: bool,
     },
@@ -92,7 +85,10 @@ pub enum UiEvent {
     },
     ChannelsChanged,
     ThreadsChanged,
-    UnreadRefreshed(Result<(u64, UnreadSnapshot), ApiError>),
+    UnreadRefreshed {
+        generation: u64,
+        result: Result<UnreadSnapshot, ApiError>,
+    },
     PinnedPostsLoaded {
         generation: u64,
         channel_id: String,
@@ -112,7 +108,10 @@ pub enum UiEvent {
         result: Result<PostWindow, ApiError>,
     },
 
-    TrayThreadsUnread(Result<(u64, bool), ApiError>),
+    TrayThreadsUnread {
+        generation: u64,
+        result: Result<bool, ApiError>,
+    },
     ChannelMuteUpdated {
         channel_id: String,
         muted: bool,
@@ -128,7 +127,11 @@ pub enum UiEvent {
         post_id: String,
         error: ApiError,
     },
-    ThreadsLoaded(Result<(u64, bool, ThreadsPage), ApiError>),
+    ThreadsLoaded {
+        generation: u64,
+        reset: bool,
+        result: Result<ThreadsPage, ApiError>,
+    },
     ThreadMarkedRead {
         thread_id: String,
         timestamp: i64,
@@ -137,15 +140,6 @@ pub enum UiEvent {
         thread_id: String,
         timestamp: i64,
         error: ApiError,
-    },
-    ImageLoaded {
-        key: ImageKey,
-        result: Result<DecodedImage, ApiError>,
-    },
-    FileDownloaded {
-        file_id: String,
-        file_name: String,
-        result: Result<PathBuf, DownloadError>,
     },
 }
 
@@ -239,7 +233,6 @@ impl AppState {
     pub fn apply_event(&mut self, event: UiEvent) -> Vec<Action> {
         let mut actions = Vec::new();
         match event {
-            UiEvent::CredentialsAccepted => {}
             UiEvent::LoggedIn { generation, result } => {
                 if generation != self.login_generation {
                     return actions;
@@ -293,76 +286,90 @@ impl AppState {
                     Err(error) => self.set_error_status(error.to_string()),
                 }
             }
-            UiEvent::ChannelsLoaded(result) => match result {
-                Ok((generation, channels)) if generation == self.data_generation => {
-                    self.set_channels(channels);
-                    self.unread_generation = self.unread_generation.wrapping_add(1);
-                    self.unread.unread_initialized = false;
-                    self.set_status(format!("Channels: {}", self.channels.len()));
-                    actions.push(Action::RefreshUnread);
-                    actions.push(Action::RefreshThreads);
+            UiEvent::ChannelsLoaded { generation, result } => {
+                if generation != self.data_generation {
+                    return actions;
                 }
-                Ok(_) => {}
-                Err(error) => actions.extend(self.handle_api_error(&error)),
-            },
-            UiEvent::NavigationLoaded(result) => match result {
-                Ok((generation, channels, direct_channels))
-                    if generation == self.navigation_generation =>
-                {
-                    self.set_channels(channels);
-                    self.set_direct_channels(direct_channels);
-                    if let Some(selected) = self.selected_channel.clone()
-                        && !self.is_known_channel(&selected)
-                    {
-                        self.close_thread();
-                        self.posts.posts.clear();
-                        self.selected_channel = None;
-                        self.posts.can_load_older = false;
+                match result {
+                    Ok(channels) => {
+                        self.set_channels(channels);
+                        self.unread_generation = self.unread_generation.wrapping_add(1);
+                        self.unread.unread_initialized = false;
+                        self.set_status(format!("Channels: {}", self.channels.len()));
+                        actions.push(Action::RefreshUnread);
+                        actions.push(Action::RefreshThreads);
                     }
-                    actions.push(Action::RefreshUnread);
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
                 }
-                Ok(_) => {}
-                Err(error) => actions.extend(self.handle_api_error(&error)),
-            },
-            UiEvent::MentionUsersLoaded { .. } => {}
-
-            UiEvent::UserProfileLoaded { .. } => {}
-            UiEvent::DirectChatOpened { .. } => {}
-            UiEvent::ChannelCreated { .. } => {}
-            UiEvent::UserDirectoryLoaded { .. } => {}
-            UiEvent::PostsLoaded(result) => match result {
-                Ok((generation, page)) if generation == self.data_generation => {
-                    let newest_post = newest_post_at(&page.posts);
-                    self.posts.can_load_older = page.has_older;
-                    self.posts.posts = page.posts;
-                    self.posts.latest_loaded = true;
-                    self.posts.focus_post_id = None;
-                    enforce_text_budget(&mut self.posts.posts, MAX_HISTORY_TEXT_BYTES);
-                    if let Some(channel_id) = self.selected_channel.clone() {
-                        self.set_channel_latest_post_time(&channel_id, newest_post);
-                        self.drop_membership_system_posts_from_unread(&channel_id);
-                    }
-                    self.set_status(format!("Messages: {}", self.posts.posts.len()));
-                    if let Some(root_id) = self.thread.selected_thread.clone() {
-                        actions.push(Action::LoadThread(root_id));
-                    }
+            }
+            UiEvent::NavigationLoaded { generation, result } => {
+                if generation != self.navigation_generation {
+                    return actions;
                 }
-                Ok(_) => {}
-                Err(error) => actions.extend(self.handle_api_error(&error)),
-            },
-            UiEvent::PostsRefreshed(result) => match result {
-                Ok((generation, refresh_generation, page))
-                    if generation == self.data_generation
-                        && refresh_generation == self.refresh_generation =>
-                {
-                    if let Some(channel_id) = self.selected_channel.clone() {
-                        self.merge_refreshed_posts(&channel_id, page);
+                match result {
+                    Ok((channels, direct_channels)) => {
+                        self.set_channels(channels);
+                        self.set_direct_channels(direct_channels);
+                        if let Some(selected) = self.selected_channel.clone()
+                            && !self.is_known_channel(&selected)
+                        {
+                            self.close_thread();
+                            self.posts.posts.clear();
+                            self.selected_channel = None;
+                            self.posts.can_load_older = false;
+                        }
+                        actions.push(Action::RefreshUnread);
+                    }
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
+                }
+            }
+            UiEvent::PostsLoaded { generation, result } => {
+                if generation != self.data_generation {
+                    return actions;
+                }
+                match result {
+                    Ok(page) => {
+                        let newest_post = newest_post_at(&page.posts);
+                        self.posts.can_load_older = page.has_older;
+                        self.posts.posts = page.posts;
                         self.posts.latest_loaded = true;
+                        self.posts.focus_post_id = None;
+                        enforce_text_budget(&mut self.posts.posts, MAX_HISTORY_TEXT_BYTES);
+                        if let Some(channel_id) = self.selected_channel.clone() {
+                            self.set_channel_latest_post_time(&channel_id, newest_post);
+                            self.drop_membership_system_posts_from_unread(&channel_id);
+                        }
+                        self.set_status(format!("Messages: {}", self.posts.posts.len()));
+                        if let Some(root_id) = self.thread.selected_thread.clone()
+                            && !self.thread.thread_loaded
+                            && !self.thread_loading()
+                        {
+                            actions.push(Action::LoadThread(root_id));
+                        }
                     }
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
                 }
-                Ok(_) => {}
-                Err(error) => actions.extend(self.handle_api_error(&error)),
-            },
+            }
+            UiEvent::PostsRefreshed {
+                data_generation,
+                refresh_generation,
+                result,
+            } => {
+                if data_generation != self.data_generation
+                    || refresh_generation != self.refresh_generation
+                {
+                    return actions;
+                }
+                match result {
+                    Ok(page) => {
+                        if let Some(channel_id) = self.selected_channel.clone() {
+                            self.merge_refreshed_posts(&channel_id, page);
+                            self.posts.latest_loaded = true;
+                        }
+                    }
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
+                }
+            }
             UiEvent::PostSent(result, sent_message, ..) => match result {
                 Ok(post) => {
                     let submitted = |draft: &str| draft.trim() == sent_message;
@@ -399,48 +406,61 @@ impl AppState {
                 }
                 Err(error) => actions.extend(self.handle_api_error(&error)),
             },
-            UiEvent::FilesSelected { .. } => {}
-            UiEvent::AttachmentPickerClosed { .. } => {}
-            UiEvent::ThreadLoaded(result) => match result {
-                Ok((generation, root_id, page))
-                    if generation == self.thread.thread_generation
-                        && self.thread.selected_thread.as_deref() == Some(&root_id) =>
+            UiEvent::ThreadLoaded {
+                generation,
+                root_id,
+                result,
+            } => {
+                if generation != self.thread.thread_generation
+                    || self.thread.selected_thread.as_deref() != Some(&root_id)
                 {
-                    let page = normalize_thread_page(&root_id, page);
-                    self.thread.thread_posts = page.posts;
-                    enforce_text_budget(&mut self.thread.thread_posts, MAX_THREAD_TEXT_BYTES);
-                    self.thread.thread_last_reply_at = self.thread.thread_last_reply_at.max(
-                        self.thread
-                            .thread_posts
-                            .last()
-                            .map(|post| post.create_at)
-                            .unwrap_or(0),
-                    );
-                    self.thread.can_load_older_thread = page.has_older;
-                    self.thread.thread_viewing_latest = true;
-                    self.thread.thread_jump_to_latest = true;
-                    self.clear_status();
+                    return actions;
                 }
-                Ok(_) => {}
-                Err(error) => actions.extend(self.handle_api_error(&error)),
-            },
-            UiEvent::OlderThreadLoaded(result) => match result {
-                Ok((generation, root_id, page))
-                    if generation == self.thread.thread_generation
-                        && self.thread.selected_thread.as_deref() == Some(&root_id) =>
+                match result {
+                    Ok(page) => {
+                        let page = normalize_thread_page(&root_id, page);
+                        self.thread.thread_loaded = true;
+                        self.thread.thread_posts = page.posts;
+                        enforce_text_budget(&mut self.thread.thread_posts, MAX_THREAD_TEXT_BYTES);
+                        self.thread.thread_last_reply_at = self.thread.thread_last_reply_at.max(
+                            self.thread
+                                .thread_posts
+                                .last()
+                                .map(|post| post.create_at)
+                                .unwrap_or(0),
+                        );
+                        self.thread.can_load_older_thread = page.has_older;
+                        self.thread.thread_viewing_latest = true;
+                        self.thread.thread_jump_to_latest = true;
+                        self.clear_status();
+                    }
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
+                }
+            }
+            UiEvent::OlderThreadLoaded {
+                generation,
+                root_id,
+                result,
+            } => {
+                if generation != self.thread.thread_generation
+                    || self.thread.selected_thread.as_deref() != Some(&root_id)
                 {
-                    self.prepend_older_thread(&root_id, page);
+                    return actions;
                 }
-                Ok(_) => {}
-                Err(error) => actions.extend(self.handle_api_error(&error)),
-            },
-            UiEvent::OlderPostsLoaded(result) => match result {
-                Ok((generation, older_posts)) if generation == self.data_generation => {
-                    self.prepend_older_posts(older_posts);
+                match result {
+                    Ok(page) => self.prepend_older_thread(&root_id, page),
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
                 }
-                Ok(_) => {}
-                Err(error) => actions.extend(self.handle_api_error(&error)),
-            },
+            }
+            UiEvent::OlderPostsLoaded { generation, result } => {
+                if generation != self.data_generation {
+                    return actions;
+                }
+                match result {
+                    Ok(older_posts) => self.prepend_older_posts(older_posts),
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
+                }
+            }
             UiEvent::WebSocketConnected { reconnect } => {
                 self.ws_connected = true;
                 if reconnect {
@@ -457,7 +477,7 @@ impl AppState {
                     }
                 }
                 if let Some(channel_id) = self.selected_channel.clone() {
-                    if self.busy {
+                    if self.posts_loading() {
                         self.posts.pending_refresh_posts = Some(channel_id);
                     } else {
                         actions.push(Action::RefreshPosts(channel_id));
@@ -569,30 +589,34 @@ impl AppState {
             }
             UiEvent::ChannelsChanged => actions.push(Action::RefreshNavigation),
             UiEvent::ThreadsChanged => actions.push(Action::RefreshThreads),
-            UiEvent::UnreadRefreshed(result) => match result {
-                Ok((generation, snapshot)) if generation == self.unread_generation => {
-                    let failed_count = snapshot.failed.len();
-
-                    let thread_unread = snapshot.thread_unread;
-                    self.apply_unread_snapshot(snapshot);
-                    self.unread.unread_initialized = true;
-                    self.threads.tray_signal = match thread_unread {
-                        Some(true) => TraySignal::Unread,
-                        Some(false) => TraySignal::Read,
-                        None => self.threads.tray_signal,
-                    };
-                    if let Some(action) = self.mark_current_channel_read() {
-                        actions.push(action);
-                    }
-                    if failed_count > 0 {
-                        self.set_error_status(format!(
-                            "Could not get unread status for {failed_count} channels"
-                        ));
-                    }
+            UiEvent::UnreadRefreshed { generation, result } => {
+                if generation != self.unread_generation {
+                    return actions;
                 }
-                Ok(_) => {}
-                Err(error) => actions.extend(self.handle_api_error(&error)),
-            },
+                match result {
+                    Ok(snapshot) => {
+                        let failed_count = snapshot.failed.len();
+
+                        let thread_unread = snapshot.thread_unread;
+                        self.apply_unread_snapshot(snapshot);
+                        self.unread.unread_initialized = true;
+                        self.threads.tray_signal = match thread_unread {
+                            Some(true) => TraySignal::Unread,
+                            Some(false) => TraySignal::Read,
+                            None => self.threads.tray_signal,
+                        };
+                        if let Some(action) = self.mark_current_channel_read() {
+                            actions.push(action);
+                        }
+                        if failed_count > 0 {
+                            self.set_error_status(format!(
+                                "Could not get unread status for {failed_count} channels"
+                            ));
+                        }
+                    }
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
+                }
+            }
             UiEvent::PinnedPostsLoaded {
                 generation,
                 channel_id,
@@ -637,21 +661,24 @@ impl AppState {
                     result,
                 ));
             }
-            UiEvent::TrayThreadsUnread(result) => match result {
-                Ok((generation, unread)) if generation == self.threads.tray_generation => {
-                    self.threads.tray_signal = if unread {
-                        TraySignal::Unread
-                    } else {
-                        TraySignal::Read
-                    };
+            UiEvent::TrayThreadsUnread { generation, result } => {
+                if generation != self.threads.tray_generation {
+                    return actions;
                 }
-                Ok(_) => {}
-                Err(error) if error.is_unauthorized() => {
-                    actions.extend(self.handle_api_error(&error));
+                match result {
+                    Ok(unread) => {
+                        self.threads.tray_signal = if unread {
+                            TraySignal::Unread
+                        } else {
+                            TraySignal::Read
+                        };
+                    }
+                    Err(error) if error.is_unauthorized() => {
+                        actions.extend(self.handle_api_error(&error));
+                    }
+                    Err(_) => {}
                 }
-
-                Err(_) => {}
-            },
+            }
             UiEvent::ChannelMuteUpdated {
                 channel_id,
                 muted,
@@ -725,51 +752,59 @@ impl AppState {
                     .insert(channel_id, post_id);
                 actions.extend(self.handle_api_error(&error));
             }
-            UiEvent::ThreadsLoaded(result) => match result {
-                Ok((generation, reset, page)) if generation == self.threads.threads_generation => {
-                    let page_len = page.threads.len();
-                    let mut incoming = page.threads;
+            UiEvent::ThreadsLoaded {
+                generation,
+                reset,
+                result,
+            } => {
+                if generation != self.threads.threads_generation {
+                    return actions;
+                }
+                match result {
+                    Ok(page) => {
+                        let page_len = page.threads.len();
+                        let mut incoming = page.threads;
 
-                    for thread in &mut incoming {
-                        if let Some(read_at) = self.threads.thread_last_read_at.get(&thread.id)
-                            && *read_at >= thread.last_reply_at
-                        {
-                            thread.unread_replies = 0;
-                            thread.unread_mentions = 0;
-                            thread.last_viewed_at = thread.last_viewed_at.max(*read_at);
-                        }
-                    }
-                    if reset {
-                        self.threads.threads = incoming;
-                    } else {
-                        for thread in incoming {
-                            if !self
-                                .threads
-                                .threads
-                                .iter()
-                                .any(|existing| existing.id == thread.id)
+                        for thread in &mut incoming {
+                            if let Some(read_at) = self.threads.thread_last_read_at.get(&thread.id)
+                                && *read_at >= thread.last_reply_at
                             {
-                                self.threads.threads.push(thread);
+                                thread.unread_replies = 0;
+                                thread.unread_mentions = 0;
+                                thread.last_viewed_at = thread.last_viewed_at.max(*read_at);
                             }
                         }
+                        if reset {
+                            self.threads.threads = incoming;
+                        } else {
+                            for thread in incoming {
+                                if !self
+                                    .threads
+                                    .threads
+                                    .iter()
+                                    .any(|existing| existing.id == thread.id)
+                                {
+                                    self.threads.threads.push(thread);
+                                }
+                            }
+                        }
+                        self.threads.threads_total = page.total;
+                        let loaded = self.threads.threads.len() as i64;
+                        self.threads.threads_has_more = if page.total > 0 {
+                            loaded < page.total
+                        } else {
+                            page_len == THREADS_PAGE_SIZE
+                        };
+                        self.threads.threads_loaded = true;
+                        self.threads.threads_load_failed = false;
                     }
-                    self.threads.threads_total = page.total;
-                    let loaded = self.threads.threads.len() as i64;
-                    self.threads.threads_has_more = if page.total > 0 {
-                        loaded < page.total
-                    } else {
-                        page_len == THREADS_PAGE_SIZE
-                    };
-                    self.threads.threads_loaded = true;
-                    self.threads.threads_load_failed = false;
+                    Err(error) => {
+                        self.threads.threads_loaded = true;
+                        self.threads.threads_load_failed = true;
+                        actions.extend(self.handle_api_error(&error));
+                    }
                 }
-                Ok(_) => {}
-                Err(error) => {
-                    self.threads.threads_loaded = true;
-                    self.threads.threads_load_failed = true;
-                    actions.extend(self.handle_api_error(&error));
-                }
-            },
+            }
             UiEvent::ThreadMarkedRead {
                 thread_id,
                 timestamp,
@@ -836,10 +871,6 @@ impl AppState {
                     .insert(thread_id, timestamp);
                 actions.extend(self.handle_api_error(&error));
             }
-
-            UiEvent::ImageLoaded { .. } => {}
-
-            UiEvent::FileDownloaded { .. } => {}
         }
         actions
     }
