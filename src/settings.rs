@@ -855,21 +855,24 @@ mod tests {
 
     #[test]
     fn xdg_home_is_used_when_absolute_and_home_is_the_fallback() {
+        let base = std::env::temp_dir();
+        let xdg = base.join("mmzero-test-config");
+        let home = base.join("mmzero-test-home");
         assert_eq!(
-            config_path_from(Some(std::ffi::OsStr::new("/tmp/user-config")), None).unwrap(),
-            PathBuf::from("/tmp/user-config/mmzero.ini")
+            config_path_from(Some(xdg.as_os_str()), None).unwrap(),
+            xdg.join("mmzero.ini")
         );
         assert_eq!(
-            config_path_from(None, Some(std::ffi::OsStr::new("/home/alice"))).unwrap(),
-            PathBuf::from("/home/alice/.config/mmzero.ini")
+            config_path_from(None, Some(home.as_os_str())).unwrap(),
+            home.join(".config").join("mmzero.ini")
         );
         assert_eq!(
             config_path_from(
                 Some(std::ffi::OsStr::new("relative-config")),
-                Some(std::ffi::OsStr::new("/home/alice"))
+                Some(home.as_os_str())
             )
             .unwrap(),
-            PathBuf::from("/home/alice/.config/mmzero.ini")
+            home.join(".config").join("mmzero.ini")
         );
         assert!(config_path_from(None, None).is_err());
     }

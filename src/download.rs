@@ -336,31 +336,29 @@ mod tests {
 
     #[test]
     fn downloads_directory_honours_the_explicit_override() {
+        let home = std::env::temp_dir().join("mmzero-test-home");
+        let xdg = std::env::temp_dir().join("mmzero-test-xdg");
         assert_eq!(
             downloads_dir_from(
                 Some(os("~/Files")),
-                Some(os("/xdg/downloads")),
-                Some(os("/home/alice")),
+                Some(xdg.as_os_str()),
+                Some(home.as_os_str()),
                 None,
             ),
-            Some(PathBuf::from("/home/alice/Files"))
+            Some(home.join("Files"))
         );
         assert_eq!(
-            downloads_dir_from(
-                None,
-                Some(os("/xdg/downloads")),
-                Some(os("/home/alice")),
-                None
-            ),
-            Some(PathBuf::from("/xdg/downloads"))
+            downloads_dir_from(None, Some(xdg.as_os_str()), Some(home.as_os_str()), None),
+            Some(xdg.clone())
         );
     }
 
     #[test]
     fn downloads_directory_falls_back_to_home() {
+        let home = std::env::temp_dir().join("mmzero-test-home");
         assert_eq!(
-            downloads_dir_from(None, None, Some(os("/home/alice")), None),
-            Some(PathBuf::from("/home/alice/Downloads"))
+            downloads_dir_from(None, None, Some(home.as_os_str()), None),
+            Some(home.join("Downloads"))
         );
         #[cfg(not(windows))]
         assert_eq!(
