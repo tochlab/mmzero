@@ -26,7 +26,7 @@ impl App {
         self.mention_error = None;
         self.mention_error_at = None;
         self.mention_loading = false;
-        self.mention_generation = self.mention_generation.wrapping_add(1);
+        self.requests.mention = self.requests.mention.wrapping_add(1);
         self.cancel_task(TaskKind::Mentions);
         self.mention_input = crate::ui::MentionInputState::default();
     }
@@ -57,8 +57,8 @@ impl App {
                     .and_then(|id| channel.peer_id(id))
             })
             .map(str::to_owned);
-        self.mention_generation = self.mention_generation.wrapping_add(1);
-        let generation = self.mention_generation;
+        self.requests.mention = self.requests.mention.wrapping_add(1);
+        let generation = self.requests.mention;
         self.mention_loading = true;
         self.mention_error = None;
         self.mention_error_at = None;
@@ -120,16 +120,28 @@ impl App {
             return;
         };
         self.close_create_chat();
-        self.navigation_menu = None;
-        self.conversation_menu = None;
+        self.overlays.navigation_menu = None;
+        self.overlays.conversation_menu = None;
         for kind in [
             TaskKind::Channels,
             TaskKind::Posts,
             TaskKind::OlderPosts,
             TaskKind::Thread,
+            TaskKind::RefreshPosts,
+            TaskKind::Threads,
+            TaskKind::TrayThreads,
+            TaskKind::Unread,
+            TaskKind::Navigation,
+            TaskKind::Pinned,
+            TaskKind::JumpPost,
+            TaskKind::ChannelRead,
+            TaskKind::ThreadRead,
+            TaskKind::Mute,
+            TaskKind::Pin,
         ] {
             self.cancel_task(kind);
         }
+        self.prepare_mention_channel(None);
 
         self.images.cancel_queued();
         self.cancel_edit_post();
@@ -154,6 +166,7 @@ impl App {
             TaskKind::OlderPosts,
             TaskKind::Thread,
             TaskKind::JumpPost,
+            TaskKind::RefreshPosts,
         ] {
             self.cancel_task(kind);
         }
@@ -457,7 +470,14 @@ impl App {
         else {
             return;
         };
-        self.cancel_task(TaskKind::JumpPost);
+        for kind in [
+            TaskKind::JumpPost,
+            TaskKind::Posts,
+            TaskKind::OlderPosts,
+            TaskKind::RefreshPosts,
+        ] {
+            self.cancel_task(kind);
+        }
         let events = self.sender();
         self.spawn_task(TaskKind::JumpPost, async move {
             let result: Result<(String, PostWindow), ApiError> = async {
@@ -571,18 +591,17 @@ impl App {
         let Some(team_id) = self.state.selected_team.clone() else {
             return;
         };
-        let Some((generation, before)) = self.state.begin_threads_load(reset) else {
+        let Some((generation, page)) = self.state.begin_threads_load(reset) else {
             return;
         };
         self.cancel_task(TaskKind::Threads);
         let events = self.sender();
         self.spawn_task(TaskKind::Threads, async move {
-            let result = api
-                .user_threads(&team_id, THREADS_PAGE_SIZE, before.as_deref())
-                .await;
+            let result = api.user_threads(&team_id, THREADS_PAGE_SIZE, page).await;
             events.send(UiEvent::ThreadsLoaded {
                 generation,
                 reset,
+                page,
                 result,
             });
         });
@@ -647,7 +666,7 @@ impl App {
     }
 
     pub(super) fn open_thread(&mut self, thread: UserThread) {
-        self.profile_card = None;
+        self.overlays.profile_card = None;
         let root_id = thread.id.clone();
         let channel_id = thread.post.channel_id.clone();
         if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
@@ -660,7 +679,7 @@ impl App {
     pub(super) fn close_thread_view(&mut self) {
         self.cancel_edit_post();
         self.state.close_thread();
-        self.thread_menu = None;
+        self.overlays.thread_menu = None;
 
         self.images.cancel_queued();
     }
@@ -730,10 +749,10 @@ impl App {
         let events = self.sender();
         self.spawn_task(TaskKind::UserDirectory, async move {
             let result = if term.is_empty() {
-                api.team_users_page(&team_id, 0, super::create_chat::DIRECTORY_PAGE_SIZE)
+                api.team_users_page(&team_id, 0, super::create_chat::DIRECTORY_PAGE_SIZE + 1)
                     .await
             } else {
-                api.search_users_by_name(&term, &team_id, super::create_chat::SEARCH_LIMIT)
+                api.search_users_by_name(&term, &team_id, super::create_chat::SEARCH_LIMIT + 1)
                     .await
             };
             events.send_app(AppEvent::UserDirectoryLoaded {
@@ -789,17 +808,18 @@ impl App {
         self.mention_loading = false;
         self.mention_error = None;
         self.mention_error_at = None;
-        self.mention_generation = self.mention_generation.wrapping_add(1);
+        self.requests.mention = self.requests.mention.wrapping_add(1);
         self.mention_input = crate::ui::MentionInputState::default();
-        self.direct_chat_request_id = self.direct_chat_request_id.wrapping_add(1);
+        self.requests.direct_chat = self.requests.direct_chat.wrapping_add(1);
         self.cancel_task(TaskKind::DirectChat);
         self.profiles.clear();
-        self.profile_card = None;
+        self.overlays.profile_card = None;
         self.previews.clear();
         self.close_image_viewer();
         self.images.clear();
         self.markdown.clear();
         self.heights.clear();
+        self.reactions.clear();
         crate::ui::clear_text_edit_state(
             &self.events.ctx,
             eframe::egui::Id::unique(crate::ui::LOGIN_PASSWORD_ID),
@@ -814,20 +834,20 @@ impl App {
         self.focus_search = false;
         self.focus_composer = false;
         self.edit_post = None;
-        self.edit_post_request_id = self.edit_post_request_id.wrapping_add(1);
+        self.requests.edit_post = self.requests.edit_post.wrapping_add(1);
         self.pending_menu_action = None;
-        self.settings_open = false;
-        self.about_open = false;
-        self.thread_menu = None;
-        self.conversation_menu = None;
-        self.navigation_menu = None;
-        self.create_chat = None;
-        self.emoji_picker = None;
+        self.overlays.settings_open = false;
+        self.overlays.about_open = false;
+        self.overlays.thread_menu = None;
+        self.overlays.conversation_menu = None;
+        self.overlays.navigation_menu = None;
+        self.overlays.create_chat = None;
+        self.overlays.emoji_picker = None;
         self.emoji_textures.clear();
         self.emoji_loader.set_api(None);
         self.emoji_loader.clear();
-        self.create_chat_request_id = self.create_chat_request_id.wrapping_add(1);
-        self.directory_request_id = self.directory_request_id.wrapping_add(1);
+        self.requests.create_chat = self.requests.create_chat.wrapping_add(1);
+        self.requests.directory = self.requests.directory.wrapping_add(1);
         self.threads_refresh_due = None;
         self.last_threads_refresh = None;
         self.recent_emoji_save_due = None;
@@ -854,7 +874,7 @@ impl App {
         let api = self.state.api.clone();
         self.end_session(super::SessionEnd::SignedOut);
         if let Some(api) = api {
-            self.runtime.spawn(async move {
+            self.spawn_tracked_task(TaskKind::Logout, async move {
                 let _ = api.logout().await;
             });
         }

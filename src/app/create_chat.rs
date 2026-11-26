@@ -80,6 +80,7 @@ pub(super) struct DirectPicker {
     pending_request: Option<u64>,
     generation: u64,
     pending_search: Option<PendingSearch>,
+    truncated: bool,
     focus_filter: bool,
 }
 
@@ -99,6 +100,7 @@ impl DirectPicker {
             pending_request: None,
             generation: 0,
             pending_search: None,
+            truncated: false,
             focus_filter: true,
         }
     }
@@ -112,6 +114,7 @@ impl DirectPicker {
         self.loading = true;
         self.error = None;
         self.selected = None;
+        self.truncated = false;
         ctx.request_repaint_after(SEARCH_DEBOUNCE);
     }
 }
@@ -129,7 +132,7 @@ impl App {
                 .set_error_status("Select a team before creating a channel");
             return;
         }
-        self.create_chat = Some(CreateChat::Channel(ChannelDraft::new()));
+        self.overlays.create_chat = Some(CreateChat::Channel(ChannelDraft::new()));
     }
 
     pub(super) fn open_direct_picker(&mut self) {
@@ -138,18 +141,20 @@ impl App {
                 .set_error_status("Select a team before starting a direct message");
             return;
         };
-        self.create_chat = Some(CreateChat::Direct(DirectPicker::new()));
+        self.overlays.create_chat = Some(CreateChat::Direct(DirectPicker::new()));
         self.start_user_directory_request(team_id, String::new());
     }
 
     pub(super) fn close_create_chat(&mut self) {
-        self.create_chat = None;
+        self.overlays.create_chat = None;
         self.cancel_task(TaskKind::CreateChannel);
         self.cancel_task(TaskKind::UserDirectory);
+        self.cancel_task(TaskKind::DirectChat);
+        self.requests.direct_chat = self.requests.direct_chat.wrapping_add(1);
     }
 
     pub(super) fn show_create_chat(&mut self, ctx: &egui::Context) {
-        if self.create_chat.is_none() {
+        if self.overlays.create_chat.is_none() {
             return;
         }
         self.poll_create_chat_search(ctx);
@@ -157,7 +162,7 @@ impl App {
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let enter =
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let Some(mut create) = self.create_chat.take() else {
+        let Some(mut create) = self.overlays.create_chat.take() else {
             return;
         };
         let url_prefix = channel_url_prefix(&self.state);
@@ -169,10 +174,10 @@ impl App {
         self.images = images;
 
         match action {
-            None => self.create_chat = Some(create),
+            None => self.overlays.create_chat = Some(create),
             Some(CreateChatAction::Close) => {
                 if matches!(&create, CreateChat::Channel(draft) if draft.submitting) {
-                    self.create_chat = Some(create);
+                    self.overlays.create_chat = Some(create);
                 } else {
                     self.close_create_chat();
                 }
@@ -183,7 +188,7 @@ impl App {
                 }
             }
             Some(CreateChatAction::StartDirect { user_id, name }) => {
-                self.create_chat = Some(create);
+                self.overlays.create_chat = Some(create);
                 self.start_direct(user_id, name);
             }
         }
@@ -191,23 +196,23 @@ impl App {
 
     fn submit_channel(&mut self, mut draft: ChannelDraft) {
         if draft.submitting {
-            self.create_chat = Some(CreateChat::Channel(draft));
+            self.overlays.create_chat = Some(CreateChat::Channel(draft));
             return;
         }
         let Some(team_id) = self.state.selected_team.clone() else {
             draft.error = Some("Select a team first".to_owned());
-            self.create_chat = Some(CreateChat::Channel(draft));
+            self.overlays.create_chat = Some(CreateChat::Channel(draft));
             return;
         };
-        self.create_chat_request_id = self.create_chat_request_id.wrapping_add(1);
-        let request_id = self.create_chat_request_id;
+        self.requests.create_chat = self.requests.create_chat.wrapping_add(1);
+        let request_id = self.requests.create_chat;
         let name = draft.url_name.clone();
         let display_name = draft.display_name.trim().to_owned();
         let channel_type = draft.visibility.channel_type().to_owned();
         draft.submitting = true;
         draft.error = None;
         draft.request_id = Some(request_id);
-        self.create_chat = Some(CreateChat::Channel(draft));
+        self.overlays.create_chat = Some(CreateChat::Channel(draft));
         self.handle_action(Action::CreateChannel {
             request_id,
             team_id,
@@ -218,7 +223,7 @@ impl App {
     }
 
     fn start_direct(&mut self, user_id: String, name: String) {
-        let Some(CreateChat::Direct(picker)) = &self.create_chat else {
+        let Some(CreateChat::Direct(picker)) = &self.overlays.create_chat else {
             return;
         };
         if picker.pending_request.is_some() {
@@ -226,7 +231,7 @@ impl App {
         }
         let requested = self.open_direct_chat(user_id.clone(), name);
         if let Some(request_id) = requested {
-            if let Some(CreateChat::Direct(picker)) = &mut self.create_chat
+            if let Some(CreateChat::Direct(picker)) = &mut self.overlays.create_chat
                 && picker.selected.as_deref() == Some(user_id.as_str())
             {
                 picker.pending_request = Some(request_id);
@@ -237,16 +242,16 @@ impl App {
     }
 
     fn finish_direct_picker(&mut self) {
-        self.create_chat = None;
+        self.overlays.create_chat = None;
         self.cancel_task(TaskKind::UserDirectory);
         self.navigation_filter = NavigationFilter::Direct;
-        self.profile_card = None;
-        self.thread_menu = None;
+        self.overlays.profile_card = None;
+        self.overlays.thread_menu = None;
     }
 
     fn poll_create_chat_search(&mut self, ctx: &egui::Context) {
         let request = {
-            let Some(CreateChat::Direct(picker)) = self.create_chat.as_mut() else {
+            let Some(CreateChat::Direct(picker)) = self.overlays.create_chat.as_mut() else {
                 return;
             };
             let Some(pending) = picker.pending_search.as_ref() else {
@@ -274,9 +279,9 @@ impl App {
     }
 
     fn start_user_directory_request(&mut self, team_id: String, term: String) {
-        self.directory_request_id = self.directory_request_id.wrapping_add(1);
-        let request_id = self.directory_request_id;
-        if let Some(CreateChat::Direct(picker)) = &mut self.create_chat {
+        self.requests.directory = self.requests.directory.wrapping_add(1);
+        let request_id = self.requests.directory;
+        if let Some(CreateChat::Direct(picker)) = &mut self.overlays.create_chat {
             picker.generation = request_id;
         }
         self.handle_action(Action::LoadUserDirectory {
@@ -293,7 +298,7 @@ impl App {
         result: Result<Channel, ApiError>,
     ) {
         let pending = matches!(
-            &self.create_chat,
+            &self.overlays.create_chat,
             Some(CreateChat::Channel(draft)) if draft.request_id == Some(request_id)
         );
         match result {
@@ -303,10 +308,10 @@ impl App {
                 }
                 self.state.add_channel(channel.clone());
                 if pending {
-                    self.create_chat = None;
+                    self.overlays.create_chat = None;
                     self.navigation_filter = NavigationFilter::Channels;
-                    self.profile_card = None;
-                    self.thread_menu = None;
+                    self.overlays.profile_card = None;
+                    self.overlays.thread_menu = None;
                     self.focus_composer = true;
                     self.highlighted_conversation = Some(channel.id.clone());
                     self.load_posts(channel.id);
@@ -322,7 +327,7 @@ impl App {
                 }
             }
             Err(error) => {
-                if let Some(CreateChat::Channel(draft)) = &mut self.create_chat
+                if let Some(CreateChat::Channel(draft)) = &mut self.overlays.create_chat
                     && draft.request_id == Some(request_id)
                 {
                     draft.submitting = false;
@@ -342,20 +347,19 @@ impl App {
         result: Result<Vec<MentionUser>, ApiError>,
     ) {
         let current_user_id = self.state.current_user_id().map(str::to_owned);
-        let unauthorized = match &mut self.create_chat {
+        let unauthorized = match &mut self.overlays.create_chat {
             Some(CreateChat::Direct(picker)) if picker.generation == request_id => {
                 picker.loading = false;
                 match result {
                     Ok(users) => {
-                        let mut users = prepare_directory_users(users, current_user_id.as_deref());
-                        if !term.trim().is_empty() {
-                            users.retain(|user| user_matches(user, &term));
-                        }
+                        let (users, truncated) =
+                            directory_results(users, &term, current_user_id.as_deref());
                         if let Some(selected) = picker.selected.as_deref()
                             && !users.iter().any(|user| user.id == selected)
                         {
                             picker.selected = None;
                         }
+                        picker.truncated = truncated;
                         picker.users = users;
                         picker.error = None;
                         false
@@ -364,6 +368,9 @@ impl App {
                         if error.is_unauthorized() {
                             true
                         } else {
+                            picker.users.clear();
+                            picker.selected = None;
+                            picker.truncated = false;
                             picker.error = Some(format!("Could not load people: {error}"));
                             false
                         }
@@ -382,7 +389,7 @@ impl App {
 
     pub(super) fn is_waiting_for_direct_chat(&self, request_id: u64) -> bool {
         matches!(
-            &self.create_chat,
+            &self.overlays.create_chat,
             Some(CreateChat::Direct(picker)) if picker.pending_request == Some(request_id)
         )
     }
@@ -392,7 +399,7 @@ impl App {
     }
 
     pub(super) fn fail_direct_chat(&mut self, request_id: u64, message: String) {
-        if let Some(CreateChat::Direct(picker)) = &mut self.create_chat
+        if let Some(CreateChat::Direct(picker)) = &mut self.overlays.create_chat
             && picker.pending_request == Some(request_id)
         {
             picker.pending_request = None;
@@ -409,7 +416,7 @@ fn channel_modal(
     enter: bool,
 ) -> Option<CreateChatAction> {
     let mut action = None;
-    let width = (ctx.content_rect().width() - 48.0).clamp(280.0, 460.0);
+    let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 460.0);
     egui::Modal::new(egui::Id::unique("create-channel-modal")).show(ctx, |ui| {
         ui.set_min_width(width);
         ui.heading("Create a channel");
@@ -530,7 +537,7 @@ fn direct_modal(
     escape: bool,
     enter: bool,
 ) -> Option<CreateChatAction> {
-    let width = (ctx.content_rect().width() - 48.0).clamp(300.0, 520.0);
+    let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 520.0);
     let (up, down) = ctx.input_mut(|input| {
         if picker.users.is_empty() {
             (false, false)
@@ -547,7 +554,9 @@ fn direct_modal(
             .selected
             .as_deref()
             .and_then(|id| picker.users.iter().position(|user| user.id == id));
-        if let Some(index) = move_selection(current, picker.users.len(), up) {
+        if let Some(index) =
+            super::navigation::next_selection_index(current, picker.users.len(), up)
+        {
             picker.selected = Some(picker.users[index].id.clone());
         }
     }
@@ -574,6 +583,9 @@ fn direct_modal(
         if let Some(error) = &picker.error {
             ui.add_space(6.0);
             ui.colored_label(ui.visuals().error_fg_color, error);
+            if ui.button("Retry").clicked() {
+                picker.begin_search(ui.ctx());
+            }
         }
 
         ui.add_space(6.0);
@@ -618,7 +630,7 @@ fn direct_modal(
             picker.selected = Some(id.clone());
             action = Some(CreateChatAction::StartDirect { user_id: id, name });
         }
-        if picker.users.len() >= SEARCH_LIMIT {
+        if picker.truncated {
             if picker.filter.trim().is_empty() {
                 ui.weak(format!(
                     "Showing the first {DIRECTORY_PAGE_SIZE} teammates. Type to search."
@@ -646,7 +658,10 @@ fn direct_modal(
                         name: user.full_name(),
                     });
                 }
-                if ui.button("Cancel").clicked() {
+                if ui
+                    .add_enabled(!pending, egui::Button::new("Cancel"))
+                    .clicked()
+                {
                     action = Some(CreateChatAction::Close);
                 }
                 if pending {
@@ -670,7 +685,7 @@ fn direct_modal(
             });
         }
     }
-    if action.is_none() && escape {
+    if action.is_none() && escape && picker.pending_request.is_none() {
         action = Some(CreateChatAction::Close);
     }
     action
@@ -742,18 +757,6 @@ fn direct_user_row(
     response.inner
 }
 
-fn move_selection(current: Option<usize>, count: usize, up: bool) -> Option<usize> {
-    if count == 0 {
-        return None;
-    }
-    match current {
-        None if up => Some(count - 1),
-        None => Some(0),
-        Some(index) if up => Some(index.saturating_sub(1)),
-        Some(index) => Some((index + 1).min(count - 1)),
-    }
-}
-
 fn channel_hint(
     draft: &ChannelDraft,
     display_valid: bool,
@@ -803,15 +806,15 @@ pub(super) fn channel_name_from_display_name(input: &str) -> String {
             name.push_str(folded);
         }
     }
-    while name.starts_with('-') {
+    while name.starts_with('-') || name.starts_with('_') {
         name.remove(0);
     }
-    while name.ends_with('-') {
+    while name.ends_with('-') || name.ends_with('_') {
         name.pop();
     }
     if name.chars().count() > MAX_CHANNEL_NAME_CHARS {
         name = name.chars().take(MAX_CHANNEL_NAME_CHARS).collect();
-        while name.ends_with('-') {
+        while name.ends_with('-') || name.ends_with('_') {
             name.pop();
         }
     }
@@ -894,19 +897,30 @@ fn valid_display_name(name: &str) -> bool {
 }
 
 pub(super) fn random_channel_slug() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    fn token() -> u64 {
-        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-        hasher.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_nanos())
-                .unwrap_or_default(),
-        );
-        hasher.write_u32(std::process::id());
-        hasher.finish()
+    format!(
+        "{:016x}{:016x}",
+        getrandom::u64().expect("system random source is unavailable"),
+        getrandom::u64().expect("system random source is unavailable")
+    )
+}
+
+pub(super) fn directory_results(
+    users: Vec<MentionUser>,
+    term: &str,
+    current_user_id: Option<&str>,
+) -> (Vec<MentionUser>, bool) {
+    let limit = if term.trim().is_empty() {
+        DIRECTORY_PAGE_SIZE
+    } else {
+        SEARCH_LIMIT
+    };
+    let truncated = users.len() > limit;
+    let mut users = prepare_directory_users(users, current_user_id);
+    if !term.trim().is_empty() {
+        users.retain(|user| user_matches(user, term));
     }
-    format!("{:016x}{:016x}", token(), token())
+    users.truncate(limit);
+    (users, truncated)
 }
 
 pub(super) fn prepare_directory_users(
@@ -943,6 +957,7 @@ pub(super) fn user_matches(user: &MentionUser, query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::navigation::next_selection_index;
     use crate::ui::TestContextExt;
 
     fn user(id: &str, username: &str, first: &str, last: &str, nickname: &str) -> MentionUser {
@@ -967,6 +982,10 @@ mod tests {
         assert_eq!(channel_name_from_display_name("Проект Альфа"), "");
         assert_eq!(channel_name_from_display_name("Проект Alpha"), "alpha");
         assert_eq!(channel_name_from_display_name("a_b"), "a_b");
+        assert_eq!(channel_name_from_display_name("_Team"), "team");
+        assert_eq!(channel_name_from_display_name("Project_"), "project");
+        let long = format!("{}_", "a".repeat(63));
+        assert!(valid_channel_name(&channel_name_from_display_name(&long)));
     }
 
     #[test]
@@ -1029,6 +1048,39 @@ mod tests {
         assert_eq!(users[1].id, "a");
         assert_eq!(users[0].full_name(), "Anna Zulu");
         assert_eq!(users[1].full_name(), "Bob Alpha");
+    }
+
+    #[test]
+    fn directory_results_flag_truncation_from_the_raw_page() {
+        let users = (0..=DIRECTORY_PAGE_SIZE)
+            .map(|index| {
+                user(
+                    &format!("u{index}"),
+                    &format!("user{index}"),
+                    "User",
+                    &index.to_string(),
+                    "",
+                )
+            })
+            .collect::<Vec<_>>();
+        let (prepared, truncated) = directory_results(users, "", None);
+        assert!(truncated);
+        assert_eq!(prepared.len(), DIRECTORY_PAGE_SIZE);
+
+        let users = (0..DIRECTORY_PAGE_SIZE)
+            .map(|index| {
+                user(
+                    &format!("u{index}"),
+                    &format!("user{index}"),
+                    "User",
+                    &index.to_string(),
+                    "",
+                )
+            })
+            .collect::<Vec<_>>();
+        let (prepared, truncated) = directory_results(users, "", None);
+        assert!(!truncated);
+        assert_eq!(prepared.len(), DIRECTORY_PAGE_SIZE);
     }
 
     #[test]
@@ -1173,11 +1225,11 @@ mod tests {
 
     #[test]
     fn selection_moves_and_clamps_at_the_edges() {
-        assert_eq!(move_selection(None, 3, false), Some(0));
-        assert_eq!(move_selection(None, 3, true), Some(2));
-        assert_eq!(move_selection(Some(0), 3, false), Some(1));
-        assert_eq!(move_selection(Some(2), 3, false), Some(2));
-        assert_eq!(move_selection(Some(0), 3, true), Some(0));
-        assert_eq!(move_selection(None, 0, false), None);
+        assert_eq!(next_selection_index(None, 3, false), Some(0));
+        assert_eq!(next_selection_index(None, 3, true), Some(2));
+        assert_eq!(next_selection_index(Some(0), 3, false), Some(1));
+        assert_eq!(next_selection_index(Some(2), 3, false), Some(2));
+        assert_eq!(next_selection_index(Some(0), 3, true), Some(0));
+        assert_eq!(next_selection_index(None, 0, false), None);
     }
 }

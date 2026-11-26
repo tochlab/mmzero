@@ -73,7 +73,7 @@ impl EmojiPicker {
             }
         } else {
             results.extend(emoji::search(query).into_iter().map(PickerChoice::System));
-            if custom.loaded {
+            if custom.load.loaded {
                 results.extend(
                     custom
                         .search(query)
@@ -88,15 +88,15 @@ impl EmojiPicker {
 
 impl App {
     pub(super) fn open_emoji_picker(&mut self, post_id: String) {
-        self.emoji_picker = Some(EmojiPicker::new(post_id));
-        self.thread_menu = None;
-        if !self.state.custom_emoji.loaded && !self.state.custom_emoji.loading {
+        self.overlays.emoji_picker = Some(EmojiPicker::new(post_id));
+        self.overlays.thread_menu = None;
+        if !self.state.custom_emoji.load.loaded && !self.state.custom_emoji.load.loading {
             self.load_custom_emoji();
         }
     }
 
     pub(super) fn show_emoji_picker(&mut self, ctx: &egui::Context) {
-        let Some(mut picker) = self.emoji_picker.take() else {
+        let Some(mut picker) = self.overlays.emoji_picker.take() else {
             return;
         };
         let mut chosen = None;
@@ -106,17 +106,13 @@ impl App {
             let textures = &mut self.emoji_textures;
             let custom = &self.state.custom_emoji;
             let recent = &self.state.recent_emoji;
+            let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 400.0);
             egui::Modal::new(egui::Id::unique("emoji-picker")).show(ctx, |ui| {
-                ui.set_min_width(360.0);
-                ui.set_max_width(400.0);
-                ui.horizontal(|ui| {
-                    ui.strong("Add reaction");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Close").clicked() {
-                            close = true;
-                        }
-                    });
-                });
+                ui.set_min_width(width);
+                ui.set_max_width(width);
+                if crate::ui::modal_header(ui, "Add reaction") {
+                    close = true;
+                }
                 let search = ui.add(
                     egui::TextEdit::singleline(&mut picker.query)
                         .hint_text("Search emoji")
@@ -128,7 +124,7 @@ impl App {
                 }
                 let popular = recent.popular(POPULAR_EMOJI_ROW);
                 if picker.query.trim().is_empty() && !popular.is_empty() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         for name in popular {
                             let choice = if let Some(entry) = emoji::find_exact(name) {
                                 Some(PickerChoice::System(entry))
@@ -169,7 +165,7 @@ impl App {
                         {
                             picker.tab = PickerTab::System;
                         }
-                        let label = if custom.loaded {
+                        let label = if custom.load.loaded {
                             format!("Custom ({})", custom.len())
                         } else {
                             "Custom".to_owned()
@@ -186,8 +182,8 @@ impl App {
                     picker.query.clone(),
                     picker.tab,
                     custom.len(),
-                    custom.generation,
-                    custom.loaded,
+                    custom.load.generation,
+                    custom.load.loaded,
                 );
                 if picker.built != key {
                     picker.rebuild(custom);
@@ -200,10 +196,10 @@ impl App {
                 ui.add_space(4.0);
                 if picker.results.is_empty() {
                     let message = match (picker.query.trim().is_empty(), picker.tab) {
-                        (true, PickerTab::Custom) if !custom.loaded && custom.loading => {
+                        (true, PickerTab::Custom) if !custom.load.loaded && custom.load.loading => {
                             "Loading custom emoji…"
                         }
-                        (true, PickerTab::Custom) if !custom.loaded => {
+                        (true, PickerTab::Custom) if !custom.load.loaded => {
                             "Custom emoji could not be loaded"
                         }
                         (true, PickerTab::Custom) => "No custom emoji on this server",
@@ -273,7 +269,7 @@ impl App {
         if close || modal.should_close() {
             return;
         }
-        self.emoji_picker = Some(picker);
+        self.overlays.emoji_picker = Some(picker);
     }
 }
 

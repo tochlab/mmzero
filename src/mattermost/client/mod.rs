@@ -58,6 +58,7 @@ const ORIGINAL_TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
 const UPLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 
 const MAX_MEMBERSHIP_FILTER_UNREAD: i64 = 200;
+const MAX_POSTS_SINCE: usize = 1_000;
 
 const TRAY_THREADS_PAGE_SIZE: usize = 200;
 
@@ -135,11 +136,15 @@ pub struct ApiClient {
     token: Option<Zeroizing<String>>,
     user_id: Option<String>,
     username: Option<String>,
-    pub(crate) user_names: Arc<Mutex<HashMap<String, (SharedString, Instant)>>>,
-
-    user_message_names: Arc<Mutex<HashMap<String, (SharedString, Instant)>>>,
+    pub(crate) user_names: Arc<Mutex<UserNameCache>>,
 
     user_lookup_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[derive(Default)]
+pub(crate) struct UserNameCache {
+    pub(crate) display: HashMap<String, (SharedString, Instant)>,
+    pub(crate) message: HashMap<String, (SharedString, Instant)>,
 }
 
 impl ApiClient {
@@ -186,8 +191,7 @@ impl ApiClient {
             token: None,
             user_id: None,
             username: None,
-            user_names: Arc::new(Mutex::new(HashMap::new())),
-            user_message_names: Arc::new(Mutex::new(HashMap::new())),
+            user_names: Arc::new(Mutex::new(UserNameCache::default())),
             user_lookup_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
@@ -254,15 +258,45 @@ impl ApiClient {
     }
 
     pub async fn logout(&self) -> Result<(), ApiError> {
-        let response = {
-            let _permit = self.acquire_permit().await?;
-            self.authorized_json(self.http.post(self.endpoint("users/logout")?))?
-                .json(&serde_json::json!({}))
-                .send()
-                .await?
-        };
-        checked(response).await?;
+        self.send_request(&|client| {
+            Ok(client
+                .authorized_json(client.http.post(client.endpoint("users/logout")?))?
+                .json(&serde_json::json!({})))
+        })
+        .await?;
         Ok(())
+    }
+
+    async fn send_request<F>(&self, build: &F) -> Result<reqwest::Response, ApiError>
+    where
+        F: Fn(&Self) -> Result<reqwest::RequestBuilder, ApiError>,
+    {
+        let _permit = self.acquire_permit().await?;
+        let response = build(self)?.send().await?;
+        checked(response).await
+    }
+
+    async fn request_json<F, T>(&self, build: F, retry: bool) -> Result<T, ApiError>
+    where
+        F: Fn(&Self) -> Result<reqwest::RequestBuilder, ApiError>,
+        T: for<'de> Deserialize<'de>,
+    {
+        let mut attempt = 0;
+        loop {
+            let result: Result<T, ApiError> = async {
+                let response = self.send_request(&build).await?;
+                decode(response).await
+            }
+            .await;
+            match result {
+                Ok(value) => return Ok(value),
+                Err(error) if retry && error.is_retryable() && attempt < MAX_RETRIES => {
+                    attempt += 1;
+                    tokio::time::sleep(retry_delay(&error, attempt)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     pub fn user_id(&self) -> Option<&str> {
@@ -274,28 +308,15 @@ impl ApiClient {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<T, ApiError> {
-        let url = self.endpoint(path)?;
-        let mut attempt = 0;
-        loop {
-            let result: Result<T, ApiError> = async {
-                let _permit = self.acquire_permit().await?;
-                let response = self
-                    .authorized_json(self.http.get(url.clone()))?
-                    .query(query)
-                    .send()
-                    .await?;
-                decode(checked(response).await?).await
-            }
-            .await;
-            match result {
-                Ok(value) => return Ok(value),
-                Err(error) if error.is_retryable() && attempt < MAX_RETRIES => {
-                    attempt += 1;
-                    tokio::time::sleep(retry_delay(&error, attempt)).await;
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        self.request_json(
+            |client| {
+                client
+                    .authorized_json(client.http.get(client.endpoint(path)?))
+                    .map(|request| request.query(query))
+            },
+            true,
+        )
+        .await
     }
 
     async fn post_json<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
@@ -303,13 +324,15 @@ impl ApiClient {
         path: &str,
         body: &B,
     ) -> Result<T, ApiError> {
-        let _permit = self.acquire_permit().await?;
-        let response = self
-            .authorized_json(self.http.post(self.endpoint(path)?))?
-            .json(body)
-            .send()
-            .await?;
-        decode(checked(response).await?).await
+        self.request_json(
+            |client| {
+                Ok(client
+                    .authorized_json(client.http.post(client.endpoint(path)?))?
+                    .json(body))
+            },
+            false,
+        )
+        .await
     }
 
     async fn post_json_retrying<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
@@ -317,28 +340,15 @@ impl ApiClient {
         path: &str,
         body: &B,
     ) -> Result<T, ApiError> {
-        let url = self.endpoint(path)?;
-        let mut attempt = 0;
-        loop {
-            let result: Result<T, ApiError> = async {
-                let _permit = self.acquire_permit().await?;
-                let response = self
-                    .authorized_json(self.http.post(url.clone()))?
-                    .json(body)
-                    .send()
-                    .await?;
-                decode(checked(response).await?).await
-            }
-            .await;
-            match result {
-                Ok(value) => return Ok(value),
-                Err(error) if error.is_retryable() && attempt < MAX_RETRIES => {
-                    attempt += 1;
-                    tokio::time::sleep(retry_delay(&error, attempt)).await;
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        self.request_json(
+            |client| {
+                Ok(client
+                    .authorized_json(client.http.post(client.endpoint(path)?))?
+                    .json(body))
+            },
+            true,
+        )
+        .await
     }
 
     async fn put_json<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
@@ -346,28 +356,15 @@ impl ApiClient {
         path: &str,
         body: &B,
     ) -> Result<T, ApiError> {
-        let url = self.endpoint(path)?;
-        let mut attempt = 0;
-        loop {
-            let result: Result<T, ApiError> = async {
-                let _permit = self.acquire_permit().await?;
-                let response = self
-                    .authorized_json(self.http.put(url.clone()))?
-                    .json(body)
-                    .send()
-                    .await?;
-                decode(checked(response).await?).await
-            }
-            .await;
-            match result {
-                Ok(value) => return Ok(value),
-                Err(error) if error.is_retryable() && attempt < MAX_RETRIES => {
-                    attempt += 1;
-                    tokio::time::sleep(retry_delay(&error, attempt)).await;
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        self.request_json(
+            |client| {
+                Ok(client
+                    .authorized_json(client.http.put(client.endpoint(path)?))?
+                    .json(body))
+            },
+            true,
+        )
+        .await
     }
 
     fn current_user_id(&self) -> Result<&str, ApiError> {
@@ -430,12 +427,11 @@ fn path_segment(value: &str) -> String {
     out
 }
 
-pub(crate) fn threads_query(per_page: usize, before: Option<&str>) -> Vec<(&'static str, String)> {
-    let mut query = vec![("per_page", per_page.to_string())];
-    if let Some(before) = before {
-        query.push(("before", before.to_owned()));
-    }
-    query
+pub(crate) fn threads_query(per_page: usize, page: usize) -> Vec<(&'static str, String)> {
+    vec![
+        ("per_page", per_page.to_string()),
+        ("page", page.to_string()),
+    ]
 }
 
 pub(crate) fn thread_query(per_page: usize) -> Vec<(&'static str, String)> {

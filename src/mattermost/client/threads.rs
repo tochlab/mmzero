@@ -5,10 +5,10 @@ impl ApiClient {
         &self,
         team_id: &str,
         per_page: usize,
-        before: Option<&str>,
+        page: usize,
     ) -> Result<ThreadsPage, ApiError> {
         let user_id = self.current_user_id()?;
-        let query = threads_query(per_page, before);
+        let query = threads_query(per_page, page);
         let query = query
             .iter()
             .map(|(key, value)| (*key, value.as_str()))
@@ -33,9 +33,10 @@ impl ApiClient {
             return Err(error);
         }
         {
-            let names = lock_unpoisoned(&self.user_message_names);
+            let names = lock_unpoisoned(&self.user_names);
             for thread in &mut threads {
                 thread.post.username = names
+                    .message
                     .get(thread.post.user_id.as_ref())
                     .map(|(name, _)| name.clone())
                     .or_else(|| trimmed_name(&thread.post.username))
@@ -60,13 +61,10 @@ impl ApiClient {
     ) -> Result<(), ApiError> {
         let user_id = self.current_user_id()?;
         let path = thread_read_path(user_id, team_id, thread_id, timestamp);
-        let response = {
-            let _permit = self.acquire_permit().await?;
-            self.authorized_json(self.http.put(self.endpoint(&path)?))?
-                .send()
-                .await?
-        };
-        checked(response).await?;
+        self.send_request(&|client| {
+            client.authorized_json(client.http.put(client.endpoint(&path)?))
+        })
+        .await?;
         Ok(())
     }
 }

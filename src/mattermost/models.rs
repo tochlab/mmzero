@@ -28,18 +28,26 @@ pub struct Team {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Channel {
     pub id: String,
-    #[serde(default, alias = "displayName")]
+    #[serde(
+        default,
+        alias = "displayName",
+        deserialize_with = "deserialize_default_on_null"
+    )]
     pub display_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub name: String,
-    #[serde(rename = "type", default)]
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "deserialize_default_on_null"
+    )]
     pub channel_type: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub last_post_at: i64,
 
     #[serde(skip)]
     pub latest_post_at: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub total_msg_count: i64,
     #[serde(default)]
     pub total_msg_count_root: Option<i64>,
@@ -98,7 +106,7 @@ pub struct UnreadSnapshot {
 
 #[derive(Deserialize, Default)]
 pub(crate) struct ChannelNotifyProps {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) mark_unread: String,
 }
 
@@ -110,33 +118,33 @@ impl ChannelNotifyProps {
 
 #[derive(Deserialize)]
 pub(crate) struct ChannelMember {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) user_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) channel_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) msg_count: i64,
     #[serde(default)]
     pub(crate) msg_count_root: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) mention_count: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) mention_count_root: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) last_viewed_at: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) notify_props: ChannelNotifyProps,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct ChannelUnreadResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) msg_count: i64,
     #[serde(default)]
     pub(crate) msg_count_root: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) mention_count: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) mention_count_root: i64,
 }
 
@@ -186,20 +194,18 @@ pub(crate) fn unread_count(total_msg_count: i64, viewed_msg_count: i64, mark_unr
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct FileAttachment {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub extension: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub mime_type: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub size: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub width: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub height: i64,
-    #[serde(default)]
-    pub has_preview_image: bool,
 }
 
 impl FileAttachment {
@@ -248,29 +254,25 @@ pub struct PostMetadata {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Reaction {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub user_id: SharedString,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub post_id: SharedString,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub emoji_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub create_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CustomEmoji {
     pub id: SharedString,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub name: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Preference {
-    #[serde(default)]
-    pub user_id: String,
-    #[serde(default)]
-    pub category: String,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -289,13 +291,14 @@ pub struct RecentEmoji {
 pub struct Post {
     pub id: SharedString,
     pub user_id: SharedString,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub channel_id: SharedString,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub message: SharedString,
     pub create_at: i64,
     #[serde(default)]
     pub edit_at: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub root_id: SharedString,
     #[serde(default)]
     pub reply_count: i64,
@@ -306,10 +309,14 @@ pub struct Post {
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub metadata: PostMetadata,
 
-    #[serde(default, rename = "type")]
+    #[serde(
+        default,
+        rename = "type",
+        deserialize_with = "deserialize_default_on_null"
+    )]
     pub post_type: String,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub username: SharedString,
 }
 
@@ -474,15 +481,15 @@ pub struct ThreadPage {
 #[derive(Debug, Clone, Deserialize)]
 pub struct UserThread {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub reply_count: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub last_reply_at: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub last_viewed_at: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub unread_replies: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub unread_mentions: i64,
     pub post: Post,
 }
@@ -506,11 +513,11 @@ pub struct ThreadsPage {
 
 #[derive(Deserialize)]
 pub(crate) struct ThreadsResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) total: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) total_unread_threads: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) threads: Vec<UserThread>,
 }
 
@@ -560,11 +567,23 @@ pub(crate) struct User {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct Timezone {
-    #[serde(default, rename = "useAutomaticTimezone")]
+    #[serde(
+        default,
+        rename = "useAutomaticTimezone",
+        deserialize_with = "deserialize_default_on_null"
+    )]
     use_automatic: String,
-    #[serde(default, rename = "manualTimezone")]
+    #[serde(
+        default,
+        rename = "manualTimezone",
+        deserialize_with = "deserialize_default_on_null"
+    )]
     manual: String,
-    #[serde(default, rename = "automaticTimezone")]
+    #[serde(
+        default,
+        rename = "automaticTimezone",
+        deserialize_with = "deserialize_default_on_null"
+    )]
     automatic: String,
 }
 
@@ -590,13 +609,13 @@ impl Timezone {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct UserStatus {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     status: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     manual: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     last_activity_at: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
     dnd_end_time: i64,
 }
 

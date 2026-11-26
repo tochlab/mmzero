@@ -49,17 +49,14 @@ impl ApiClient {
             "name": user_id,
             "value": value,
         }]);
-        let response = {
-            let _permit = self.acquire_permit().await?;
-            self.authorized_json(
-                self.http
-                    .put(self.endpoint(&format!("users/{}/preferences", path_segment(user_id)))?),
-            )?
-            .json(&body)
-            .send()
-            .await?
-        };
-        checked(response).await?;
+        self.send_request(&|client| {
+            Ok(client
+                .authorized_json(client.http.put(
+                    client.endpoint(&format!("users/{}/preferences", path_segment(user_id)))?,
+                ))?
+                .json(&body))
+        })
+        .await?;
         Ok(())
     }
 }

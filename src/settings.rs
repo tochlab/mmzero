@@ -27,7 +27,8 @@ pub const MAX_FONT_SIZE: f32 = 48.0;
 pub const MIN_PANEL_PERCENT: f32 = 5.0;
 pub const MAX_PANEL_PERCENT: f32 = 65.0;
 pub const DEFAULT_NAV_WIDTH_PERCENT: f32 = 21.0;
-const MIN_WINDOW_SIZE: f32 = 320.0;
+const MIN_WINDOW_WIDTH: f32 = 320.0;
+const MIN_WINDOW_HEIGHT: f32 = 240.0;
 const MAX_WINDOW_SIZE: f32 = 20_000.0;
 
 const MIN_POSITION: f32 = -16_000.0;
@@ -68,8 +69,8 @@ pub struct WindowGeometry {
 
 impl WindowGeometry {
     fn is_valid(self) -> bool {
-        (MIN_WINDOW_SIZE..=MAX_WINDOW_SIZE).contains(&self.width)
-            && (MIN_WINDOW_SIZE..=MAX_WINDOW_SIZE).contains(&self.height)
+        (MIN_WINDOW_WIDTH..=MAX_WINDOW_SIZE).contains(&self.width)
+            && (MIN_WINDOW_HEIGHT..=MAX_WINDOW_SIZE).contains(&self.height)
             && self
                 .x
                 .is_none_or(|x| x.is_finite() && (MIN_POSITION..=MAX_POSITION).contains(&x))
@@ -77,6 +78,30 @@ impl WindowGeometry {
                 .y
                 .is_none_or(|y| y.is_finite() && (MIN_POSITION..=MAX_POSITION).contains(&y))
     }
+
+    fn clamped(self) -> Self {
+        Self {
+            width: clamp_window_size(self.width, MIN_WINDOW_WIDTH),
+            height: clamp_window_size(self.height, MIN_WINDOW_HEIGHT),
+            x: self.x.and_then(clamp_window_position),
+            y: self.y.and_then(clamp_window_position),
+            maximized: self.maximized,
+        }
+    }
+}
+
+fn clamp_window_size(value: f32, minimum: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(minimum, MAX_WINDOW_SIZE)
+    } else {
+        minimum
+    }
+}
+
+fn clamp_window_position(value: f32) -> Option<f32> {
+    value
+        .is_finite()
+        .then(|| value.clamp(MIN_POSITION, MAX_POSITION))
 }
 
 pub(crate) fn next_geometry(
@@ -87,12 +112,13 @@ pub(crate) fn next_geometry(
     if minimized {
         return previous;
     }
-    if current.maximized
-        && let Some(restored) = previous.filter(|geometry| !geometry.maximized)
-    {
-        return Some(WindowGeometry {
-            maximized: true,
-            ..restored
+    if current.maximized {
+        return Some(match previous {
+            Some(previous) => WindowGeometry {
+                maximized: true,
+                ..previous
+            },
+            None => current,
         });
     }
     Some(current)
@@ -226,7 +252,7 @@ impl SettingsStore {
                         path: Some(path.clone()),
                         ini,
                         last_saved: None,
-                        backup_pending: false,
+                        backup_pending: true,
                     },
                     values: SettingsValues::default(),
                     warning: Some(format!(
@@ -303,7 +329,7 @@ impl SettingsStore {
                 values.nav_width_percent,
                 DEFAULT_NAV_WIDTH_PERCENT,
             ),
-            window: values.window,
+            window: values.window.map(WindowGeometry::clamped),
         };
         if self.last_saved.as_ref() == Some(&normalized) {
             return Ok(false);
@@ -319,7 +345,7 @@ impl SettingsStore {
         updated_ini.setstr(
             UI_SECTION,
             FONT_SIZE_KEY,
-            Some(&format_font_size(normalized.font_size)),
+            Some(&normalized.font_size.to_string()),
         );
         updated_ini.setstr(UI_SECTION, THEME_KEY, Some(normalized.theme.as_str()));
         updated_ini.setstr(
@@ -329,14 +355,18 @@ impl SettingsStore {
         );
         match normalized.window {
             Some(window) => {
-                updated_ini.setstr(WINDOW_SECTION, WIDTH_KEY, Some(&format_float(window.width)));
+                updated_ini.setstr(WINDOW_SECTION, WIDTH_KEY, Some(&window.width.to_string()));
+                updated_ini.setstr(WINDOW_SECTION, HEIGHT_KEY, Some(&window.height.to_string()));
                 updated_ini.setstr(
                     WINDOW_SECTION,
-                    HEIGHT_KEY,
-                    Some(&format_float(window.height)),
+                    X_KEY,
+                    window.x.map(|value| value.to_string()).as_deref(),
                 );
-                updated_ini.setstr(WINDOW_SECTION, X_KEY, window.x.map(format_float).as_deref());
-                updated_ini.setstr(WINDOW_SECTION, Y_KEY, window.y.map(format_float).as_deref());
+                updated_ini.setstr(
+                    WINDOW_SECTION,
+                    Y_KEY,
+                    window.y.map(|value| value.to_string()).as_deref(),
+                );
                 updated_ini.setstr(
                     WINDOW_SECTION,
                     MAXIMIZED_KEY,
@@ -430,18 +460,6 @@ fn parse_window(ini: &Ini, warning: &mut Option<String>) -> Option<WindowGeometr
     Some(geometry)
 }
 
-fn format_float(value: f32) -> String {
-    if value.fract() == 0.0 {
-        format!("{value:.0}")
-    } else {
-        value.to_string()
-    }
-}
-
-fn format_font_size(size: f32) -> String {
-    format_float(size)
-}
-
 fn normalize_font_size(size: f32) -> f32 {
     if size.is_finite() {
         size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
@@ -477,7 +495,7 @@ fn normalize_panel_percent(value: f32, default: f32) -> f32 {
 }
 
 fn format_percent(value: f32) -> String {
-    format_float((value * 10.0).round() / 10.0)
+    ((value * 10.0).round() / 10.0).to_string()
 }
 
 fn config_path() -> Result<PathBuf, String> {
@@ -713,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn theme_font_path_and_window_roundtrip() {
+    fn theme_and_window_roundtrip() {
         let path = test_path("extended.ini");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut store = SettingsStore::at_path(path.clone());
@@ -931,6 +949,64 @@ mod tests {
     }
 
     #[test]
+    fn window_geometry_accepts_the_configured_minimum_size() {
+        let geometry = WindowGeometry {
+            width: 320.0,
+            height: 240.0,
+            x: Some(0.0),
+            y: Some(0.0),
+            maximized: false,
+        };
+        assert!(geometry.is_valid());
+        assert!(
+            !WindowGeometry {
+                width: 319.0,
+                ..geometry
+            }
+            .is_valid()
+        );
+        assert!(
+            !WindowGeometry {
+                height: 239.0,
+                ..geometry
+            }
+            .is_valid()
+        );
+    }
+
+    #[test]
+    fn saving_clamps_out_of_range_window_geometry() {
+        let path = test_path("clamped.ini");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut store = SettingsStore::at_path(path.clone());
+        let saved = SettingsValues {
+            url: String::new(),
+            username: String::new(),
+            team_id: String::new(),
+            font_size: DEFAULT_FONT_SIZE,
+            theme: Theme::Dark,
+            nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,
+            window: Some(WindowGeometry {
+                width: 100.0,
+                height: 100.0,
+                x: Some(20_000.0),
+                y: Some(f32::NAN),
+                maximized: false,
+            }),
+        };
+        store.save(&saved).unwrap();
+
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert!(loaded.warning.is_none());
+        let window = loaded.values.window.unwrap();
+        assert_eq!(window.width, MIN_WINDOW_WIDTH);
+        assert_eq!(window.height, MIN_WINDOW_HEIGHT);
+        assert_eq!(window.x, Some(MAX_POSITION));
+        assert_eq!(window.y, None);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn window_position_bounds_reject_offscreen_coordinates() {
         let geometry = |x: f32| WindowGeometry {
             width: 800.0,
@@ -965,8 +1041,16 @@ mod tests {
         assert_eq!(next_geometry(Some(normal), maximized, true), Some(normal));
         assert_eq!(next_geometry(None, maximized, true), None);
 
+        let restored = next_geometry(Some(normal), maximized, false);
         assert_eq!(
-            next_geometry(Some(normal), maximized, false),
+            restored,
+            Some(WindowGeometry {
+                maximized: true,
+                ..normal
+            })
+        );
+        assert_eq!(
+            next_geometry(restored, maximized, false),
             Some(WindowGeometry {
                 maximized: true,
                 ..normal

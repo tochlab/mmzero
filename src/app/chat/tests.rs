@@ -46,7 +46,7 @@ mod attachment_tests {
         let dir = std::env::temp_dir().join(format!(
             "mmzero-attachment-test-{}-{:016x}",
             std::process::id(),
-            crate::attachments::random_token()
+            getrandom::u64().expect("system random source is unavailable")
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let paths = (0..MAX_ATTACHMENTS + 2)
@@ -338,12 +338,14 @@ fn message_frame_with_owner(
     let mut markdown = MarkdownCache::default();
     let mut emoji_textures = EmojiTextures::default();
     let mut heights = HeightCache::default();
+    let mut reactions = ReactionCache::default();
     let mut caches = CardCaches {
         images,
         markdown: &mut markdown,
         emoji_textures: &mut emoji_textures,
         custom_emoji,
         heights: &mut heights,
+        reactions: &mut reactions,
     };
     let mut card_context = CardContext {
         current_user_id: Some("me"),
@@ -379,7 +381,6 @@ fn image_post() -> (Post, FileAttachment) {
         size: 2048,
         width: 800,
         height: 600,
-        has_preview_image: true,
     };
     post.metadata.files.push(file.clone());
     (post, file)
@@ -624,7 +625,7 @@ fn show_test_profile_popup(
 }
 
 #[test]
-fn profile_card_shows_selected_profile_fields_without_presence_or_metadata() {
+fn profile_card_shows_selected_profile_fields_and_presence() {
     let ctx = egui::Context::default();
     let profile = sample_profile();
     let mut input = raw_input(Vec::new());
@@ -651,22 +652,16 @@ fn profile_card_shows_selected_profile_fields_without_presence_or_metadata() {
         "System administrator",
         "Europe/Berlin",
         "LDAP",
+        "Language",
+        "en",
+        "Online",
+        "Member since",
+        "Profile updated",
     ] {
         assert!(
             has_text(&texts, expected),
             "{expected:?} missing: {texts:?}"
         );
-    }
-    for removed in [
-        "Online",
-        "Away",
-        "Offline",
-        "Do not disturb",
-        "Language",
-        "Account created",
-        "Profile updated",
-    ] {
-        assert!(!has_text(&texts, removed), "{removed:?} should be hidden");
     }
 }
 
@@ -1482,6 +1477,7 @@ fn render_cull_frame(
     let ctx = egui::Context::default();
     let content_height = std::cell::Cell::new(0.0);
     let mut emoji_textures = EmojiTextures::default();
+    let mut reactions = ReactionCache::default();
     let custom_emoji = CustomEmojiState::default();
     let output = ctx.run_test_ui(raw_input(Vec::new()), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1505,6 +1501,7 @@ fn render_cull_frame(
                         emoji_textures: &mut emoji_textures,
                         custom_emoji: &custom_emoji,
                         heights,
+                        reactions: &mut reactions,
                     };
                     let mut card_context = CardContext {
                         current_user_id: None,

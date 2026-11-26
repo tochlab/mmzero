@@ -1,26 +1,39 @@
 use super::*;
 
 impl ApiClient {
+    pub(super) async fn channel_post_list(
+        &self,
+        channel_id: &str,
+        query: &[(&str, &str)],
+    ) -> Result<PostList, ApiError> {
+        self.get_json(&format!("channels/{channel_id}/posts"), query)
+            .await
+    }
+
+    fn root_posts(posts: PostList) -> Vec<Post> {
+        posts
+            .ordered_posts()
+            .into_iter()
+            .filter(|post| post.root_id.is_empty())
+            .collect()
+    }
+
     pub async fn posts(&self, channel_id: &str) -> Result<PostsPage, ApiError> {
-        let posts: PostList = self
-            .get_json(
-                &format!("channels/{channel_id}/posts"),
+        let per_page = PAGE_SIZE.to_string();
+        let posts = self
+            .channel_post_list(
+                channel_id,
                 &[
                     ("page", "0"),
-                    ("per_page", &PAGE_SIZE.to_string()),
+                    ("per_page", per_page.as_str()),
                     ("collapsedThreads", "true"),
                 ],
             )
             .await?;
 
         let has_older = posts.order.len() >= PAGE_SIZE;
-        let posts = posts
-            .ordered_posts()
-            .into_iter()
-            .filter(|post| post.root_id.is_empty())
-            .collect();
         Ok(PostsPage {
-            posts: self.hydrate_posts(posts).await?,
+            posts: self.hydrate_posts(Self::root_posts(posts)).await?,
             has_older,
         })
     }
@@ -60,9 +73,9 @@ impl ApiClient {
         post_id: &str,
     ) -> Result<Vec<Post>, ApiError> {
         let per_page = PAGE_SIZE.to_string();
-        let posts: PostList = self
-            .get_json(
-                &format!("channels/{channel_id}/posts"),
+        let posts = self
+            .channel_post_list(
+                channel_id,
                 &[
                     (key, post_id),
                     ("per_page", per_page.as_str()),
@@ -70,12 +83,7 @@ impl ApiClient {
                 ],
             )
             .await?;
-        let posts = posts
-            .ordered_posts()
-            .into_iter()
-            .filter(|post| post.root_id.is_empty())
-            .collect::<Vec<_>>();
-        let mut posts = self.hydrate_posts(posts).await?;
+        let mut posts = self.hydrate_posts(Self::root_posts(posts)).await?;
         posts.sort_by_key(|post| post.create_at);
         Ok(posts)
     }
@@ -92,17 +100,16 @@ impl ApiClient {
     }
     pub async fn set_post_pinned(&self, post_id: &str, pinned: bool) -> Result<(), ApiError> {
         let action = if pinned { "pin" } else { "unpin" };
-        let response = {
-            let _permit = self.acquire_permit().await?;
-            self.authorized_json(
-                self.http
-                    .post(self.endpoint(&format!("posts/{post_id}/{action}"))?),
-            )?
-            .json(&serde_json::json!({}))
-            .send()
-            .await?
-        };
-        checked(response).await?;
+        self.send_request(&|client| {
+            Ok(client
+                .authorized_json(
+                    client
+                        .http
+                        .post(client.endpoint(&format!("posts/{post_id}/{action}"))?),
+                )?
+                .json(&serde_json::json!({})))
+        })
+        .await?;
         Ok(())
     }
     pub async fn add_reaction(
@@ -129,13 +136,10 @@ impl ApiClient {
             path_segment(post_id),
             path_segment(emoji_name)
         );
-        let response = {
-            let _permit = self.acquire_permit().await?;
-            self.authorized_json(self.http.delete(self.endpoint(&path)?))?
-                .send()
-                .await?
-        };
-        checked(response).await?;
+        self.send_request(&|client| {
+            client.authorized_json(client.http.delete(client.endpoint(&path)?))
+        })
+        .await?;
         Ok(())
     }
     pub async fn thread_posts(&self, post_id: &str) -> Result<ThreadPage, ApiError> {
@@ -168,22 +172,18 @@ impl ApiClient {
         Ok(thread_page(posts, root_id))
     }
     pub async fn older_posts(&self, channel_id: &str, before: &str) -> Result<Vec<Post>, ApiError> {
-        let posts: PostList = self
-            .get_json(
-                &format!("channels/{channel_id}/posts"),
+        let per_page = PAGE_SIZE.to_string();
+        let posts = self
+            .channel_post_list(
+                channel_id,
                 &[
                     ("before", before),
-                    ("per_page", &PAGE_SIZE.to_string()),
+                    ("per_page", per_page.as_str()),
                     ("collapsedThreads", "true"),
                 ],
             )
             .await?;
-        let posts = posts
-            .ordered_posts()
-            .into_iter()
-            .filter(|post| post.root_id.is_empty())
-            .collect();
-        self.hydrate_posts(posts).await
+        self.hydrate_posts(Self::root_posts(posts)).await
     }
     pub async fn post_file_infos(&self, post_id: &str) -> Result<Vec<FileAttachment>, ApiError> {
         self.get_json(&format!("posts/{post_id}/files/info"), &[])
@@ -205,9 +205,10 @@ impl ApiClient {
             return Err(error);
         }
         {
-            let names = lock_unpoisoned(&self.user_message_names);
+            let names = lock_unpoisoned(&self.user_names);
             for post in &mut posts {
                 post.username = names
+                    .message
                     .get(post.user_id.as_ref())
                     .map(|(name, _)| name.clone())
                     .or_else(|| trimmed_name(&post.username))
@@ -220,31 +221,45 @@ impl ApiClient {
         Ok(posts)
     }
     async fn hydrate_attachments(&self, posts: &mut [Post]) -> Result<(), ApiError> {
-        let missing = posts
-            .iter()
-            .enumerate()
-            .filter(|(_, post)| post.metadata.files.is_empty() && !post.file_ids.is_empty())
-            .map(|(index, post)| (index, post.id.to_string()))
-            .collect();
-        for (index, files) in self.fetch_missing_file_infos(missing).await? {
-            posts[index].metadata.files = files;
-        }
-        Ok(())
+        self.hydrate_missing_files(
+            posts,
+            |post| post,
+            |post, files| {
+                post.metadata.files = files;
+            },
+        )
+        .await
     }
     pub(super) async fn hydrate_thread_attachments(
         &self,
         threads: &mut [UserThread],
     ) -> Result<(), ApiError> {
-        let missing = threads
+        self.hydrate_missing_files(
+            threads,
+            |thread| &thread.post,
+            |thread, files| {
+                thread.post.metadata.files = files;
+            },
+        )
+        .await
+    }
+    async fn hydrate_missing_files<T>(
+        &self,
+        items: &mut [T],
+        post: impl Fn(&T) -> &Post,
+        mut apply: impl FnMut(&mut T, Vec<FileAttachment>),
+    ) -> Result<(), ApiError> {
+        let missing = items
             .iter()
             .enumerate()
-            .filter(|(_, thread)| {
-                thread.post.metadata.files.is_empty() && !thread.post.file_ids.is_empty()
+            .filter_map(|(index, item)| {
+                let post = post(item);
+                (post.metadata.files.is_empty() && !post.file_ids.is_empty())
+                    .then(|| (index, post.id.to_string()))
             })
-            .map(|(index, thread)| (index, thread.post.id.to_string()))
             .collect();
         for (index, files) in self.fetch_missing_file_infos(missing).await? {
-            threads[index].post.metadata.files = files;
+            apply(&mut items[index], files);
         }
         Ok(())
     }
@@ -377,6 +392,8 @@ impl ApiClient {
         post.username = self
             .message_name_shared(post.user_id.as_ref())
             .unwrap_or_else(|| SharedString::from(username));
-        Ok(post)
+        let mut posts = [post];
+        self.hydrate_attachments(&mut posts).await?;
+        Ok(posts.into_iter().next().expect("one post"))
     }
 }

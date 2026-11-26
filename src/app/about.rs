@@ -1,26 +1,24 @@
 use eframe::egui;
 
+use crate::ui;
+
 use super::App;
 
 const AFFILIATION_NOTICE: &str = "mmzero is an independent, unofficial client and is not a Mattermost product. It is not affiliated with, endorsed by, or sponsored by Mattermost, Inc. Mattermost is a trademark of Mattermost, Inc. and is used only to describe compatibility.";
 
 impl App {
     pub(super) fn show_about(&mut self, ctx: &egui::Context) {
-        if !self.about_open {
+        if !self.overlays.about_open {
             return;
         }
         let mut open = true;
+        let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 480.0);
         let modal = egui::Modal::new(egui::Id::unique("about-modal")).show(ctx, |ui| {
-            ui.set_min_width(420.0);
-            ui.set_max_width(480.0);
-            ui.horizontal(|ui| {
-                ui.strong("About mmzero");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Close").clicked() {
-                        open = false;
-                    }
-                });
-            });
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            if ui::modal_header(ui, "About mmzero") {
+                open = false;
+            }
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(8.0);
             ui.label(AFFILIATION_NOTICE);
@@ -36,7 +34,7 @@ impl App {
         if !open || modal.should_close() {
             open = false;
         }
-        self.about_open = open;
+        self.overlays.about_open = open;
     }
 }
 

@@ -1,5 +1,7 @@
 use super::*;
 
+const DOWNLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
 impl ApiClient {
     pub async fn file_bytes(
         &self,
@@ -43,6 +45,7 @@ impl ApiClient {
                     .send()
                     .await?;
                 if response.status() == reqwest::StatusCode::NOT_FOUND {
+                    let _ = read_limited(response, PREVIEW_BYTES_LIMIT).await;
                     return Ok(None);
                 }
                 let custom = response
@@ -52,6 +55,7 @@ impl ApiClient {
                     .is_some_and(has_custom_avatar_etag);
                 let response = checked(response).await?;
                 if !custom {
+                    let _ = read_limited(response, PREVIEW_BYTES_LIMIT).await;
                     return Ok(None);
                 }
                 Ok(Some(read_limited(response, PREVIEW_BYTES_LIMIT).await?))
@@ -82,13 +86,25 @@ impl ApiClient {
         let _permit = self.acquire_transfer_permit().await?;
         let response = self.authorized(self.http.get(url))?.send().await?;
         let mut response = checked(response).await?;
-        if let Some(length) = response.content_length()
+        let expected_length = response.content_length();
+        let encoded = response
+            .headers()
+            .contains_key(reqwest::header::CONTENT_ENCODING);
+        if let Some(length) = expected_length
             && length > limit as u64
         {
             return Err(ApiError::AttachmentTooLarge { limit });
         }
         let mut written = 0u64;
-        while let Some(chunk) = response.chunk().await? {
+        let deadline = tokio::time::Instant::now() + DOWNLOAD_TOTAL_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let chunk = tokio::time::timeout(remaining, response.chunk())
+                .await
+                .map_err(|_| ApiError::DownloadTimedOut)??;
+            let Some(chunk) = chunk else {
+                break;
+            };
             written = written.saturating_add(chunk.len() as u64);
             if written > limit as u64 {
                 return Err(ApiError::AttachmentTooLarge { limit });
@@ -102,6 +118,14 @@ impl ApiClient {
             .flush()
             .await
             .map_err(|error| ApiError::LocalIo(error.to_string()))?;
+        if !encoded
+            && let Some(expected) = expected_length
+            && written < expected
+        {
+            return Err(ApiError::LocalIo(
+                "download ended before the expected size".to_owned(),
+            ));
+        }
         Ok(written)
     }
 }

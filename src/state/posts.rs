@@ -41,6 +41,7 @@ impl AppState {
             });
         }
 
+        let reactions_are_stable = self.pending_reactions.is_empty();
         for post in refreshed {
             if !post.root_id.is_empty() {
                 continue;
@@ -54,7 +55,14 @@ impl AppState {
                 existing.message = post.message;
                 existing.edit_at = post.edit_at;
                 existing.reply_count = post.reply_count;
+                existing.is_pinned = post.is_pinned;
                 existing.username = post.username;
+                if !post.metadata.files.is_empty() {
+                    existing.metadata.files = post.metadata.files;
+                }
+                if reactions_are_stable {
+                    existing.metadata.reactions = post.metadata.reactions;
+                }
             } else {
                 self.posts.posts.push(post);
             }
@@ -75,57 +83,44 @@ impl AppState {
         }
     }
 
-    pub(crate) fn prepend_older_posts(&mut self, mut older_posts: Vec<Post>) {
-        let returned = older_posts.len();
+    pub(crate) fn prepend_older_posts(&mut self, older_posts: Vec<Post>) {
         let anchor = self.posts.posts.first().map(|post| post.id.to_string());
-        older_posts.retain(|older| !self.posts.posts.iter().any(|loaded| loaded.id == older.id));
-        let inserted = !older_posts.is_empty();
-        older_posts.append(&mut self.posts.posts);
-        self.posts.posts = older_posts;
-        self.posts.posts.sort_by_key(|post| post.create_at);
-        let overflow = self.posts.posts.len().saturating_sub(MAX_HISTORY_POSTS);
-        if overflow > 0 {
-            self.posts.posts.drain(..overflow);
+        let merged = merge_older(
+            &mut self.posts.posts,
+            older_posts,
+            MAX_HISTORY_POSTS,
+            MAX_HISTORY_TEXT_BYTES,
+        );
+        if merged.overflow > 0 {
             self.set_status("Local history limit reached");
         }
-        enforce_text_budget(&mut self.posts.posts, MAX_HISTORY_TEXT_BYTES);
         self.posts.can_load_older =
-            returned == PAGE_SIZE && self.posts.posts.len() < MAX_HISTORY_POSTS;
-        if overflow == 0 {
+            merged.returned == PAGE_SIZE && self.posts.posts.len() < MAX_HISTORY_POSTS;
+        if merged.overflow == 0 {
             self.clear_status();
         }
-        if inserted {
+        if merged.inserted {
             self.posts.scroll_anchor_post_id = anchor;
         }
     }
 
-    pub(crate) fn prepend_older_thread(&mut self, root_id: &str, page: ThreadPage) {
-        self.thread.can_load_older_thread = page.has_older;
+    pub(crate) fn prepend_older_thread(&mut self, page: ThreadPage) {
         let anchor = self
             .thread
             .thread_posts
             .first()
             .map(|post| post.id.to_string());
-        let mut page = normalize_thread_page(root_id, page);
-        page.posts.retain(|post| {
-            !self
-                .thread
-                .thread_posts
-                .iter()
-                .any(|loaded| loaded.id == post.id)
-        });
-        let inserted = !page.posts.is_empty();
-        page.posts.append(&mut self.thread.thread_posts);
-        page.posts.sort_by_key(|post| post.create_at);
-        let overflow = page.posts.len().saturating_sub(MAX_THREAD_POSTS);
-        if overflow > 0 {
-            page.posts.drain(..overflow);
-            self.thread.can_load_older_thread = false;
+        let merged = merge_older(
+            &mut self.thread.thread_posts,
+            page.posts,
+            MAX_THREAD_POSTS,
+            MAX_THREAD_TEXT_BYTES,
+        );
+        self.thread.can_load_older_thread = page.has_older && merged.overflow == 0;
+        if merged.overflow > 0 {
             self.set_status("Local thread history limit reached");
         }
-        enforce_text_budget(&mut page.posts, MAX_THREAD_TEXT_BYTES);
-        self.thread.thread_posts = page.posts;
-        if inserted {
+        if merged.inserted {
             self.thread.thread_scroll_anchor_post_id = anchor;
         }
     }
@@ -181,28 +176,11 @@ impl AppState {
                 self.insert_root_post(post);
             }
         }
-        let mut is_new_post = false;
-        if let Some(channel) = self
-            .channels
-            .iter_mut()
-            .chain(self.direct_channels.iter_mut())
-            .find(|channel| channel.id == channel_id)
-            && !edited
-        {
-            is_new_post = create_at > channel.last_post_at.max(channel.latest_post_at);
-
-            if is_root || channel.channel_type == "D" {
-                let previous_sort_time = channel.recent_activity_timestamp();
-                channel.last_post_at = channel.last_post_at.max(create_at);
-
-                if create_at > channel.latest_post_at {
-                    channel.latest_post_at = create_at;
-                }
-                if previous_sort_time != channel.recent_activity_timestamp() {
-                    self.rebuild_labels_and_sort();
-                }
-            }
-        }
+        let is_new_post = if edited {
+            false
+        } else {
+            self.note_channel_activity(&channel_id, create_at, is_root)
+        };
 
         if !edited && !is_own && is_new_post && !is_membership_system_post {
             if is_root {
@@ -265,24 +243,33 @@ impl AppState {
             self.insert_root_post(post);
             self.posts.jump_to_latest = true;
         }
+        self.note_channel_activity(&channel_id, create_at, is_root);
+    }
+
+    fn note_channel_activity(&mut self, channel_id: &str, create_at: i64, is_root: bool) -> bool {
+        let direct = self.is_direct_channel(channel_id);
+        let mut is_new_post = false;
         let mut order_changed = false;
         if let Some(channel) = self
             .channels
             .iter_mut()
             .chain(self.direct_channels.iter_mut())
             .find(|channel| channel.id == channel_id)
-            && (is_root || channel.channel_type == "D")
         {
-            let previous_sort_time = channel.recent_activity_timestamp();
-            channel.last_post_at = channel.last_post_at.max(create_at);
-            if create_at > channel.latest_post_at {
-                channel.latest_post_at = create_at;
+            is_new_post = create_at > channel.last_post_at.max(channel.latest_post_at);
+            if is_root || direct {
+                let previous_sort_time = channel.recent_activity_timestamp();
+                channel.last_post_at = channel.last_post_at.max(create_at);
+                if create_at > channel.latest_post_at {
+                    channel.latest_post_at = create_at;
+                }
+                order_changed = previous_sort_time != channel.recent_activity_timestamp();
             }
-            order_changed = previous_sort_time != channel.recent_activity_timestamp();
         }
         if order_changed {
-            self.rebuild_labels_and_sort();
+            self.resort_channels();
         }
+        is_new_post
     }
 
     pub(crate) fn has_own_reaction(&self, post_id: &str, emoji_name: &str) -> bool {
@@ -405,15 +392,21 @@ impl AppState {
         changed
     }
 
-    pub(crate) fn remove_post(&mut self, post_id: &str, _channel_id: &str) {
+    pub(crate) fn remove_post(&mut self, post_id: &str, root_id: Option<&str>) {
         let root_id = self
             .thread
             .thread_posts
             .iter()
             .find(|post| post.id == post_id)
-            .map(|post| post.root_id.clone());
+            .map(|post| post.root_id.to_string())
+            .or_else(|| {
+                root_id
+                    .filter(|root_id| !root_id.is_empty() && *root_id != post_id)
+                    .map(str::to_owned)
+            });
         self.posts.posts.retain(|post| post.id != post_id);
         self.thread.thread_posts.retain(|post| post.id != post_id);
+        self.pinned.posts.retain(|post| post.id != post_id);
 
         let removed_thread = self
             .threads
@@ -422,7 +415,6 @@ impl AppState {
             .any(|thread| thread.id == post_id);
         if removed_thread {
             self.threads.threads.retain(|thread| thread.id != post_id);
-            self.threads.threads_total = self.threads.threads_total.saturating_sub(1);
         }
         if self.thread.selected_thread.as_deref() == Some(post_id) {
             self.close_thread();
@@ -435,23 +427,64 @@ impl AppState {
     }
 }
 
+pub(crate) fn merge_loaded_posts(
+    current: Vec<Post>,
+    incoming: Vec<Post>,
+    max: usize,
+    budget: usize,
+) -> Vec<Post> {
+    let incoming_ids = incoming
+        .iter()
+        .map(|post| post.id.as_str())
+        .collect::<HashSet<_>>();
+    let mut merged = current
+        .into_iter()
+        .filter(|post| !incoming_ids.contains(post.id.as_str()))
+        .collect::<Vec<_>>();
+    merged.extend(incoming);
+    merged.sort_by_key(|post| post.create_at);
+    let overflow = merged.len().saturating_sub(max);
+    if overflow > 0 {
+        merged.drain(..overflow);
+    }
+    enforce_text_budget(&mut merged, budget);
+    merged
+}
+
+struct OlderMerge {
+    returned: usize,
+    inserted: bool,
+    overflow: usize,
+}
+
+fn merge_older(
+    target: &mut Vec<Post>,
+    mut older: Vec<Post>,
+    max: usize,
+    budget: usize,
+) -> OlderMerge {
+    let returned = older.len();
+    older.retain(|older| !target.iter().any(|loaded| loaded.id == older.id));
+    let inserted = !older.is_empty();
+    older.append(target);
+    older.sort_by_key(|post| post.create_at);
+    let overflow = older.len().saturating_sub(max);
+    if overflow > 0 {
+        older.drain(..overflow);
+    }
+    enforce_text_budget(&mut older, budget);
+    *target = older;
+    OlderMerge {
+        returned,
+        inserted,
+        overflow,
+    }
+}
+
 pub(crate) fn enforce_text_budget(posts: &mut Vec<Post>, budget: usize) {
     let mut total: usize = posts.iter().map(|post| post.message.len()).sum();
     while total > budget && !posts.is_empty() {
         total -= posts[0].message.len();
         posts.remove(0);
-    }
-}
-
-pub fn normalize_thread_page(root_id: &str, page: ThreadPage) -> ThreadPage {
-    let mut posts = page
-        .posts
-        .into_iter()
-        .filter(|post| post.root_id == root_id && post.id != root_id)
-        .collect::<Vec<_>>();
-    posts.sort_by_key(|post| post.create_at);
-    ThreadPage {
-        posts,
-        has_older: page.has_older,
     }
 }

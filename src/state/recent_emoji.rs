@@ -1,32 +1,25 @@
 use crate::mattermost::RecentEmoji;
 
+use super::load::LoadState;
+
 pub const MAX_STORED_RECENT_EMOJI: usize = 27;
 
 #[derive(Default)]
 pub struct RecentEmojiState {
-    pub loaded: bool,
-    pub loading: bool,
-    pub generation: u64,
+    pub load: LoadState,
     pub dirty: bool,
     entries: Vec<RecentEmoji>,
 }
 
 impl RecentEmojiState {
     pub fn begin_load(&mut self) -> Option<u64> {
-        if self.loading {
-            return None;
-        }
-        self.loading = true;
-        self.generation = self.generation.wrapping_add(1);
-        Some(self.generation)
+        self.load.begin()
     }
 
     pub fn loaded(&mut self, generation: u64, incoming: Vec<RecentEmoji>) -> bool {
-        if generation != self.generation {
+        if !self.load.accept(generation) {
             return false;
         }
-        self.loading = false;
-        self.loaded = true;
         let mut entries = sanitize(incoming);
         if self.dirty {
             for local in &self.entries {
@@ -44,11 +37,7 @@ impl RecentEmojiState {
     }
 
     pub fn failed(&mut self, generation: u64) -> bool {
-        if generation != self.generation {
-            return false;
-        }
-        self.loading = false;
-        true
+        self.load.fail(generation)
     }
 
     pub fn increment(&mut self, name: &str) -> bool {

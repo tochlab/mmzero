@@ -9,7 +9,7 @@ use crate::mattermost::{ApiClient, ApiError, Post, RealtimeEvent, parse_realtime
 use crate::state::UiEvent;
 
 use super::App;
-use super::events::EventSender;
+use super::events::{EventSender, TaskKind};
 
 const MAX_REALTIME_BACKOFF: Duration = Duration::from_secs(30);
 
@@ -28,7 +28,7 @@ impl App {
         self.realtime_stop = stop_tx;
         let events = self.sender();
         let hydration = Arc::new(Semaphore::new(HYDRATION_PARALLELISM));
-        self.runtime.spawn(async move {
+        self.spawn_task(TaskKind::Realtime, async move {
             let mut had_connection = false;
             let mut reconnect_delay = Duration::from_secs(1);
             loop {
@@ -108,10 +108,12 @@ impl App {
                             Some(RealtimeEvent::PostDeleted {
                                 post_id,
                                 channel_id,
+                                root_id,
                             }) => {
                                 events.send(UiEvent::PostDeleted {
                                     post_id,
                                     channel_id,
+                                    root_id,
                                 });
                             }
                             Some(RealtimeEvent::ChannelsChanged) => {

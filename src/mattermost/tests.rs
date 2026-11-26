@@ -230,18 +230,21 @@ fn not_found_errors_are_recognised() {
     assert!(!ApiError::Unauthorized.is_not_found());
 }
 #[test]
-fn user_threads_query_uses_a_before_cursor() {
-    let first_page = threads_query(THREADS_PAGE_SIZE, None);
+fn user_threads_query_uses_page_cursor() {
+    let first_page = threads_query(THREADS_PAGE_SIZE, 0);
     assert_eq!(
         first_page,
-        vec![("per_page", THREADS_PAGE_SIZE.to_string())]
+        vec![
+            ("per_page", THREADS_PAGE_SIZE.to_string()),
+            ("page", "0".to_owned())
+        ]
     );
-    let next_page = threads_query(THREADS_PAGE_SIZE, Some("last-thread"));
+    let next_page = threads_query(THREADS_PAGE_SIZE, 1);
     assert_eq!(
         next_page,
         vec![
             ("per_page", THREADS_PAGE_SIZE.to_string()),
-            ("before", "last-thread".to_owned())
+            ("page", "1".to_owned())
         ]
     );
 }
@@ -359,6 +362,24 @@ fn channel_parses_total_message_count() {
     assert_eq!(channel.total_msg_count, 42);
     assert_eq!(channel.total_msg_count_root, Some(40));
 }
+#[test]
+fn channel_member_accepts_null_view_and_notify_fields() {
+    let member: ChannelMember = serde_json::from_value(serde_json::json!({
+        "channel_id": "c",
+        "user_id": "u",
+        "last_viewed_at": null,
+        "msg_count": null,
+        "mention_count": null,
+        "mention_count_root": null,
+        "notify_props": null
+    }))
+    .unwrap();
+    assert_eq!(member.last_viewed_at, 0);
+    assert_eq!(member.msg_count, 0);
+    assert_eq!(member.mention_count, 0);
+    assert!(!member.notify_props.is_muted());
+}
+
 #[test]
 fn channel_member_parses_root_mention_counter() {
     let member: ChannelMember = serde_json::from_value(serde_json::json!({
@@ -712,6 +733,12 @@ fn unauthorized_and_retryable_errors_are_classified() {
         .is_retryable()
     );
     assert!(
+        !ApiError::RateLimited {
+            retry_after: Some(31)
+        }
+        .is_retryable()
+    );
+    assert!(
         ApiError::Server {
             status: StatusCode::BAD_GATEWAY,
             message: "bad gateway".to_owned(),
@@ -849,7 +876,8 @@ fn parses_post_edited_and_deleted_events() {
         parse_realtime_event(&deleted.to_string()),
         Some(RealtimeEvent::PostDeleted {
             post_id: "post-id".to_owned(),
-            channel_id: "channel-id".to_owned()
+            channel_id: "channel-id".to_owned(),
+            root_id: None
         })
     );
 }
@@ -901,8 +929,7 @@ fn parses_post_file_attachments() {
                 "mime_type": "image/jpeg",
                 "size": 12345,
                 "width": 800,
-                "height": 600,
-                "has_preview_image": true
+                "height": 600
             }]
         }
     }))
@@ -950,6 +977,24 @@ fn null_attachment_collections_are_treated_as_empty() {
     .unwrap();
     assert!(post.metadata.files.is_empty());
 }
+#[test]
+fn file_attachment_accepts_null_metadata_fields() {
+    let file: FileAttachment = serde_json::from_value(serde_json::json!({
+        "id": "file",
+        "name": null,
+        "extension": null,
+        "mime_type": null,
+        "size": null,
+        "width": null,
+        "height": null
+    }))
+    .unwrap();
+    assert!(file.name.is_empty());
+    assert_eq!(file.size, 0);
+    assert_eq!(file.width, 0);
+    assert_eq!(file.height, 0);
+}
+
 #[test]
 fn classifies_only_supported_raster_images() {
     let image = |mime: &str, extension: &str| FileAttachment {
@@ -1632,7 +1677,7 @@ mod test_server {
         let base = serve([Response::ok(user_json.into_bytes())], 1).await;
         let client = test_client(&base, fast_timeouts());
 
-        client.user_names.lock().unwrap().insert(
+        client.user_names.lock().unwrap().display.insert(
             "u1".to_owned(),
             (
                 "Old".into(),
@@ -1646,7 +1691,7 @@ mod test_server {
         {
             let names = lock_unpoisoned(&client.user_names);
             assert_eq!(
-                names.get("u1").map(|(name, _)| name.as_str()),
+                names.display.get("u1").map(|(name, _)| name.as_str()),
                 Some("New Name")
             );
         }
@@ -1657,7 +1702,7 @@ mod test_server {
             .unwrap();
         let names = lock_unpoisoned(&client.user_names);
         assert_eq!(
-            names.get("u1").map(|(name, _)| name.as_str()),
+            names.display.get("u1").map(|(name, _)| name.as_str()),
             Some("New Name")
         );
     }
@@ -2080,6 +2125,20 @@ mod test_server {
         assert_eq!(body["term"], "alice example");
         assert_eq!(body["team_id"], "team-1");
         assert_eq!(body["limit"], 100);
+    }
+
+    #[tokio::test]
+    async fn search_users_can_request_one_more_than_the_page_size() {
+        let (base, captured) = serve_capturing([Response::ok(b"[]".to_vec())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        client.search_users("alice", "team-1", 101).await.unwrap();
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["limit"], 101);
     }
 
     #[tokio::test]

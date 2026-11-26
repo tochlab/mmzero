@@ -55,6 +55,10 @@ pub fn format_file_size(bytes: i64) -> String {
         value /= 1024.0;
         unit += 1;
     }
+    if value >= 1023.95 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
     if unit == 0 {
         format!("{} {}", bytes, UNITS[unit])
     } else {
@@ -188,6 +192,8 @@ mod tests {
         assert_eq!(format_file_size(512), "512 B");
         assert_eq!(format_file_size(1536), "1.5 KiB");
         assert_eq!(format_file_size(2 * 1024 * 1024), "2.0 MiB");
+        assert_eq!(format_file_size(1_048_575), "1.0 MiB");
+        assert_eq!(format_file_size(1_073_741_823), "1.0 GiB");
     }
 
     #[test]

@@ -106,6 +106,8 @@ impl App {
                         viewer.original_state = OriginalState::Failed;
                         viewer.original_texture = None;
                     }
+                } else if error.is_not_found() {
+                    self.images.fail_permanently(key);
                 } else {
                     self.images.fail(key);
                 }

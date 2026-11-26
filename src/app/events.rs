@@ -134,6 +134,8 @@ pub(super) enum TaskKind {
     ThreadRead,
     ChannelRead,
     EditPost,
+    Logout,
+    Realtime,
 }
 
 impl TaskKind {
@@ -145,27 +147,7 @@ impl TaskKind {
             Self::OlderPosts => Some(OperationKind::OlderPosts),
             Self::Thread => Some(OperationKind::Thread),
             Self::SendPost => Some(OperationKind::SendPost),
-            Self::Threads
-            | Self::TrayThreads
-            | Self::RefreshPosts
-            | Self::Unread
-            | Self::Navigation
-            | Self::DirectChat
-            | Self::CreateChannel
-            | Self::UserDirectory
-            | Self::Pinned
-            | Self::JumpPost => None,
-            Self::Mentions => None,
-            Self::CustomEmoji => None,
-            Self::RecentEmojiLoad => None,
-            Self::RecentEmojiSave => None,
-            Self::Profile => None,
-            Self::Mute => None,
-            Self::Pin => None,
-            Self::Reaction => None,
-            Self::ThreadRead => None,
-            Self::ChannelRead => None,
-            Self::EditPost => None,
+            _ => None,
         }
     }
 }
@@ -277,6 +259,7 @@ impl App {
             return;
         }
         self.recover_edit_after_event_overflow();
+        self.images.abandon_pending();
         self.state.set_error_status(
             "Some realtime updates could not be delivered; reloading the current view",
         );
@@ -388,6 +371,7 @@ impl App {
                 UiEvent::PostDeleted {
                     post_id,
                     channel_id,
+                    ..
                 } => {
                     self.previews.remove_post(channel_id, post_id);
                     if self
@@ -438,6 +422,7 @@ impl App {
             let actions = self.state.apply_event(event);
             if custom_emoji_changed {
                 self.heights.clear();
+                self.markdown.clear();
             }
             if let Some(emoji_name) = recent_emoji_used {
                 self.state.recent_emoji.increment(&emoji_name);
@@ -449,16 +434,6 @@ impl App {
             if reset_composer {
                 ui::reset_composer_panel_height(&self.events.ctx);
             }
-
-            let known_channels = self
-                .state
-                .channels
-                .iter()
-                .chain(self.state.direct_channels.iter())
-                .map(|channel| channel.id.as_str())
-                .collect::<std::collections::HashSet<_>>();
-            self.previews
-                .retain_channels(known_channels.iter().copied());
 
             if let Some((channel_id, create_at)) = read_mark {
                 let marker = self.read_markers.entry(channel_id).or_insert(create_at);
@@ -474,8 +449,11 @@ impl App {
                 self.start_realtime();
                 self.emoji_loader.set_api(self.state.api.clone());
             }
-            self.refresh_read_markers();
             self.handle_actions(actions);
+        }
+        if processed > 0 {
+            self.retain_known_previews();
+            self.refresh_read_markers();
         }
         if processed == MAX_EVENTS_PER_FRAME {
             self.events.ctx.request_repaint();
@@ -509,11 +487,11 @@ impl App {
                 author_name,
                 result,
             } => {
-                if request_id != self.direct_chat_request_id {
+                if request_id != self.requests.direct_chat {
                     return;
                 }
                 let waiting = self.is_waiting_for_direct_chat(request_id);
-                self.profile_card = None;
+                self.overlays.profile_card = None;
                 match result {
                     Ok(mut channel) => {
                         let channel_id = channel.id.clone();
@@ -560,7 +538,7 @@ impl App {
                 }
             }
             AppEvent::MentionUsersLoaded { generation, result } => {
-                if generation != self.mention_generation || !self.mention_loading {
+                if generation != self.requests.mention || !self.mention_loading {
                     return;
                 }
                 self.mention_loading = false;
@@ -624,6 +602,17 @@ impl App {
 
     pub(super) fn cache_preview(&mut self, channel_id: &str, post: &Post) {
         self.previews.record(channel_id, post);
+    }
+
+    fn retain_known_previews(&mut self) {
+        let known = self
+            .state
+            .channels
+            .iter()
+            .chain(self.state.direct_channels.iter())
+            .map(|channel| channel.id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        self.previews.retain_channels(known.iter().copied());
     }
 
     fn refresh_read_markers(&mut self) {

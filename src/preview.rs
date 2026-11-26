@@ -75,11 +75,24 @@ impl PreviewCache {
     }
 }
 
-fn truncate_preview(message: &str) -> String {
-    if message.chars().count() <= MAX_PREVIEW_CHARS {
-        return message.to_owned();
+pub(crate) fn truncate(message: &str, max_chars: usize) -> String {
+    message.chars().take(max_chars).collect()
+}
+
+pub(crate) fn truncate_with_ellipsis(message: &str, max_chars: usize) -> String {
+    let mut preview = truncate(message, max_chars);
+    if message.chars().count() > max_chars {
+        preview.push('…');
     }
-    message.chars().take(MAX_PREVIEW_CHARS).collect()
+    preview
+}
+
+pub(crate) fn first_line(message: &str, max_chars: usize) -> String {
+    truncate_with_ellipsis(message.lines().next().unwrap_or("").trim(), max_chars)
+}
+
+fn truncate_preview(message: &str) -> String {
+    truncate(message, MAX_PREVIEW_CHARS)
 }
 
 pub(crate) fn summary(post: &Post) -> &str {

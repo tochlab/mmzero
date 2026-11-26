@@ -1,17 +1,14 @@
 use crate::mattermost::Reaction;
 
-pub struct ReactionGroup<'a> {
-    pub emoji_name: &'a str,
+#[derive(Clone)]
+pub struct ReactionGroup {
+    pub emoji_name: String,
     pub count: usize,
     pub own: bool,
-    pub users: Vec<&'a str>,
 }
 
-pub fn groups<'a>(
-    reactions: &'a [Reaction],
-    current_user_id: Option<&str>,
-) -> Vec<ReactionGroup<'a>> {
-    let mut groups: Vec<ReactionGroup<'a>> = Vec::new();
+pub fn groups(reactions: &[Reaction], current_user_id: Option<&str>) -> Vec<ReactionGroup> {
+    let mut groups: Vec<ReactionGroup> = Vec::new();
     for reaction in reactions {
         if reaction.emoji_name.is_empty() {
             continue;
@@ -19,18 +16,16 @@ pub fn groups<'a>(
         let own = current_user_id == Some(reaction.user_id.as_str());
         match groups
             .iter_mut()
-            .find(|group| group.emoji_name == reaction.emoji_name.as_str())
+            .find(|group| group.emoji_name == reaction.emoji_name)
         {
             Some(group) => {
                 group.count += 1;
                 group.own |= own;
-                group.users.push(&reaction.user_id);
             }
             None => groups.push(ReactionGroup {
-                emoji_name: &reaction.emoji_name,
+                emoji_name: reaction.emoji_name.clone(),
                 count: 1,
                 own,
-                users: vec![&reaction.user_id],
             }),
         }
     }

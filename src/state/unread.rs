@@ -1,29 +1,29 @@
 use super::*;
 
 impl AppState {
+    fn has_unread(&self, channel_id: &str, include_replies: bool) -> bool {
+        self.unread.unread.get(channel_id).is_some_and(|unread| {
+            if include_replies {
+                unread.has_unread_all()
+            } else {
+                unread.is_unread()
+            }
+        })
+    }
+
     pub fn tray_unread_state(&self) -> (bool, bool) {
-        let channel_unread = self.channels.iter().any(|channel| {
-            self.unread
-                .unread
-                .get(&channel.id)
-                .is_some_and(|unread| unread.is_unread())
-        });
-        let direct_unread = self.direct_channels.iter().any(|channel| {
-            channel.channel_type == "D"
-                && self
-                    .unread
-                    .unread
-                    .get(&channel.id)
-                    .is_some_and(|unread| unread.has_unread_all())
-        });
-        let group_unread = self.direct_channels.iter().any(|channel| {
-            channel.channel_type == "G"
-                && self
-                    .unread
-                    .unread
-                    .get(&channel.id)
-                    .is_some_and(|unread| unread.has_unread_all())
-        });
+        let channel_unread = self
+            .channels
+            .iter()
+            .any(|channel| self.has_unread(&channel.id, false));
+        let direct_unread = self
+            .direct_channels
+            .iter()
+            .any(|channel| channel.channel_type == "D" && self.has_unread(&channel.id, true));
+        let group_unread = self
+            .direct_channels
+            .iter()
+            .any(|channel| channel.channel_type == "G" && self.has_unread(&channel.id, true));
         let thread_unread = match self.threads.tray_signal {
             TraySignal::Unread => true,
             TraySignal::Read => false,
@@ -49,23 +49,14 @@ impl AppState {
         let channels = self
             .channels
             .iter()
-            .filter(|channel| {
-                self.unread
-                    .unread
-                    .get(&channel.id)
-                    .is_some_and(|unread| unread.is_unread())
-            })
+            .filter(|channel| self.has_unread(&channel.id, false))
             .count();
         let direct = self
             .direct_channels
             .iter()
             .filter(|channel| {
-                channel.channel_type == "D"
-                    && self
-                        .unread
-                        .unread
-                        .get(&channel.id)
-                        .is_some_and(|unread| unread.has_unread_all())
+                matches!(channel.channel_type.as_str(), "D" | "G")
+                    && self.has_unread(&channel.id, true)
             })
             .count();
         let threads = self
@@ -82,7 +73,9 @@ impl AppState {
         let latest = self.posts.posts.last()?;
         let now = Instant::now();
         if !self.posts.viewing_latest_messages
+            || !self.posts.latest_loaded
             || !self.window_active
+            || self.thread.selected_thread.is_some()
             || self
                 .unread
                 .last_read_post_by_channel
@@ -103,7 +96,7 @@ impl AppState {
         self.unread.pending_read_channels.insert(channel_id.clone());
         Some(Action::MarkChannelRead {
             channel_id,
-            previous_channel_id: self.previous_channel.clone(),
+            previous_channel_id: self.previous_channel.take(),
             post_id: latest.id.to_string(),
             create_at: latest.create_at,
         })
@@ -239,6 +232,11 @@ impl AppState {
         }
     }
 
+    pub(crate) fn resort_channels(&mut self) {
+        sort_channel_list(&mut self.channels, &self.channel_labels);
+        sort_channel_list(&mut self.direct_channels, &self.channel_labels);
+    }
+
     pub(crate) fn note_unread_post(&mut self, channel_id: &str, active_channel: bool) {
         if active_channel
             && self.window_active
@@ -286,13 +284,16 @@ fn snapshot_has_read_watermark(
 }
 
 pub(crate) fn merge_navigation_times(existing: &[Channel], incoming: &mut [Channel]) {
+    let previous: HashMap<_, _> = existing
+        .iter()
+        .map(|channel| (channel.id.as_str(), channel))
+        .collect();
     for channel in incoming {
-        let Some(previous) = existing.iter().find(|old| old.id == channel.id) else {
+        let Some(previous) = previous.get(channel.id.as_str()) else {
             channel.latest_post_at = 0;
             continue;
         };
         channel.latest_post_at = channel.latest_post_at.max(previous.latest_post_at);
-
         channel.last_post_at = channel.last_post_at.max(previous.last_post_at);
     }
 }

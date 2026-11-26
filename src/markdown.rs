@@ -268,12 +268,12 @@ fn prepared_hash(text: &str, custom: &CustomEmojiState) -> u128 {
     let mut first = DefaultHasher::new();
     first.write_u8(2);
     text.hash(&mut first);
-    custom.generation.hash(&mut first);
+    custom.load.generation.hash(&mut first);
     custom.len().hash(&mut first);
     let mut second = DefaultHasher::new();
     second.write_u8(3);
     text.hash(&mut second);
-    custom.generation.hash(&mut second);
+    custom.load.generation.hash(&mut second);
     custom.len().hash(&mut second);
     ((first.finish() as u128) << 64) | second.finish() as u128
 }

@@ -47,6 +47,27 @@ pub(super) enum SessionEnd {
     Exit,
 }
 
+#[derive(Default)]
+struct RequestIds {
+    mention: u64,
+    direct_chat: u64,
+    create_chat: u64,
+    directory: u64,
+    edit_post: u64,
+}
+
+#[derive(Default)]
+struct Overlays {
+    profile_card: Option<chat::ProfileCardState>,
+    thread_menu: Option<ThreadMenu>,
+    conversation_menu: Option<ConversationMenu>,
+    navigation_menu: Option<NavigationMenu>,
+    create_chat: Option<CreateChat>,
+    emoji_picker: Option<reaction_picker::EmojiPicker>,
+    settings_open: bool,
+    about_open: bool,
+}
+
 pub struct App {
     state: AppState,
     rx: tokio::sync::mpsc::Receiver<(u64, events::IncomingEvent)>,
@@ -64,6 +85,7 @@ pub struct App {
     images: ImageCache,
     markdown: MarkdownCache,
     heights: chat::HeightCache,
+    reactions: chat::ReactionCache,
     image_viewer: Option<ImageViewer>,
     file_dialog: egui_file_dialog::FileDialog,
     attachment_picker: Option<(u64, String)>,
@@ -73,15 +95,14 @@ pub struct App {
     attachments: HashMap<String, Vec<std::path::PathBuf>>,
 
     profiles: profiles::ProfileCache,
-    profile_card: Option<chat::ProfileCardState>,
-    direct_chat_request_id: u64,
+    overlays: Overlays,
+    requests: RequestIds,
 
     mention_channel: Option<String>,
     mention_users: Option<Vec<crate::mattermost::MentionUser>>,
     mention_loading: bool,
     mention_error: Option<String>,
     mention_error_at: Option<std::time::Instant>,
-    mention_generation: u64,
     mention_input: ui::MentionInputState,
     navigation_filter: NavigationFilter,
     navigation_search: String,
@@ -90,17 +111,7 @@ pub struct App {
     focus_composer: bool,
     focus_login_password: bool,
     edit_post: Option<edit_post::EditPost>,
-    edit_post_request_id: u64,
-    thread_menu: Option<ThreadMenu>,
-    conversation_menu: Option<ConversationMenu>,
-    navigation_menu: Option<NavigationMenu>,
-    create_chat: Option<CreateChat>,
-    create_chat_request_id: u64,
-    directory_request_id: u64,
-    emoji_picker: Option<reaction_picker::EmojiPicker>,
     pending_menu_action: Option<chrome::MenuAction>,
-    settings_open: bool,
-    about_open: bool,
     emoji_textures: crate::emoji::EmojiTextures,
     emoji_loader: std::sync::Arc<emoji_loader::EmojiImageLoader>,
     recent_emoji_save_due: Option<std::time::Instant>,
@@ -165,6 +176,7 @@ impl App {
             images: ImageCache::default(),
             markdown: MarkdownCache::default(),
             heights: chat::HeightCache::default(),
+            reactions: chat::ReactionCache::default(),
             image_viewer: None,
             file_dialog: new_file_dialog(),
             attachment_picker: None,
@@ -172,14 +184,13 @@ impl App {
             downloads_in_flight: HashMap::new(),
             attachments: HashMap::new(),
             profiles: profiles::ProfileCache::default(),
-            profile_card: None,
-            direct_chat_request_id: 0,
+            overlays: Overlays::default(),
+            requests: RequestIds::default(),
             mention_channel: None,
             mention_users: None,
             mention_loading: false,
             mention_error: None,
             mention_error_at: None,
-            mention_generation: 0,
             mention_input: ui::MentionInputState::default(),
             navigation_filter: NavigationFilter::All,
             navigation_search: String::new(),
@@ -188,17 +199,7 @@ impl App {
             focus_composer: false,
             focus_login_password,
             edit_post: None,
-            edit_post_request_id: 0,
-            thread_menu: None,
-            conversation_menu: None,
-            navigation_menu: None,
-            create_chat: None,
-            create_chat_request_id: 0,
-            directory_request_id: 0,
-            emoji_picker: None,
             pending_menu_action: None,
-            settings_open: false,
-            about_open: false,
             emoji_textures: crate::emoji::EmojiTextures::default(),
             emoji_loader,
             recent_emoji_save_due: None,
@@ -285,11 +286,11 @@ impl eframe::App for App {
         self.show_status_bar(ui);
         if self.state.api.is_none() {
             self.show_login_menu_bar(ui);
-            self.thread_menu = None;
-            self.conversation_menu = None;
-            self.navigation_menu = None;
-            self.create_chat = None;
-            self.emoji_picker = None;
+            self.overlays.thread_menu = None;
+            self.overlays.conversation_menu = None;
+            self.overlays.navigation_menu = None;
+            self.overlays.create_chat = None;
+            self.overlays.emoji_picker = None;
             self.show_login(ui);
             self.show_settings(&ctx);
             self.show_about(&ctx);

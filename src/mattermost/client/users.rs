@@ -1,5 +1,7 @@
 use super::*;
 
+const MAX_SEARCH_LIMIT: usize = 200;
+
 impl ApiClient {
     pub async fn teams(&self) -> Result<Vec<Team>, ApiError> {
         let user_id = self.current_user_id()?;
@@ -69,15 +71,13 @@ impl ApiClient {
         {
             return Err(error);
         }
-        let names = lock_unpoisoned(&self.user_names).clone();
-
-        let message_names = lock_unpoisoned(&self.user_message_names).clone();
+        let names = lock_unpoisoned(&self.user_names);
         for channel in &mut channels {
             match channel.channel_type.as_str() {
                 "D" => {
                     if let Some(peer_id) = channel.peer_id(user_id) {
                         channel.peer_name =
-                            message_names.get(peer_id).map(|(name, _)| name.to_string());
+                            names.message.get(peer_id).map(|(name, _)| name.to_string());
                     }
                 }
                 "G" => {
@@ -86,7 +86,10 @@ impl ApiClient {
                         .into_iter()
                         .flatten()
                         .filter_map(|member_id| {
-                            names.get(member_id).map(|(name, _)| name.to_string())
+                            names
+                                .display
+                                .get(member_id)
+                                .map(|(name, _)| name.to_string())
                         })
                         .collect::<Vec<_>>();
                     member_names.sort_by_key(|name| name.to_lowercase());
@@ -146,7 +149,7 @@ impl ApiClient {
                 &SearchUsers {
                     term,
                     team_id,
-                    limit: limit.clamp(1, 100),
+                    limit: limit.clamp(1, MAX_SEARCH_LIMIT),
                 },
             )
             .await?;
@@ -162,12 +165,16 @@ impl ApiClient {
         team_id: &str,
         limit: usize,
     ) -> Result<Vec<MentionUser>, ApiError> {
-        let tokens = term.split_whitespace().collect::<Vec<_>>();
+        let tokens = term
+            .split_whitespace()
+            .map(|token| token.trim_start_matches('@'))
+            .filter(|token| !token.is_empty())
+            .collect::<Vec<_>>();
         if tokens.is_empty() {
             return Ok(Vec::new());
         }
         if tokens.len() == 1 {
-            return self.search_users(term, team_id, limit).await;
+            return self.search_users(tokens[0], team_id, limit).await;
         }
         let mut users = Vec::new();
         for token in tokens {
@@ -230,7 +237,7 @@ impl ApiClient {
         users.retain(|user| !user.username.is_empty());
         Ok(users)
     }
-    async fn users_by_ids(&self, user_ids: &[String]) -> Result<Vec<MentionUser>, ApiError> {
+    async fn fetch_users_by_ids(&self, user_ids: &[String]) -> Result<Vec<User>, ApiError> {
         use futures_util::stream::{self, StreamExt};
 
         let chunks = user_ids
@@ -247,8 +254,17 @@ impl ApiClient {
             .await;
         let mut users = Vec::with_capacity(user_ids.len());
         for page in pages {
-            users.extend(page?.into_iter().map(User::into_mention_user));
+            users.extend(page?);
         }
+        Ok(users)
+    }
+
+    async fn users_by_ids(&self, user_ids: &[String]) -> Result<Vec<MentionUser>, ApiError> {
+        let users = self.fetch_users_by_ids(user_ids).await?;
+        let mut users = users
+            .into_iter()
+            .map(User::into_mention_user)
+            .collect::<Vec<_>>();
         users.sort_by_key(|user| user.display_name.to_lowercase());
         users.dedup_by(|first, second| first.id == second.id);
         Ok(users)
@@ -278,6 +294,7 @@ impl ApiClient {
                 .iter()
                 .filter(|user_id| {
                     !names
+                        .display
                         .get(*user_id)
                         .is_some_and(|(_, resolved)| now.duration_since(*resolved) < USER_NAME_TTL)
                 })
@@ -288,18 +305,24 @@ impl ApiClient {
             return Ok(());
         }
 
-        for chunk in missing.chunks(USER_LOOKUP_BATCH) {
-            let page: Vec<User> = self.post_json_retrying("users/ids", chunk).await?;
-            let mut names = lock_unpoisoned(&self.user_names);
-            for user in page {
-                let name = user.message_author_name();
-                let display_name = user.display_name();
-
-                self.remember_message_name(&user.id, &name);
-                names.insert(user.id, (SharedString::from(display_name), Instant::now()));
+        let users = self.fetch_users_by_ids(&missing).await?;
+        let mut names = lock_unpoisoned(&self.user_names);
+        for user in users {
+            let display_name = SharedString::from(user.display_name());
+            if let Some(message_name) =
+                trimmed_name(&SharedString::from(user.message_author_name()))
+                && message_name.as_str() != crate::mattermost::UNKNOWN_USER
+            {
+                names
+                    .message
+                    .insert(user.id.clone(), (message_name, Instant::now()));
             }
-            trim_user_names(&mut names);
+            names
+                .display
+                .insert(user.id, (display_name, Instant::now()));
         }
+        trim_user_names(&mut names.display);
+        trim_user_names(&mut names.message);
         Ok(())
     }
     pub(super) async fn resolve_message_authors(
@@ -309,11 +332,12 @@ impl ApiClient {
         let _guard = self.user_lookup_lock.lock().await;
         let now = Instant::now();
         let missing = {
-            let names = lock_unpoisoned(&self.user_message_names);
+            let names = lock_unpoisoned(&self.user_names);
             user_ids
                 .iter()
                 .filter(|user_id| {
                     !names
+                        .message
                         .get(*user_id)
                         .is_some_and(|(_, resolved)| now.duration_since(*resolved) < USER_NAME_TTL)
                 })
@@ -323,24 +347,27 @@ impl ApiClient {
         if missing.is_empty() {
             return Ok(());
         }
-        for chunk in missing.chunks(USER_LOOKUP_BATCH) {
-            let users: Vec<User> = self.post_json_retrying("users/ids", chunk).await?;
-            for user in users {
-                self.remember_message_name(&user.id, &user.message_author_name());
+        let users = self.fetch_users_by_ids(&missing).await?;
+        let mut names = lock_unpoisoned(&self.user_names);
+        for user in users {
+            if let Some(name) = trimmed_name(&SharedString::from(user.message_author_name())) {
+                names.message.insert(user.id, (name, Instant::now()));
             }
         }
+        trim_user_names(&mut names.message);
         Ok(())
     }
     pub(super) fn message_name_shared(&self, user_id: &str) -> Option<SharedString> {
-        let mut names = lock_unpoisoned(&self.user_message_names);
+        let mut names = lock_unpoisoned(&self.user_names);
         let expired = names
+            .message
             .get(user_id)
             .is_some_and(|(_, resolved)| resolved.elapsed() >= USER_NAME_TTL);
         if expired {
-            names.remove(user_id);
+            names.message.remove(user_id);
             return None;
         }
-        names.get(user_id).map(|(name, _)| name.clone())
+        names.message.get(user_id).map(|(name, _)| name.clone())
     }
     pub(super) fn remember_message_name(&self, user_id: &str, name: &str) {
         let Some(name) = trimmed_name(&SharedString::from(name)) else {
@@ -349,8 +376,10 @@ impl ApiClient {
         if name.as_str() == crate::mattermost::UNKNOWN_USER {
             return;
         }
-        let mut names = lock_unpoisoned(&self.user_message_names);
-        names.insert(user_id.to_owned(), (name, Instant::now()));
-        trim_user_names(&mut names);
+        let mut names = lock_unpoisoned(&self.user_names);
+        names
+            .message
+            .insert(user_id.to_owned(), (name, Instant::now()));
+        trim_user_names(&mut names.message);
     }
 }

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::load::{LoadError, SizedTexture, TextureLoadResult, TextureLoader, TexturePoll};
@@ -14,13 +15,18 @@ pub(super) const CUSTOM_SCHEME: &str = emoji::CUSTOM_EMOJI_SCHEME;
 
 const MAX_TEXTURES: usize = 256;
 
+const MAX_DECODED_IMAGES: usize = MAX_TEXTURES * 2;
+
+const FAILED_RETRY: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 struct LoaderCache {
     textures: HashMap<String, egui::TextureHandle>,
     order: VecDeque<String>,
     decoded: HashMap<String, Arc<egui::ColorImage>>,
+    decoded_order: VecDeque<String>,
     pending: HashSet<String>,
-    failed: HashSet<String>,
+    failed: HashMap<String, Instant>,
     handles: HashMap<String, tokio::task::AbortHandle>,
 }
 
@@ -46,7 +52,24 @@ impl LoaderCache {
                 self.textures.remove(&oldest);
             }
         }
+        self.trim_decoded();
         texture
+    }
+
+    fn trim_decoded(&mut self) {
+        let mut examined = 0;
+        while self.decoded.len() > MAX_DECODED_IMAGES && examined < self.decoded_order.len() {
+            let Some(key) = self.decoded_order.pop_front() else {
+                break;
+            };
+            if self.textures.contains_key(&key) || !self.decoded.contains_key(&key) {
+                self.decoded_order.push_back(key);
+                examined += 1;
+                continue;
+            }
+            self.decoded.remove(&key);
+            examined = 0;
+        }
     }
 
     fn clear(&mut self) {
@@ -56,6 +79,7 @@ impl LoaderCache {
         self.textures.clear();
         self.order.clear();
         self.decoded.clear();
+        self.decoded_order.clear();
         self.pending.clear();
         self.failed.clear();
     }
@@ -126,15 +150,18 @@ impl EmojiImageLoader {
         if let Some(texture) = cache.texture(uri) {
             return Ok(ready(texture, size));
         }
-        if let Some(image) = cache.decoded.remove(uri) {
+        if let Some(image) = cache.decoded.get(uri).cloned() {
             let texture = ctx.load_texture(uri.to_owned(), (*image).clone(), options);
             let texture = cache.insert(uri, texture);
             return Ok(ready(texture, size));
         }
-        if cache.failed.contains(uri) {
-            return Err(LoadError::Loading(
-                "custom emoji image is unavailable".to_owned(),
-            ));
+        if let Some(failed_at) = cache.failed.get(uri) {
+            if failed_at.elapsed() < FAILED_RETRY {
+                return Err(LoadError::Loading(
+                    "custom emoji image is unavailable".to_owned(),
+                ));
+            }
+            cache.failed.remove(uri);
         }
         if cache.pending.contains(uri) {
             return Ok(pending(size));
@@ -160,9 +187,10 @@ impl EmojiImageLoader {
                     cache.pending.remove(&task_key);
                     cache.handles.remove(&task_key);
                     if generation == generation_handle.load(Ordering::Relaxed) {
-                        cache.failed.insert(task_key);
+                        cache.failed.insert(task_key, Instant::now());
                     }
                     ctx_handle.request_repaint();
+                    ctx_handle.request_repaint_after(FAILED_RETRY);
                     return;
                 }
             };
@@ -176,19 +204,30 @@ impl EmojiImageLoader {
             if generation != generation_handle.load(Ordering::Relaxed) {
                 return;
             }
+            let success = decoded.is_some();
             match decoded {
                 Some(image) => {
                     cache
                         .decoded
-                        .insert(task_key, Arc::new(image.into_color_image()));
+                        .insert(task_key.clone(), Arc::new(image.into_color_image()));
+                    cache.decoded_order.push_back(task_key);
+                    cache.trim_decoded();
                 }
                 None => {
-                    cache.failed.insert(task_key);
+                    cache.failed.insert(task_key, Instant::now());
+                    ctx_handle.request_repaint();
+                    ctx_handle.request_repaint_after(FAILED_RETRY);
                 }
             }
-            ctx_handle.request_repaint();
+            if success {
+                ctx_handle.request_repaint();
+            }
         });
-        lock(&self.cache).handles.insert(key, handle.abort_handle());
+        let abort = handle.abort_handle();
+        let mut cache = lock(&self.cache);
+        if cache.pending.contains(&key) {
+            cache.handles.insert(key, abort);
+        }
         Ok(pending(size))
     }
 }
@@ -222,6 +261,7 @@ impl TextureLoader for EmojiImageLoader {
         cache.pending.remove(uri);
         cache.textures.remove(uri);
         cache.decoded.remove(uri);
+        cache.decoded_order.retain(|entry| entry != uri);
         cache.failed.remove(uri);
         cache.order.retain(|entry| entry != uri);
     }
@@ -247,8 +287,10 @@ impl TextureLoader for EmojiImageLoader {
 }
 
 fn ready(texture: egui::TextureHandle, size: f32) -> TexturePoll {
+    let natural = texture.size_vec2();
+    let scale = size / natural.x.max(natural.y).max(1.0);
     TexturePoll::Ready {
-        texture: SizedTexture::new(texture.id(), egui::vec2(size, size)),
+        texture: SizedTexture::new(texture.id(), natural * scale),
     }
 }
 
@@ -324,5 +366,44 @@ mod tests {
         assert!(!lock(&loader.cache).textures.is_empty());
         loader.clear();
         assert!(lock(&loader.cache).textures.is_empty());
+    }
+
+    #[test]
+    fn decoded_images_are_bounded() {
+        let mut cache = LoaderCache::default();
+        let image = Arc::new(egui::ColorImage::from_rgba_unmultiplied(
+            [1, 1],
+            &[255, 255, 255, 255],
+        ));
+        for index in 0..(MAX_DECODED_IMAGES + 10) {
+            let uri = format!("emoji-custom://{index}");
+            cache.decoded.insert(uri.clone(), image.clone());
+            cache.decoded_order.push_back(uri);
+            cache.trim_decoded();
+        }
+        assert_eq!(cache.decoded.len(), MAX_DECODED_IMAGES);
+        assert_eq!(cache.decoded_order.len(), MAX_DECODED_IMAGES);
+    }
+
+    #[test]
+    fn evicted_textures_keep_their_decoded_images() {
+        let ctx = egui::Context::default();
+        let mut cache = LoaderCache::default();
+        let image = Arc::new(egui::ColorImage::from_rgba_unmultiplied(
+            [1, 1],
+            &[255, 255, 255, 255],
+        ));
+        let mut uris = Vec::new();
+        for index in 0..=MAX_TEXTURES {
+            let uri = format!("emoji-custom://{index}");
+            let texture =
+                ctx.load_texture(uri.clone(), (*image).clone(), egui::TextureOptions::NEAREST);
+            cache.decoded.insert(uri.clone(), image.clone());
+            cache.decoded_order.push_back(uri.clone());
+            let _ = cache.insert(&uri, texture);
+            uris.push(uri);
+        }
+        assert!(!cache.textures.contains_key(&uris[0]));
+        assert!(cache.decoded.contains_key(&uris[0]));
     }
 }

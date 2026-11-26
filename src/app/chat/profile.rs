@@ -1,16 +1,22 @@
 use super::*;
+use crate::mattermost::UserPresence;
 
 pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
-    if app.profile_card.is_none() {
+    if app.overlays.profile_card.is_none() {
         return;
     }
-    let esc = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let esc = app.overlays.create_chat.is_none()
+        && app.overlays.emoji_picker.is_none()
+        && !app.overlays.settings_open
+        && !app.overlays.about_open
+        && app.image_viewer.is_none()
+        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     if esc {
-        app.profile_card = None;
+        app.overlays.profile_card = None;
         return;
     }
 
-    let card_state = app.profile_card.as_ref().expect("checked above");
+    let card_state = app.overlays.profile_card.as_ref().expect("checked above");
     let user_id = card_state.user_id.clone();
     let anchor = card_state.anchor;
     let fallback_name = card_state.fallback_name.clone();
@@ -27,12 +33,13 @@ pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
         root_id.with_salt(egui::IdSalt::new("profile-card-layer")),
     );
     let popup_id = root_id.with_salt(egui::IdSalt::new("author-profile-popup"));
+    let popup_width = (ctx.content_rect().width() - 32.0).clamp(240.0, 360.0);
     if let Some(popup) = egui::Popup::new(popup_id, ctx.clone(), anchor, layer_id)
         .open(true)
         .align(egui::RectAlign::TOP_START)
         .align_alternatives(&[egui::RectAlign::BOTTOM_START, egui::RectAlign::TOP_END])
         .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
-        .width(360.0)
+        .width(popup_width)
         .show(|ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 egui::ScrollArea::vertical()
@@ -55,7 +62,7 @@ pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
         })
     {
         if open_direct_chat.get() {
-            app.profile_card = None;
+            app.overlays.profile_card = None;
             let author_name = match entry {
                 Some(ProfileEntry::Loaded(profile)) => profile.author_name.clone(),
                 _ => fallback_name,
@@ -77,10 +84,10 @@ pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
             })
         });
         if close_clicked.get() || (pointer_clicked_outside && current_frame > opened_frame) {
-            app.profile_card = None;
+            app.overlays.profile_card = None;
         }
     } else {
-        app.profile_card = None;
+        app.overlays.profile_card = None;
     }
 }
 
@@ -203,16 +210,34 @@ pub(super) fn profile_details(
             if !profile.timezone.trim().is_empty() {
                 profile_field(ui, "Time zone", profile.timezone.trim());
             }
+            if !profile.locale.trim().is_empty() {
+                profile_field(ui, "Language", profile.locale.trim());
+            }
             if let Some(service) = auth_service_label(&profile.auth_service) {
                 profile_field(ui, "Sign-in", service);
             }
-            if let Some(status) = &profile.status
-                && status.last_activity_at > 0
-            {
+            if let Some(status) = &profile.status {
+                profile_field(ui, "Status", presence_label(status));
+                if status.last_activity_at > 0 {
+                    profile_field(
+                        ui,
+                        "Last activity",
+                        display::format_full_local(status.last_activity_at),
+                    );
+                }
+            }
+            if profile.create_at > 0 {
                 profile_field(
                     ui,
-                    "Last activity",
-                    display::format_full_local(status.last_activity_at),
+                    "Member since",
+                    display::format_full_local(profile.create_at),
+                );
+            }
+            if profile.update_at > 0 {
+                profile_field(
+                    ui,
+                    "Profile updated",
+                    display::format_full_local(profile.update_at),
                 );
             }
         });
@@ -222,6 +247,27 @@ fn profile_field(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
     ui.label(egui::RichText::new(label).weak());
     ui.add(egui::Label::new(value.into()).wrap());
     ui.end_row();
+}
+
+fn presence_label(status: &UserPresence) -> String {
+    let mut label = match status.status.to_ascii_lowercase().as_str() {
+        "online" => "Online".to_owned(),
+        "away" => "Away".to_owned(),
+        "dnd" => "Do not disturb".to_owned(),
+        "offline" => "Offline".to_owned(),
+        "" => "Unknown".to_owned(),
+        other => other.to_owned(),
+    };
+    if status.manual {
+        label.push_str(" (set manually)");
+    }
+    if status.status.eq_ignore_ascii_case("dnd") && status.dnd_end_time > 0 {
+        label.push_str(&format!(
+            " until {}",
+            display::format_full_local(status.dnd_end_time)
+        ));
+    }
+    label
 }
 
 fn role_label(roles: &str) -> Option<String> {
@@ -281,6 +327,7 @@ fn custom_status_expiry_at(custom: &CustomStatus) -> Option<chrono::DateTime<chr
 
 fn custom_status_text(custom: &CustomStatus) -> String {
     let emoji = custom.emoji.trim();
+
     let emoji = if !emoji.is_empty()
         && emoji.chars().all(|character| {
             character.is_ascii_alphanumeric() || character == '_' || character == '-'
@@ -294,5 +341,29 @@ fn custom_status_text(custom: &CustomStatus) -> String {
         (true, false) => custom.text.trim().to_owned(),
         (false, true) => emoji,
         (false, false) => format!("{emoji} {}", custom.text.trim()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presence_label_includes_manual_and_dnd_expiry() {
+        let mut status = UserPresence {
+            status: "dnd".to_owned(),
+            manual: true,
+            last_activity_at: 0,
+            dnd_end_time: 1_700_000_000_000,
+        };
+        let label = presence_label(&status);
+        assert!(label.contains("Do not disturb"));
+        assert!(label.contains("set manually"));
+        assert!(label.contains(" until "));
+
+        status.manual = false;
+        status.status = "online".to_owned();
+        status.dnd_end_time = 0;
+        assert_eq!(presence_label(&status), "Online");
     }
 }

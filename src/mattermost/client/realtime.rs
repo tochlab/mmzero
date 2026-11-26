@@ -1,4 +1,7 @@
 use super::*;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+const MAX_WEBSOCKET_MESSAGE: usize = 1024 * 1024;
 
 impl ApiClient {
     pub async fn connect_websocket(&self) -> Result<WebSocketStream, ApiError> {
@@ -10,9 +13,12 @@ impl ApiClient {
             .join("websocket")
             .map_err(|error| ApiError::InvalidUrl(error.to_string()))?;
         let token = self.token.as_deref().ok_or(ApiError::Unauthorized)?;
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_WEBSOCKET_MESSAGE))
+            .max_frame_size(Some(MAX_WEBSOCKET_MESSAGE));
         let connection = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            tokio_tungstenite::connect_async(socket_url.as_str()),
+            tokio_tungstenite::connect_async_with_config(socket_url.as_str(), Some(config), false),
         )
         .await
         .map_err(|_| ApiError::WebSocket("timed out connecting to websocket".to_owned()))?

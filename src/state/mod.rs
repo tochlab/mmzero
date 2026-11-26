@@ -12,6 +12,7 @@ use crate::mattermost::{
 
 mod custom_emoji;
 mod events;
+mod load;
 mod pinned;
 mod posts;
 mod recent_emoji;
@@ -19,7 +20,7 @@ mod unread;
 
 pub use custom_emoji::CustomEmojiState;
 pub use events::{Action, UiEvent};
-pub(crate) use posts::{enforce_text_budget, normalize_thread_page};
+pub(crate) use posts::{enforce_text_budget, merge_loaded_posts};
 pub use recent_emoji::RecentEmojiState;
 
 #[cfg(test)]
@@ -135,7 +136,7 @@ pub enum TraySignal {
 #[derive(Default)]
 pub struct ThreadsState {
     pub threads: Vec<UserThread>,
-    pub threads_total: i64,
+    pub threads_page: usize,
     pub threads_has_more: bool,
     pub threads_loaded: bool,
 
@@ -399,6 +400,8 @@ impl AppState {
         if self.selected_channel.as_deref() != Some(channel_id) {
             return None;
         }
+        self.data_generation = self.data_generation.wrapping_add(1);
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
         self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
         self.set_status("Loading message…");
         Some((self.data_generation, self.posts.jump_generation))
@@ -410,6 +413,7 @@ impl AppState {
         {
             return false;
         }
+        self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
         self.posts.focus_post_id = Some(post_id.to_owned());
         self.posts.scroll_anchor_post_id = Some(post_id.to_owned());
         self.posts.jump_to_latest = false;
@@ -478,9 +482,9 @@ impl AppState {
     }
 
     pub(crate) fn is_direct_channel(&self, channel_id: &str) -> bool {
-        self.direct_channels
-            .iter()
-            .any(|channel| channel.id == channel_id && channel.channel_type == "D")
+        self.direct_channels.iter().any(|channel| {
+            channel.id == channel_id && matches!(channel.channel_type.as_str(), "D" | "G")
+        })
     }
 
     pub fn begin_login(&mut self) -> u64 {
@@ -506,12 +510,20 @@ impl AppState {
         self.reset_pinned();
         self.channels.clear();
         self.unread.unread.clear();
+        self.unread.last_read_post_by_channel.clear();
+        self.unread.pending_read_channels.clear();
+        self.unread.last_read_request_at.clear();
         self.unread.pending_mute.clear();
+        self.unread.thread_read_adjustments.clear();
+        self.unread.pending_thread_read_adjustments.clear();
         self.threads.threads.clear();
-        self.threads.threads_total = 0;
+        self.threads.threads_page = 0;
         self.threads.threads_has_more = false;
         self.threads.threads_loaded = false;
         self.threads.threads_load_failed = false;
+        self.threads.tray_signal = TraySignal::Unknown;
+        self.threads.pending_thread_reads.clear();
+        self.threads.thread_last_read_at.clear();
         self.posts.viewing_latest_messages = true;
         self.draft.clear();
         self.drafts.clear();
@@ -523,17 +535,17 @@ impl AppState {
         self.data_generation
     }
 
-    pub fn begin_threads_load(&mut self, reset: bool) -> Option<(u64, Option<String>)> {
+    pub fn begin_threads_load(&mut self, reset: bool) -> Option<(u64, usize)> {
         if !reset && (!self.threads.threads_has_more || self.threads.threads.is_empty()) {
             return None;
         }
         self.threads.threads_generation = self.threads.threads_generation.wrapping_add(1);
-        let before = if reset {
-            None
+        let page = if reset {
+            0
         } else {
-            self.threads.threads.last().map(|thread| thread.id.clone())
+            self.threads.threads_page.saturating_add(1)
         };
-        Some((self.threads.threads_generation, before))
+        Some((self.threads.threads_generation, page))
     }
 
     pub fn prepare_load_posts(&mut self, channel_id: String) -> u64 {
@@ -738,27 +750,16 @@ impl AppState {
         self.pending(OperationKind::SendPost) > 0
     }
 
-    pub fn reset_session(&mut self) {
-        self.login_generation = self.login_generation.wrapping_add(1);
-        self.data_generation = self.data_generation.wrapping_add(1);
-        self.refresh_generation = self.refresh_generation.wrapping_add(1);
-        self.thread.thread_generation = self.thread.thread_generation.wrapping_add(1);
-        self.unread_generation = self.unread_generation.wrapping_add(1);
-        self.navigation_generation = self.navigation_generation.wrapping_add(1);
-        self.api = None;
+    pub(crate) fn clear_session_data(&mut self) {
         self.teams.clear();
         self.channels.clear();
         self.direct_channels.clear();
         self.channel_labels.clear();
-        self.posts.posts.clear();
-        self.thread.thread_posts.clear();
         self.selected_team = None;
         self.selected_channel = None;
-        self.thread.selected_thread = None;
         self.previous_channel = None;
         self.draft.clear();
         self.drafts.clear();
-        self.password.zeroize();
         self.unread = UnreadState::default();
         self.posts = PostsState {
             jump_generation: self.posts.jump_generation.wrapping_add(1),
@@ -768,7 +769,7 @@ impl AppState {
         self.custom_emoji = CustomEmojiState::default();
         self.recent_emoji = RecentEmojiState::default();
         self.thread = ThreadState {
-            thread_jump_to_latest: false,
+            thread_generation: self.thread.thread_generation.wrapping_add(1),
             ..ThreadState::default()
         };
         self.threads = ThreadsState {
@@ -778,6 +779,17 @@ impl AppState {
         };
         self.pending_operations.clear();
         self.pending_reactions.clear();
+    }
+
+    pub fn reset_session(&mut self) {
+        self.login_generation = self.login_generation.wrapping_add(1);
+        self.data_generation = self.data_generation.wrapping_add(1);
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        self.unread_generation = self.unread_generation.wrapping_add(1);
+        self.navigation_generation = self.navigation_generation.wrapping_add(1);
+        self.api = None;
+        self.password.zeroize();
+        self.clear_session_data();
         self.notices.clear();
     }
 }

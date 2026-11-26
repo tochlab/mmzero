@@ -1,4 +1,5 @@
 use super::*;
+use crate::reactions::ReactionGroup;
 
 pub(super) fn message_card(
     ui: &mut egui::Ui,
@@ -7,6 +8,26 @@ pub(super) fn message_card(
     is_own: bool,
     context: &mut CardContext<'_, '_>,
 ) -> MessageAction {
+    message_card_view(ui, post, can_open_thread, is_own, context, false)
+}
+
+pub(super) fn pinned_message_card(
+    ui: &mut egui::Ui,
+    post: &Post,
+    is_own: bool,
+    context: &mut CardContext<'_, '_>,
+) -> MessageAction {
+    message_card_view(ui, post, false, is_own, context, true)
+}
+
+fn message_card_view(
+    ui: &mut egui::Ui,
+    post: &Post,
+    can_open_thread: bool,
+    is_own: bool,
+    context: &mut CardContext<'_, '_>,
+    compact: bool,
+) -> MessageAction {
     let current_user_id = context.current_user_id;
     let load_images = context.load_images;
     let caches = &mut *context.caches;
@@ -14,10 +35,23 @@ pub(super) fn message_card(
     let markdown = &mut *caches.markdown;
     let emoji_textures = &mut *caches.emoji_textures;
     let custom_emoji = caches.custom_emoji;
+    let reaction_groups = caches.reactions.get_or_compute(
+        &post.id,
+        reaction_hash(post),
+        &post.metadata.reactions,
+        current_user_id,
+    );
     let opens_thread = can_open_thread && post.root_id.is_empty();
     let can_edit = can_edit_post(post, is_own);
+    let avatar_size = if compact {
+        avatar::PINNED_SIZE
+    } else {
+        avatar::MESSAGE_SIZE
+    };
 
-    let secondary_click = context_secondary_click(ui.ctx());
+    let secondary_click = ui::keyboard_available(ui)
+        .then(|| context_secondary_click(ui.ctx()))
+        .flatten();
     let mut action = MessageAction::None;
     let mut profile_request = None;
     let mut context_links = Vec::new();
@@ -42,19 +76,22 @@ pub(super) fn message_card(
                         ui,
                         &post.user_id,
                         author,
-                        avatar::MESSAGE_SIZE,
+                        avatar_size,
                         images,
                         load_images,
                     );
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
-                            let author_response = ui
-                                .add(
+                            let author_response = if compact {
+                                ui.add(egui::Label::new(egui::RichText::new(author).strong()))
+                            } else {
+                                ui.add(
                                     egui::Label::new(egui::RichText::new(author).strong())
                                         .sense(egui::Sense::click()),
                                 )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if !post.user_id.is_empty() && author_response.clicked() {
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            };
+                            if !compact && !post.user_id.is_empty() && author_response.clicked() {
                                 profile_request = Some((
                                     post.user_id.to_string(),
                                     author_global_rect(&author_response),
@@ -62,17 +99,45 @@ pub(super) fn message_card(
                                 ));
                             }
                             ui.small(display::format_timestamp_local(post.create_at))
-                                .on_hover_text(display::format_full_local(post.create_at));
+                                .on_hover_ui(|ui| {
+                                    ui.label(display::format_full_local(post.create_at));
+                                });
                             if post.edit_at > 0 {
-                                ui.small("(edited)").on_hover_text(format!(
-                                    "Edited {}",
-                                    display::format_full_local(post.edit_at)
-                                ));
+                                ui.small("(edited)").on_hover_ui(|ui| {
+                                    ui.label(format!(
+                                        "Edited {}",
+                                        display::format_full_local(post.edit_at)
+                                    ));
+                                });
                             }
-                            if post.is_pinned {
+                            if post.is_pinned && !compact {
                                 ui.small("📌").on_hover_text("Pinned message");
                             }
                         });
+                        if compact {
+                            let preview =
+                                crate::preview::truncate_with_ellipsis(&post.message, 2_000);
+                            if !preview.is_empty() {
+                                context_links = markdown.render(ui, &preview, custom_emoji);
+                            }
+                            if !post.metadata.files.is_empty() {
+                                let names = post
+                                    .metadata
+                                    .files
+                                    .iter()
+                                    .take(3)
+                                    .map(FileAttachment::display_name)
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("📎 {names}")).weak(),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                            return;
+                        }
                         context_links = markdown.render(ui, &post.message, custom_emoji);
                         for file in &post.metadata.files {
                             ui.add_space(4.0);
@@ -87,8 +152,8 @@ pub(super) fn message_card(
 
                         if let Some(reaction_action) = reaction_row(
                             ui,
-                            post,
-                            current_user_id,
+                            &post.id,
+                            reaction_groups,
                             images,
                             emoji_textures,
                             custom_emoji,
@@ -107,7 +172,9 @@ pub(super) fn message_card(
                     });
                 });
             });
-        if let Some(pos) = secondary_click.filter(|pos| card.response.rect.contains(*pos)) {
+        if !compact
+            && let Some(pos) = secondary_click.filter(|pos| card.response.rect.contains(*pos))
+        {
             let copy_text =
                 context_selection(ui.ctx()).filter(|text| post.message.contains(text.as_str()));
             action = MessageAction::ShowThreadMenu {
@@ -136,13 +203,12 @@ pub(super) fn message_card(
 
 fn reaction_row(
     ui: &mut egui::Ui,
-    post: &Post,
-    current_user_id: Option<&str>,
+    post_id: &str,
+    groups: &[ReactionGroup],
     images: &mut ImageCache,
     textures: &mut EmojiTextures,
     custom_emoji: &CustomEmojiState,
 ) -> Option<MessageAction> {
-    let groups = reactions::groups(&post.metadata.reactions, current_user_id);
     if groups.is_empty() {
         return None;
     }
@@ -199,7 +265,7 @@ fn reaction_row(
             };
             if response.on_hover_text(tooltip).clicked() {
                 action = Some(MessageAction::ToggleReaction {
-                    post_id: post.id.to_string(),
+                    post_id: post_id.to_owned(),
                     emoji_name,
                     own: group.own,
                 });
@@ -210,7 +276,7 @@ fn reaction_row(
         }
         if action.is_none() && ui.small_button("+").on_hover_text("Add reaction").clicked() {
             action = Some(MessageAction::OpenReactionPicker {
-                post_id: post.id.to_string(),
+                post_id: post_id.to_owned(),
             });
         }
     });
@@ -267,16 +333,39 @@ pub(super) fn can_edit_post(post: &Post, is_own: bool) -> bool {
     is_own && !post.is_system_post()
 }
 
+fn reaction_hash(post: &Post) -> u128 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for reaction in &post.metadata.reactions {
+        reaction.user_id.as_str().hash(&mut hasher);
+        reaction.emoji_name.hash(&mut hasher);
+    }
+    u128::from(hasher.finish())
+}
+
 fn layout_hash(post: &Post) -> u128 {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     post.message.hash(&mut hasher);
     post.edit_at.hash(&mut hasher);
+    post.reply_count.hash(&mut hasher);
+    post.is_pinned.hash(&mut hasher);
+    post.username.hash(&mut hasher);
     post.metadata.reactions.len().hash(&mut hasher);
     for reaction in &post.metadata.reactions {
         reaction.user_id.as_str().hash(&mut hasher);
         reaction.emoji_name.hash(&mut hasher);
+    }
+    post.metadata.files.len().hash(&mut hasher);
+    for file in &post.metadata.files {
+        file.id.hash(&mut hasher);
+        file.name.hash(&mut hasher);
+        file.extension.hash(&mut hasher);
+        file.size.hash(&mut hasher);
+        file.width.hash(&mut hasher);
+        file.height.hash(&mut hasher);
     }
     u128::from(hasher.finish())
 }
@@ -294,6 +383,7 @@ pub(super) struct CardCaches<'a> {
     pub(super) emoji_textures: &'a mut EmojiTextures,
     pub(super) custom_emoji: &'a CustomEmojiState,
     pub(super) heights: &'a mut HeightCache,
+    pub(super) reactions: &'a mut ReactionCache,
 }
 
 pub(super) struct CardContext<'a, 'b> {

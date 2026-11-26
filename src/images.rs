@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -13,7 +14,10 @@ pub const MAX_PREVIEW_TEXTURES: usize = 32;
 
 pub const MAX_PENDING_IMAGES: usize = 16;
 
-const MAX_IMAGE_ENTRIES: usize = 256;
+const MAX_IMAGE_ENTRIES: usize = 512;
+const MAX_CUSTOM_EMOJI_TEXTURES: usize = 256;
+const MAX_CUSTOM_EMOJI_TEXTURE_BYTES: usize = 8 * 1024 * 1024;
+const FAILED_RETRY: Duration = Duration::from_secs(30);
 
 const ATTACHMENT_MAX_WIDTH: f32 = 480.0;
 const ATTACHMENT_MAX_HEIGHT: f32 = 360.0;
@@ -79,7 +83,7 @@ enum ImageState {
     Queued,
     Loading,
     Ready(egui::TextureHandle),
-    Failed,
+    Failed(Option<Instant>),
 }
 
 struct ImageEntry {
@@ -99,13 +103,18 @@ pub struct ImageCache {
     entries: HashMap<ImageKey, ImageEntry>,
     queued: VecDeque<ImageKey>,
     loading: HashMap<ImageKey, tokio::task::AbortHandle>,
-    texture_bytes: usize,
     tick: u64,
 }
 
 impl ImageCache {
     pub fn slot(&mut self, key: &ImageKey) -> ImageSlot<'_> {
         self.tick = self.tick.wrapping_add(1);
+        let retry_failed = self.entries.get(key).is_some_and(|entry| {
+            matches!(entry.state, ImageState::Failed(Some(at)) if at.elapsed() >= FAILED_RETRY)
+        });
+        if retry_failed {
+            self.entries.remove(key);
+        }
         if let Some(entry) = self.entries.get_mut(key) {
             entry.last_used = self.tick;
         }
@@ -130,7 +139,7 @@ impl ImageCache {
         match &entry.state {
             ImageState::Queued | ImageState::Loading => ImageSlot::Loading,
             ImageState::Ready(texture) => ImageSlot::Ready(texture),
-            ImageState::Failed => ImageSlot::Failed,
+            ImageState::Failed(_) => ImageSlot::Failed,
         }
     }
 
@@ -166,7 +175,7 @@ impl ImageCache {
     pub fn retry(&mut self, key: &ImageKey) {
         if matches!(
             self.entries.get(key).map(|entry| &entry.state),
-            Some(ImageState::Failed)
+            Some(ImageState::Failed(_))
         ) {
             self.entries.remove(key);
         }
@@ -196,38 +205,39 @@ impl ImageCache {
 
     pub fn insert(&mut self, key: ImageKey, texture: egui::TextureHandle) {
         self.loading.remove(&key);
-        let texture_bytes = texture.byte_size();
-        let previous = self.entries.insert(
+        self.entries.insert(
             key,
             ImageEntry {
                 state: ImageState::Ready(texture),
                 last_used: self.tick,
             },
         );
-        if let Some(previous) = previous
-            && let ImageState::Ready(texture) = previous.state
-        {
-            self.texture_bytes = self.texture_bytes.saturating_sub(texture.byte_size());
-        }
-        self.texture_bytes = self.texture_bytes.saturating_add(texture_bytes);
         self.trim_textures();
+        self.trim_custom_emoji();
         self.trim_entries();
     }
 
     pub fn fail(&mut self, key: ImageKey) {
         self.loading.remove(&key);
-        let previous = self.entries.insert(
+        self.entries.insert(
             key,
             ImageEntry {
-                state: ImageState::Failed,
+                state: ImageState::Failed(Some(Instant::now())),
                 last_used: self.tick,
             },
         );
-        if let Some(previous) = previous
-            && let ImageState::Ready(texture) = previous.state
-        {
-            self.texture_bytes = self.texture_bytes.saturating_sub(texture.byte_size());
-        }
+        self.trim_entries();
+    }
+
+    pub fn fail_permanently(&mut self, key: ImageKey) {
+        self.loading.remove(&key);
+        self.entries.insert(
+            key,
+            ImageEntry {
+                state: ImageState::Failed(None),
+                last_used: self.tick,
+            },
+        );
         self.trim_entries();
     }
 
@@ -236,11 +246,7 @@ impl ImageCache {
             handle.abort();
         }
         self.queued.retain(|queued| queued != key);
-        if let Some(entry) = self.entries.remove(key)
-            && let ImageState::Ready(texture) = entry.state
-        {
-            self.texture_bytes = self.texture_bytes.saturating_sub(texture.byte_size());
-        }
+        self.entries.remove(key);
     }
 
     pub fn cancel_queued(&mut self) {
@@ -255,7 +261,15 @@ impl ImageCache {
             handle.abort();
         }
         self.entries.clear();
-        self.texture_bytes = 0;
+    }
+
+    pub fn abandon_pending(&mut self) {
+        self.queued.clear();
+        for (_, handle) in self.loading.drain() {
+            handle.abort();
+        }
+        self.entries
+            .retain(|_, entry| !matches!(entry.state, ImageState::Queued | ImageState::Loading));
     }
 
     fn pending(&self) -> usize {
@@ -267,22 +281,22 @@ impl ImageCache {
 
     fn trim_textures(&mut self) {
         loop {
-            let textures = self
+            let (textures, preview_bytes) = self
                 .entries
                 .iter()
-                .filter(|(key, entry)| {
-                    key.variant != FileVariant::CustomEmoji
-                        && matches!(entry.state, ImageState::Ready(_))
-                })
-                .count();
-            if textures <= MAX_PREVIEW_TEXTURES && self.texture_bytes <= MAX_PREVIEW_TEXTURE_BYTES {
+                .filter(|(key, _)| key.variant == FileVariant::Preview)
+                .fold((0, 0), |(count, bytes), (_, entry)| match &entry.state {
+                    ImageState::Ready(texture) => (count + 1, bytes + texture.byte_size()),
+                    _ => (count, bytes),
+                });
+            if textures <= MAX_PREVIEW_TEXTURES && preview_bytes <= MAX_PREVIEW_TEXTURE_BYTES {
                 break;
             }
             let Some(oldest) = self
                 .entries
                 .iter()
                 .filter(|(key, entry)| {
-                    key.variant != FileVariant::CustomEmoji
+                    key.variant == FileVariant::Preview
                         && matches!(entry.state, ImageState::Ready(_))
                 })
                 .min_by_key(|(_, entry)| entry.last_used)
@@ -290,11 +304,38 @@ impl ImageCache {
             else {
                 break;
             };
-            if let Some(entry) = self.entries.remove(&oldest)
-                && let ImageState::Ready(texture) = entry.state
-            {
-                self.texture_bytes = self.texture_bytes.saturating_sub(texture.byte_size());
+            self.entries.remove(&oldest);
+        }
+    }
+
+    fn trim_custom_emoji(&mut self) {
+        loop {
+            let mut count = 0;
+            let mut bytes = 0;
+            for (key, entry) in &self.entries {
+                if key.variant == FileVariant::CustomEmoji
+                    && let ImageState::Ready(texture) = &entry.state
+                {
+                    count += 1;
+                    bytes += texture.byte_size();
+                }
             }
+            if count <= MAX_CUSTOM_EMOJI_TEXTURES && bytes <= MAX_CUSTOM_EMOJI_TEXTURE_BYTES {
+                break;
+            }
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .filter(|(key, entry)| {
+                    key.variant == FileVariant::CustomEmoji
+                        && matches!(entry.state, ImageState::Ready(_))
+                })
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest);
         }
     }
 
@@ -365,16 +406,25 @@ pub fn fit_attachment_size(
     egui::vec2(natural.x * scale, natural.y * scale)
 }
 
+fn decode_byte_limit(max_side: u32) -> u64 {
+    if max_side >= MAX_ORIGINAL_TEXTURE_SIDE {
+        128 * 1024 * 1024
+    } else {
+        64 * 1024 * 1024
+    }
+}
+
 pub fn decode_image(bytes: &[u8], max_side: u32) -> Result<DecodedImage, ApiError> {
     use image::ImageDecoder as _;
 
+    let decode_limit = decode_byte_limit(max_side);
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| ApiError::Decode(format!("could not detect image format: {error}")))?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits.max_alloc = Some(decode_limit);
     reader.limits(limits);
     let mut decoder = reader
         .into_decoder()
@@ -383,7 +433,7 @@ pub fn decode_image(bytes: &[u8], max_side: u32) -> Result<DecodedImage, ApiErro
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    if decoder.total_bytes() > 64 * 1024 * 1024 {
+    if decoder.total_bytes() > decode_limit {
         return Err(ApiError::Decode(
             "image is too large to decode safely".to_owned(),
         ));
@@ -503,6 +553,73 @@ mod tests {
             cache.insert(key.clone(), texture);
             assert!(matches!(cache.peek(&key), ImageSlot::Ready(_)));
         }
+    }
+
+    #[test]
+    fn originals_allow_phone_camera_sized_images() {
+        assert!(decode_byte_limit(MAX_ORIGINAL_TEXTURE_SIDE) >= 24_000_000 * 4);
+        assert!(decode_byte_limit(MAX_PREVIEW_TEXTURE_SIDE) < 24_000_000 * 4);
+    }
+
+    #[test]
+    fn visible_avatars_do_not_consume_the_preview_texture_budget() {
+        let ctx = egui::Context::default();
+        let mut cache = ImageCache::default();
+        let keys = (0..(MAX_PREVIEW_TEXTURES + 8))
+            .map(|index| ImageKey::user_avatar(format!("user-{index}")))
+            .collect::<Vec<_>>();
+        for (index, key) in keys.iter().enumerate() {
+            let texture = ctx.load_texture(
+                format!("avatar-test-{index}"),
+                egui::ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 255]),
+                egui::TextureOptions::NEAREST,
+            );
+            cache.insert(key.clone(), texture);
+        }
+        for key in &keys {
+            assert!(matches!(cache.slot(key), ImageSlot::Ready(_)));
+        }
+    }
+
+    #[test]
+    fn permanently_missing_images_are_not_retried() {
+        let mut cache = ImageCache::default();
+        let key = ImageKey::user_avatar("user");
+        assert!(cache.request(key.clone()));
+        cache.fail_permanently(key.clone());
+        assert!(matches!(cache.slot(&key), ImageSlot::Failed));
+
+        if let Some(entry) = cache.entries.get_mut(&key) {
+            entry.state = ImageState::Failed(None);
+        }
+        assert!(matches!(cache.slot(&key), ImageSlot::Failed));
+    }
+
+    #[test]
+    fn failed_images_are_retried_after_the_cooldown() {
+        let mut cache = ImageCache::default();
+        let key = ImageKey::user_avatar("user");
+        assert!(cache.request(key.clone()));
+        cache.fail(key.clone());
+        assert!(matches!(cache.slot(&key), ImageSlot::Failed));
+
+        if let Some(entry) = cache.entries.get_mut(&key) {
+            entry.state =
+                ImageState::Failed(Some(Instant::now() - FAILED_RETRY - Duration::from_secs(1)));
+        }
+        assert!(matches!(cache.slot(&key), ImageSlot::Missing));
+        assert!(cache.request(key));
+    }
+
+    #[test]
+    fn abandoning_pending_images_releases_the_queue() {
+        let mut cache = ImageCache::default();
+        for index in 0..MAX_PENDING_IMAGES {
+            assert!(cache.request(ImageKey::preview(format!("file-{index}"))));
+        }
+        assert!(!cache.request(ImageKey::preview("overflow")));
+        cache.abandon_pending();
+        assert!(cache.request(ImageKey::preview("overflow")));
     }
 
     #[test]

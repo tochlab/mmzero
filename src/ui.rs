@@ -130,10 +130,44 @@ pub fn reset_composer_panel_height(ctx: &egui::Context) {
     });
 }
 
+pub fn reset_status_bar_height(ctx: &egui::Context) {
+    let style = ctx.global_style();
+    let line_height =
+        ctx.fonts_mut(|fonts| fonts.row_height(&egui::TextStyle::Body.resolve(&style)));
+    let height = line_height + 6.0;
+    let width = ctx.content_rect().width();
+    let panel_id = ctx
+        .viewport_id()
+        .root_ui_id()
+        .with_salt(egui::IdSalt::new("status-bar"));
+    ctx.data_mut(|data| {
+        data.insert_persisted(
+            panel_id,
+            egui::containers::panel::PanelState {
+                outer_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height)),
+            },
+        );
+    });
+}
+
 fn composer_panel_id(ctx: &egui::Context) -> egui::Id {
     ctx.viewport_id()
         .root_ui_id()
         .with_salt(egui::IdSalt::new(COMPOSER_PANEL_ID))
+}
+
+pub fn modal_header(ui: &mut egui::Ui, title: &str) -> bool {
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.strong(title);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Close").clicked() {
+                close = true;
+            }
+        });
+    });
+    ui.separator();
+    close
 }
 
 pub fn keyboard_available(ui: &egui::Ui) -> bool {
@@ -283,7 +317,9 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
             attach_pressed = composer_control(ui, |ui| attach_button(ui, attach_enabled)).clicked();
         }
         let editor_id = editor_id.unwrap_or_else(composer_input_id);
-        handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
+        if keyboard_available(ui) {
+            handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
+        }
         let focused =
             ui.ctx().memory(|memory| memory.has_focus(editor_id)) && keyboard_available(ui);
 
@@ -398,7 +434,8 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
             mention_state.selected = 0;
             mention_state.dismissed = None;
         }
-        send_pressed = send.clicked() || (response.has_focus() && ctrl_enter && send_enabled);
+        send_pressed = send.clicked()
+            || (response.has_focus() && keyboard_available(ui) && ctrl_enter && send_enabled);
         #[cfg(test)]
         {
             input_height = response.rect.height();

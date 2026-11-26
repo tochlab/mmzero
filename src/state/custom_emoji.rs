@@ -2,30 +2,24 @@ use std::collections::HashMap;
 
 use crate::mattermost::CustomEmoji;
 
+use super::load::LoadState;
+
 #[derive(Default)]
 pub struct CustomEmojiState {
-    pub loaded: bool,
-    pub loading: bool,
-    pub generation: u64,
+    pub load: LoadState,
     by_name: HashMap<String, CustomEmoji>,
     sorted: Vec<String>,
 }
 
 impl CustomEmojiState {
     pub fn begin_load(&mut self) -> Option<u64> {
-        if self.loading {
-            return None;
-        }
-        self.loading = true;
-        self.generation = self.generation.wrapping_add(1);
-        Some(self.generation)
+        self.load.begin()
     }
 
     pub fn loaded(&mut self, generation: u64, emojis: Vec<CustomEmoji>) -> bool {
-        if generation != self.generation {
+        if !self.load.accept(generation) {
             return false;
         }
-        self.loading = false;
         self.by_name.clear();
         for emoji in emojis {
             if emoji.name.is_empty() {
@@ -35,16 +29,11 @@ impl CustomEmojiState {
         }
         self.sorted = self.by_name.keys().cloned().collect();
         self.sorted.sort_unstable();
-        self.loaded = true;
         true
     }
 
     pub fn failed(&mut self, generation: u64) -> bool {
-        if generation != self.generation {
-            return false;
-        }
-        self.loading = false;
-        true
+        self.load.fail(generation)
     }
 
     pub fn add(&mut self, emoji: CustomEmoji) {

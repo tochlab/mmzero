@@ -4,13 +4,21 @@ use crate::mattermost::models::{CustomEmoji, MAX_POST_MESSAGE_CHARS, Post, React
 pub enum RealtimeEvent {
     Posted(Post),
     PostEdited(Post),
-    PostDeleted { post_id: String, channel_id: String },
+    PostDeleted {
+        post_id: String,
+        channel_id: String,
+        root_id: Option<String>,
+    },
     ReactionAdded(Reaction),
     ReactionRemoved(Reaction),
     CustomEmojiAdded(CustomEmoji),
     ChannelsChanged,
-    UserAdded { user_id: String },
-    UserRemoved { user_id: String },
+    UserAdded {
+        user_id: String,
+    },
+    UserRemoved {
+        user_id: String,
+    },
     ThreadsChanged,
 }
 
@@ -26,9 +34,11 @@ pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
         "emoji_added" => parse_emoji_data(data).map(RealtimeEvent::CustomEmojiAdded),
         "post_deleted" => {
             if let Some(post) = parse_post_data(data) {
+                let root_id = (!post.root_id.is_empty()).then(|| post.root_id.to_string());
                 Some(RealtimeEvent::PostDeleted {
                     post_id: post.id.to_string(),
                     channel_id: post.channel_id.to_string(),
+                    root_id,
                 })
             } else {
                 let post_id = data?.get("post_id")?.as_str()?.to_owned();
@@ -40,6 +50,7 @@ pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
                 Some(RealtimeEvent::PostDeleted {
                     post_id,
                     channel_id,
+                    root_id: None,
                 })
             }
         }
@@ -64,31 +75,28 @@ pub(crate) fn clamp_post_message(message: &mut crate::mattermost::models::Shared
     message.truncate_chars(MAX_POST_MESSAGE_CHARS);
 }
 
-fn parse_reaction_data(data: Option<&serde_json::Value>) -> Option<Reaction> {
-    let reaction = data?.get("reaction")?;
-    if let Some(serialized) = reaction.as_str() {
+fn parse_nested<T: serde::de::DeserializeOwned>(
+    data: Option<&serde_json::Value>,
+    key: &str,
+) -> Option<T> {
+    let value = data?.get(key)?;
+    if let Some(serialized) = value.as_str() {
         serde_json::from_str(serialized).ok()
     } else {
-        serde_json::from_value(reaction.clone()).ok()
+        serde_json::from_value(value.clone()).ok()
     }
+}
+
+fn parse_reaction_data(data: Option<&serde_json::Value>) -> Option<Reaction> {
+    parse_nested(data, "reaction")
 }
 
 fn parse_emoji_data(data: Option<&serde_json::Value>) -> Option<CustomEmoji> {
-    let emoji = data?.get("emoji")?;
-    if let Some(serialized) = emoji.as_str() {
-        serde_json::from_str(serialized).ok()
-    } else {
-        serde_json::from_value(emoji.clone()).ok()
-    }
+    parse_nested(data, "emoji")
 }
 
 fn parse_post_data(data: Option<&serde_json::Value>) -> Option<Post> {
-    let post = data?.get("post")?;
-    let mut post: Post = if let Some(serialized) = post.as_str() {
-        serde_json::from_str(serialized).ok()?
-    } else {
-        serde_json::from_value(post.clone()).ok()?
-    };
+    let mut post: Post = parse_nested(data, "post")?;
     if post.username.trim().is_empty() {
         post.username = data
             .and_then(|data| data.get("sender_name"))

@@ -12,8 +12,8 @@ pub use client::{ApiClient, FileVariant, normalize_server_url};
 pub use error::ApiError;
 pub use models::{
     Channel, ChannelUnread, CustomEmoji, CustomStatus, FileAttachment, MentionUser, Post,
-    PostsPage, Reaction, RecentEmoji, Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserProfile,
-    UserThread,
+    PostsPage, Reaction, RecentEmoji, Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserPresence,
+    UserProfile, UserThread,
 };
 pub use realtime::{RealtimeEvent, parse_realtime_event};
 
@@ -27,7 +27,7 @@ pub(crate) use client::{
 pub(crate) use error::JSON_BODY_LIMIT;
 #[cfg(test)]
 pub(crate) use models::{
-    ChannelMember, ChannelUnreadResponse, PostList, PostMetadata, ThreadsResponse, UserPresence,
+    ChannelMember, ChannelUnreadResponse, PostList, PostMetadata, ThreadsResponse,
     count_unread_root_posts, thread_page, unread_count,
 };
 

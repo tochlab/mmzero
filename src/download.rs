@@ -178,11 +178,11 @@ pub fn sanitize_file_name(name: &str) -> String {
         let (stem, extension) = split_extension(&cleaned);
         let extension_len = extension.map_or(0, |extension| extension.len() + 1);
         let keep = MAX_FILE_NAME_BYTES.saturating_sub(extension_len).max(1);
-        let stem = truncate_bytes(stem, keep).trim_end_matches([' ', '.']);
+        let stem = stem[..stem.floor_char_boundary(keep)].trim_end_matches([' ', '.']);
         let stem = if stem.is_empty() { "file" } else { stem };
         cleaned = match extension {
             Some(extension) => format!("{stem}.{extension}"),
-            None => truncate_bytes(&cleaned, MAX_FILE_NAME_BYTES).to_owned(),
+            None => cleaned[..cleaned.floor_char_boundary(MAX_FILE_NAME_BYTES)].to_owned(),
         };
     }
     if is_reserved_windows_name(&cleaned) {
@@ -204,29 +204,23 @@ fn candidate_file_name(name: &str, index: usize) -> String {
 }
 
 fn split_extension(name: &str) -> (&str, Option<&str>) {
-    let Some((stem, extension)) = name.rsplit_once('.') else {
+    let path = Path::new(name);
+    let Some(extension) = path.extension().and_then(OsStr::to_str) else {
         return (name, None);
     };
-    if stem.is_empty()
-        || extension.is_empty()
+    if extension.is_empty()
         || extension.len() > MAX_EXTENSION_BYTES
         || extension.chars().any(char::is_whitespace)
     {
-        (name, None)
-    } else {
-        (stem, Some(extension))
+        return (name, None);
     }
-}
-
-fn truncate_bytes(value: &str, max: usize) -> &str {
-    if value.len() <= max {
-        return value;
+    let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
+        return (name, None);
+    };
+    if stem.is_empty() {
+        return (name, None);
     }
-    let mut end = max;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    &value[..end]
+    (stem, Some(extension))
 }
 
 fn is_reserved_windows_name(name: &str) -> bool {

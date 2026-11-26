@@ -30,35 +30,29 @@ impl ApiClient {
         previous_channel_id: Option<&str>,
     ) -> Result<(), ApiError> {
         let user_id = self.current_user_id()?;
-        let response = {
-            let _permit = self.acquire_permit().await?;
-            self.authorized_json(
-                self.http
-                    .post(self.endpoint(&format!("channels/members/{user_id}/view"))?),
-            )?
-            .json(&ViewChannel {
-                channel_id,
-                prev_channel_id: previous_channel_id,
-            })
-            .send()
-            .await?
-        };
-        checked(response).await?;
+        self.send_request(&|client| {
+            let path = format!("channels/members/{user_id}/view");
+            Ok(client
+                .authorized_json(client.http.post(client.endpoint(&path)?))?
+                .json(&ViewChannel {
+                    channel_id,
+                    prev_channel_id: previous_channel_id,
+                }))
+        })
+        .await?;
         Ok(())
     }
     pub async fn set_channel_muted(&self, channel_id: &str, muted: bool) -> Result<(), ApiError> {
         let user_id = self.current_user_id()?;
         let path = format!("channels/{channel_id}/members/{user_id}/notify_props");
-        let response = {
-            let _permit = self.acquire_permit().await?;
-            self.authorized_json(self.http.put(self.endpoint(&path)?))?
+        self.send_request(&|client| {
+            Ok(client
+                .authorized_json(client.http.put(client.endpoint(&path)?))?
                 .json(&serde_json::json!({
                     "mark_unread": if muted { "mention" } else { "all" }
-                }))
-                .send()
-                .await?
-        };
-        checked(response).await?;
+                })))
+        })
+        .await?;
         Ok(())
     }
     pub async fn unread_snapshot(
@@ -268,6 +262,9 @@ impl ApiClient {
         for (channel_id, since, result) in results {
             match result {
                 Ok(posts) => {
+                    if posts.len() >= MAX_POSTS_SINCE {
+                        continue;
+                    }
                     let count = count_unread_root_posts(&posts, since, current_user_id);
                     if let Some(unread) = snapshot.states.get_mut(&channel_id) {
                         unread.msg_count = count;
@@ -282,9 +279,9 @@ impl ApiClient {
     }
     async fn posts_since(&self, channel_id: &str, since: i64) -> Result<Vec<Post>, ApiError> {
         let since = since.to_string();
-        let posts: PostList = self
-            .get_json(
-                &format!("channels/{channel_id}/posts"),
+        let posts = self
+            .channel_post_list(
+                channel_id,
                 &[
                     ("since", since.as_str()),
                     ("collapsedThreads", "true"),
@@ -328,9 +325,8 @@ impl ApiClient {
                     );
                 }
 
-                let mut before = None;
-                for _ in 0..TRAY_THREADS_MAX_PAGES {
-                    let mut query = threads_query(TRAY_THREADS_PAGE_SIZE, before.as_deref());
+                for page_number in 0..TRAY_THREADS_MAX_PAGES {
+                    let mut query = threads_query(TRAY_THREADS_PAGE_SIZE, page_number);
                     query.push(("unread", "true".to_owned()));
                     let query = query
                         .iter()
@@ -346,11 +342,10 @@ impl ApiClient {
                     {
                         return Ok::<bool, ApiError>(true);
                     }
-                    if page.threads.len() < TRAY_THREADS_PAGE_SIZE {
-                        return Ok::<bool, ApiError>(false);
-                    }
-                    before = page.threads.last().map(|thread| thread.id.clone());
-                    if before.is_none() {
+                    if page.threads.len() < TRAY_THREADS_PAGE_SIZE
+                        || (page.total > 0
+                            && (page_number + 1) * TRAY_THREADS_PAGE_SIZE >= page.total as usize)
+                    {
                         return Ok::<bool, ApiError>(false);
                     }
                 }

@@ -76,6 +76,7 @@ pub enum UiEvent {
     PostDeleted {
         post_id: String,
         channel_id: String,
+        root_id: Option<String>,
     },
     UserAdded {
         user_id: String,
@@ -130,6 +131,7 @@ pub enum UiEvent {
     ThreadsLoaded {
         generation: u64,
         reset: bool,
+        page: usize,
         result: Result<ThreadsPage, ApiError>,
     },
     ThreadMarkedRead {
@@ -216,7 +218,6 @@ pub enum Action {
 
 impl AppState {
     pub(crate) fn expire_session(&mut self) -> Vec<Action> {
-        self.reset_session();
         self.set_error_status(SESSION_EXPIRED_MESSAGE);
         vec![Action::ExpireSession]
     }
@@ -240,29 +241,11 @@ impl AppState {
                 match result {
                     Ok(login) => {
                         self.password.zeroize();
+                        self.clear_session_data();
                         self.api = Some(login.api);
                         self.teams = login.teams;
                         self.set_direct_channels(login.direct_channels);
-                        self.unread.unread.clear();
-                        self.unread.last_read_post_by_channel.clear();
-                        self.unread.pending_read_channels.clear();
-                        self.unread.muted.clear();
-                        self.unread.pending_mute.clear();
-                        self.pinned = PinnedState::default();
-                        self.custom_emoji = CustomEmojiState::default();
-                        self.recent_emoji = RecentEmojiState::default();
-                        self.unread.thread_read_adjustments.clear();
-                        self.unread.pending_thread_read_adjustments.clear();
-                        self.unread.thread_read_adjustments.clear();
-                        self.threads.threads.clear();
-                        self.threads.threads_total = 0;
-                        self.threads.threads_has_more = false;
-                        self.threads.threads_loaded = false;
-                        self.threads.threads_load_failed = false;
-                        self.threads.tray_signal = TraySignal::Unknown;
-                        self.threads.thread_last_read_at.clear();
-                        self.threads.pending_thread_reads.clear();
-                        self.clear_status();
+                        self.notices.clear();
                         let preferred = self
                             .teams
                             .iter()
@@ -329,10 +312,14 @@ impl AppState {
                     Ok(page) => {
                         let newest_post = newest_post_at(&page.posts);
                         self.posts.can_load_older = page.has_older;
-                        self.posts.posts = page.posts;
+                        self.posts.posts = merge_loaded_posts(
+                            std::mem::take(&mut self.posts.posts),
+                            page.posts,
+                            MAX_HISTORY_POSTS,
+                            MAX_HISTORY_TEXT_BYTES,
+                        );
                         self.posts.latest_loaded = true;
                         self.posts.focus_post_id = None;
-                        enforce_text_budget(&mut self.posts.posts, MAX_HISTORY_TEXT_BYTES);
                         if let Some(channel_id) = self.selected_channel.clone() {
                             self.set_channel_latest_post_time(&channel_id, newest_post);
                             self.drop_membership_system_posts_from_unread(&channel_id);
@@ -416,10 +403,13 @@ impl AppState {
                 }
                 match result {
                     Ok(page) => {
-                        let page = normalize_thread_page(&root_id, page);
                         self.thread.thread_loaded = true;
-                        self.thread.thread_posts = page.posts;
-                        enforce_text_budget(&mut self.thread.thread_posts, MAX_THREAD_TEXT_BYTES);
+                        self.thread.thread_posts = merge_loaded_posts(
+                            std::mem::take(&mut self.thread.thread_posts),
+                            page.posts,
+                            MAX_THREAD_POSTS,
+                            MAX_THREAD_TEXT_BYTES,
+                        );
                         self.thread.thread_last_reply_at = self.thread.thread_last_reply_at.max(
                             self.thread
                                 .thread_posts
@@ -446,7 +436,7 @@ impl AppState {
                     return actions;
                 }
                 match result {
-                    Ok(page) => self.prepend_older_thread(&root_id, page),
+                    Ok(page) => self.prepend_older_thread(page),
                     Err(error) => actions.extend(self.handle_api_error(&error)),
                 }
             }
@@ -570,10 +560,11 @@ impl AppState {
             UiEvent::PostDeleted {
                 post_id,
                 channel_id,
+                root_id,
             } => {
                 let refresh_pinned = self.pinned.channel_id.as_deref() == Some(channel_id.as_str())
                     && self.pinned.posts.iter().any(|post| post.id == post_id);
-                self.remove_post(&post_id, &channel_id);
+                self.remove_post(&post_id, root_id.as_deref());
                 if refresh_pinned {
                     actions.push(Action::LoadPinned { channel_id });
                 }
@@ -721,16 +712,18 @@ impl AppState {
                                 post.channel_id == channel_id && post.create_at > create_at
                             })
                         });
-                if !has_newer_post {
-                    let unread = self.unread.unread.entry(channel_id.clone()).or_default();
+                let still_viewing_latest = self.selected_channel.as_deref()
+                    == Some(channel_id.as_str())
+                    && self.thread.selected_thread.is_none()
+                    && self.posts.latest_loaded
+                    && self.posts.viewing_latest_messages;
+                let unread = self.unread.unread.entry(channel_id.clone()).or_default();
+                unread.last_viewed_at = unread.last_viewed_at.max(create_at);
+                if still_viewing_latest && !has_newer_post {
                     unread.msg_count = 0;
                     unread.mention_count = 0;
                     unread.all_msg_count = 0;
-                    unread.last_viewed_at = unread.last_viewed_at.max(create_at);
-                    if self.window_active
-                        && self.posts.viewing_latest_messages
-                        && self.selected_channel.as_deref() == Some(&channel_id)
-                    {
+                    if self.window_active && self.posts.viewing_latest_messages {
                         self.unread.unread.remove(&channel_id);
                     }
                 }
@@ -750,15 +743,16 @@ impl AppState {
             UiEvent::ThreadsLoaded {
                 generation,
                 reset,
+                page,
                 result,
             } => {
                 if generation != self.threads.threads_generation {
                     return actions;
                 }
                 match result {
-                    Ok(page) => {
-                        let page_len = page.threads.len();
-                        let mut incoming = page.threads;
+                    Ok(response) => {
+                        let page_len = response.threads.len();
+                        let mut incoming = response.threads;
 
                         for thread in &mut incoming {
                             if let Some(read_at) = self.threads.thread_last_read_at.get(&thread.id)
@@ -783,10 +777,10 @@ impl AppState {
                                 }
                             }
                         }
-                        self.threads.threads_total = page.total;
+                        self.threads.threads_page = page;
                         let loaded = self.threads.threads.len() as i64;
-                        self.threads.threads_has_more = if page.total > 0 {
-                            loaded < page.total
+                        self.threads.threads_has_more = if response.total > 0 {
+                            loaded < response.total
                         } else {
                             page_len == THREADS_PAGE_SIZE
                         };
@@ -808,11 +802,20 @@ impl AppState {
                 self.threads
                     .thread_last_read_at
                     .insert(thread_id.clone(), timestamp);
+                let newest_open_reply = self
+                    .thread
+                    .thread_posts
+                    .last()
+                    .filter(|_| self.thread.selected_thread.as_deref() == Some(thread_id.as_str()))
+                    .map(|post| post.create_at)
+                    .unwrap_or(0);
                 if let Some(thread) = self
                     .threads
                     .threads
                     .iter_mut()
                     .find(|thread| thread.id == thread_id)
+                    && thread.last_reply_at <= timestamp
+                    && newest_open_reply <= timestamp
                 {
                     thread.unread_replies = 0;
                     thread.unread_mentions = 0;
@@ -859,6 +862,7 @@ impl AppState {
                     && let Some(unread) = self.unread.unread.get_mut(&read.channel_id)
                 {
                     unread.all_msg_count = unread.all_msg_count.saturating_add(read.replies);
+                    unread.mention_count = unread.mention_count.saturating_add(read.mentions);
                 }
 
                 self.threads
@@ -870,15 +874,18 @@ impl AppState {
         actions
     }
 
-    pub(crate) fn set_channels(&mut self, mut channels: Vec<Channel>) {
-        merge_navigation_times(&self.channels, &mut channels);
-        self.channels = channels;
+    fn replace_channel_list(list: &mut Vec<Channel>, mut incoming: Vec<Channel>) {
+        merge_navigation_times(list, &mut incoming);
+        *list = incoming;
+    }
+
+    pub(crate) fn set_channels(&mut self, channels: Vec<Channel>) {
+        Self::replace_channel_list(&mut self.channels, channels);
         self.rebuild_labels_and_sort();
     }
 
-    pub(crate) fn set_direct_channels(&mut self, mut direct_channels: Vec<Channel>) {
-        merge_navigation_times(&self.direct_channels, &mut direct_channels);
-        self.direct_channels = direct_channels;
+    pub(crate) fn set_direct_channels(&mut self, direct_channels: Vec<Channel>) {
+        Self::replace_channel_list(&mut self.direct_channels, direct_channels);
         self.rebuild_labels_and_sort();
     }
 
@@ -903,7 +910,7 @@ impl AppState {
             channel.latest_post_at = timestamp;
         }
         if order_changed {
-            self.rebuild_labels_and_sort();
+            self.resort_channels();
         }
     }
 

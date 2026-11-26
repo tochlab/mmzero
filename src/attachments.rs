@@ -8,24 +8,10 @@ pub(crate) fn pasted_image_dir() -> PathBuf {
         std::env::temp_dir().join(format!(
             "mmzero-{}-{:016x}",
             std::process::id(),
-            random_token()
+            getrandom::u64().expect("system random source is unavailable")
         ))
     })
     .clone()
-}
-
-pub(crate) fn random_token() -> u64 {
-    use std::hash::{BuildHasher as _, Hasher as _};
-
-    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-    hasher.write_u32(std::process::id());
-    hasher.write_u128(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or_default(),
-    );
-    hasher.finish()
 }
 
 fn ensure_pasted_image_dir(dir: &Path) -> std::io::Result<()> {
@@ -45,6 +31,12 @@ fn ensure_pasted_image_dir(dir: &Path) -> std::io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(dir)
+}
+
+pub(crate) const MAX_PASTED_IMAGE_PIXELS: usize = 16_000_000;
+
+pub(crate) fn pasted_image_fits(size: [usize; 2]) -> bool {
+    size[0].saturating_mul(size[1]) <= MAX_PASTED_IMAGE_PIXELS
 }
 
 pub(crate) fn delete_pasted_image(path: &Path) {
@@ -79,6 +71,11 @@ pub(crate) fn save_pasted_image(image: &egui::ColorImage) -> Result<PathBuf, Str
 
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+    if !pasted_image_fits(image.size) {
+        return Err(format!(
+            "the pasted image is too large (max {MAX_PASTED_IMAGE_PIXELS} pixels)"
+        ));
+    }
     let png = encode_pasted_image(image)?;
     let dir = pasted_image_dir();
     ensure_pasted_image_dir(&dir)
@@ -97,8 +94,11 @@ pub(crate) fn save_pasted_image(image: &egui::ColorImage) -> Result<PathBuf, Str
     let mut file = options
         .open(&path)
         .map_err(|error| format!("failed to create the pasted image: {error}"))?;
-    file.write_all(&png)
-        .map_err(|error| format!("failed to write the pasted image: {error}"))?;
+    if let Err(error) = file.write_all(&png) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("failed to write the pasted image: {error}"));
+    }
     Ok(path)
 }
 
@@ -134,6 +134,14 @@ mod tests {
         assert_eq!((decoded.width(), decoded.height()), (2, 2));
         assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(decoded.get_pixel(1, 1).0, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn pasted_images_have_a_pixel_limit() {
+        assert!(pasted_image_fits([1, 1]));
+        assert!(pasted_image_fits([4000, 4000]));
+        assert!(!pasted_image_fits([4000, 4001]));
+        assert!(!pasted_image_fits([usize::MAX, 2]));
     }
 
     #[test]

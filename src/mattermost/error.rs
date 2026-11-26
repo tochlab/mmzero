@@ -9,6 +9,7 @@ pub(crate) const MAX_RETRIES: usize = 2;
 pub(crate) const JSON_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
+const MAX_RATE_LIMIT_WAIT_SECONDS: u64 = 30;
 
 #[derive(Debug, Error)]
 pub enum ApiError {
@@ -37,6 +38,8 @@ pub enum ApiError {
     Internal(String),
     #[error("local file error: {0}")]
     LocalIo(String),
+    #[error("download did not finish in time")]
+    DownloadTimedOut,
     #[error("Mattermost did not return an id for every uploaded file")]
     InvalidUploadResponse,
     #[error("websocket error: {0}")]
@@ -66,6 +69,16 @@ impl ApiError {
     }
 
     pub(crate) fn is_retryable(&self) -> bool {
+        if matches!(self, Self::DownloadTimedOut) {
+            return false;
+        }
+        if let Self::RateLimited {
+            retry_after: Some(seconds),
+        } = self
+            && *seconds > MAX_RATE_LIMIT_WAIT_SECONDS
+        {
+            return false;
+        }
         matches!(self, Self::RateLimited { .. } | Self::Network(_))
             || matches!(
                 self,
@@ -86,9 +99,8 @@ impl ApiError {
 }
 
 pub(crate) fn retry_delay(error: &ApiError, attempt: usize) -> Duration {
-    let base = error
-        .retry_delay()
-        .unwrap_or_else(|| Duration::from_millis(250 * (1u64 << attempt.min(4))));
+    let explicit = error.retry_delay();
+    let base = explicit.unwrap_or_else(|| Duration::from_millis(250 * (1u64 << attempt.min(4))));
     let jitter = Duration::from_millis(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -96,7 +108,37 @@ pub(crate) fn retry_delay(error: &ApiError, attempt: usize) -> Duration {
             .subsec_millis()
             .into(),
     );
-    (base + jitter).min(Duration::from_secs(5))
+    if explicit.is_some() {
+        base + jitter
+    } else {
+        (base + jitter).min(Duration::from_secs(5))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_retry_after_is_not_capped_to_five_seconds() {
+        let delay = retry_delay(
+            &ApiError::RateLimited {
+                retry_after: Some(7),
+            },
+            1,
+        );
+        assert!(delay >= Duration::from_secs(7));
+    }
+
+    #[test]
+    fn rate_limit_beyond_the_wait_budget_is_not_retried() {
+        assert!(
+            !ApiError::RateLimited {
+                retry_after: Some(MAX_RATE_LIMIT_WAIT_SECONDS + 1),
+            }
+            .is_retryable()
+        );
+    }
 }
 
 async fn read_capped<F>(

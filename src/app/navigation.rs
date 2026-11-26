@@ -76,10 +76,16 @@ impl NavigationTarget {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CreateChatChoice {
+    Channel,
+    Direct,
+}
+
 enum CreateMenuResult {
     KeepOpen,
     Close,
-    Create(NavigationTarget),
+    Create(CreateChatChoice),
 }
 
 #[derive(Clone, Default)]
@@ -250,15 +256,15 @@ impl App {
                 });
 
                 ui.add_space(6.0);
-                if self.profile_card.is_none()
-                    && self.navigation_menu.is_none()
+                if self.overlays.profile_card.is_none()
+                    && self.overlays.navigation_menu.is_none()
                     && ui::keyboard_available(ui)
                     && search_shortcut_pressed(ui.ctx())
                 {
                     self.focus_search = true;
 
-                    self.thread_menu = None;
-                    self.profile_card = None;
+                    self.overlays.thread_menu = None;
+                    self.overlays.profile_card = None;
                 }
                 ui.horizontal(|ui| {
                     let clear_width = ui.spacing().interact_size.x;
@@ -320,6 +326,7 @@ impl App {
                             self.highlighted_conversation = None;
                         }
                         if let Some(target) = NavigationTarget::for_filter(candidate)
+                            && ui::keyboard_available(ui)
                             && let Some(pos) = chat::context_secondary_click(ui.ctx())
                             && response.rect.contains(pos)
                         {
@@ -347,8 +354,9 @@ impl App {
                 let list_focused = ui
                     .ctx()
                     .memory(|memory| memory.has_focus(conversation_list_id()));
-                let profile_card_open = self.profile_card.is_some();
-                let menu_open = self.conversation_menu.is_some() || self.navigation_menu.is_some();
+                let profile_card_open = self.overlays.profile_card.is_some();
+                let menu_open = self.overlays.conversation_menu.is_some()
+                    || self.overlays.navigation_menu.is_some();
                 let list_keys_active = !profile_card_open
                     && !menu_open
                     && ui::keyboard_available(ui)
@@ -385,8 +393,9 @@ impl App {
                             if cursor && keys.moved {
                                 response.scroll_to_me(None);
                             }
-                            if let (ConversationTarget::Channel { direct }, Some(pos)) =
-                                (&row.target, chat::context_secondary_click(ui.ctx()))
+                            if let (ConversationTarget::Channel { direct }, true) =
+                                (&row.target, ui::keyboard_available(ui))
+                                && let Some(pos) = chat::context_secondary_click(ui.ctx())
                                 && response.rect.contains(pos)
                             {
                                 menu_request = Some((row.id.clone(), *direct, pos));
@@ -431,18 +440,18 @@ impl App {
         self.record_navigation_width(panel.response.rect.width(), window_width, resizing);
 
         if let Some((target, pos)) = create_menu_request {
-            self.conversation_menu = None;
-            self.thread_menu = None;
-            self.profile_card = None;
-            self.navigation_menu = Some(NavigationMenu {
+            self.overlays.conversation_menu = None;
+            self.overlays.thread_menu = None;
+            self.overlays.profile_card = None;
+            self.overlays.navigation_menu = Some(NavigationMenu {
                 target,
                 pos,
                 fresh: true,
             });
         }
         if let Some((channel_id, direct, pos)) = menu_request {
-            self.navigation_menu = None;
-            self.conversation_menu = Some(ConversationMenu {
+            self.overlays.navigation_menu = None;
+            self.overlays.conversation_menu = Some(ConversationMenu {
                 channel_id,
                 direct,
                 pos,
@@ -452,11 +461,10 @@ impl App {
         if let Some((channel_id, muted)) = self.show_conversation_menu(&ctx) {
             self.handle_action(Action::SetChannelMuted { channel_id, muted });
         }
-        if let Some(target) = self.show_navigation_menu(&ctx) {
-            match target {
-                NavigationTarget::Channels => self.open_create_channel(),
-                NavigationTarget::Direct => self.open_direct_picker(),
-                NavigationTarget::Both => {}
+        if let Some(choice) = self.show_navigation_menu(&ctx) {
+            match choice {
+                CreateChatChoice::Channel => self.open_create_channel(),
+                CreateChatChoice::Direct => self.open_direct_picker(),
             }
         }
 
@@ -467,21 +475,21 @@ impl App {
             self.handle_action(Action::LoadMoreThreads);
         }
         if let Some(channel_id) = channel_to_load {
-            self.profile_card = None;
+            self.overlays.profile_card = None;
             self.focus_composer = true;
             self.handle_action(Action::LoadPosts(channel_id));
         }
         if let Some(thread) = thread_to_open {
-            self.profile_card = None;
+            self.overlays.profile_card = None;
             self.focus_composer = true;
             self.open_thread(thread);
         }
     }
 
     fn show_conversation_menu(&mut self, ctx: &egui::Context) -> Option<(String, bool)> {
-        let menu = self.conversation_menu.as_mut()?;
+        let menu = self.overlays.conversation_menu.as_mut()?;
         if !self.state.is_known_channel(&menu.channel_id) {
-            self.conversation_menu = None;
+            self.overlays.conversation_menu = None;
             return None;
         }
         let channel_id = menu.channel_id.clone();
@@ -527,28 +535,28 @@ impl App {
         let escaped =
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if let Some(muted) = action {
-            self.conversation_menu = None;
+            self.overlays.conversation_menu = None;
             return Some((channel_id, muted));
         }
         if clicked_outside || escaped {
-            self.conversation_menu = None;
+            self.overlays.conversation_menu = None;
         }
         None
     }
 
-    fn show_navigation_menu(&mut self, ctx: &egui::Context) -> Option<NavigationTarget> {
+    fn show_navigation_menu(&mut self, ctx: &egui::Context) -> Option<CreateChatChoice> {
         let result = {
-            let menu = self.navigation_menu.as_mut()?;
+            let menu = self.overlays.navigation_menu.as_mut()?;
             create_chat_menu(ctx, menu)
         };
         match result {
             CreateMenuResult::KeepOpen => None,
             CreateMenuResult::Close => {
-                self.navigation_menu = None;
+                self.overlays.navigation_menu = None;
                 None
             }
             CreateMenuResult::Create(target) => {
-                self.navigation_menu = None;
+                self.overlays.navigation_menu = None;
                 Some(target)
             }
         }
@@ -719,12 +727,12 @@ fn create_chat_menu(ctx: &egui::Context, menu: &mut NavigationMenu) -> CreateMen
                     if matches!(target, NavigationTarget::Channels | NavigationTarget::Both)
                         && ui.button("Create channel…").clicked()
                     {
-                        chosen = Some(NavigationTarget::Channels);
+                        chosen = Some(CreateChatChoice::Channel);
                     }
                     if matches!(target, NavigationTarget::Direct | NavigationTarget::Both)
                         && ui.button("Start direct message…").clicked()
                     {
-                        chosen = Some(NavigationTarget::Direct);
+                        chosen = Some(CreateChatChoice::Direct);
                     }
                 });
             });
@@ -923,7 +931,11 @@ fn cursor_index(highlighted: &Option<String>, rows: &[ConversationRow]) -> Optio
         .and_then(|id| rows.iter().position(|row| row.id == id))
 }
 
-fn next_selection_index(current: Option<usize>, count: usize, up: bool) -> Option<usize> {
+pub(super) fn next_selection_index(
+    current: Option<usize>,
+    count: usize,
+    up: bool,
+) -> Option<usize> {
     if count == 0 {
         return None;
     }
@@ -976,35 +988,27 @@ fn navigation_empty_label(
     }
 }
 
-fn thread_badge(thread: &UserThread, unread: bool) -> Option<String> {
+fn unread_badge_parts(mentions: i64, unread: bool) -> Option<String> {
     if !unread {
         return None;
     }
-    if thread.unread_mentions > 0 {
-        Some(format!("@{}", thread.unread_mentions))
+    if mentions > 0 {
+        Some(format!("@{mentions}"))
     } else {
         Some("●".to_owned())
     }
+}
+
+fn thread_badge(thread: &UserThread, unread: bool) -> Option<String> {
+    unread_badge_parts(thread.unread_mentions, unread)
 }
 
 fn message_preview(message: &str) -> String {
-    let first_line = message.lines().next().unwrap_or("").trim();
-    let mut preview = first_line.chars().take(160).collect::<String>();
-    if first_line.chars().count() > 160 {
-        preview.push('…');
-    }
-    preview
+    preview::first_line(message, 160)
 }
 
 fn unread_badge(unread: ChannelUnread) -> Option<String> {
-    if !unread.is_unread() {
-        return None;
-    }
-    if unread.mention_count > 0 {
-        Some(format!("@{}", unread.mention_count))
-    } else {
-        Some("●".to_owned())
-    }
+    unread_badge_parts(unread.mention_count, unread.is_unread())
 }
 
 fn panel_percent(width: f32, window_width: f32) -> Option<f32> {

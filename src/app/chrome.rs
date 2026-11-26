@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use crate::settings::{DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, Theme, WindowGeometry};
+use crate::ui;
 
 use super::App;
 
@@ -118,22 +119,25 @@ impl App {
             });
     }
 
+    fn close_transient_menus(&mut self) {
+        self.overlays.profile_card = None;
+        self.overlays.thread_menu = None;
+        self.overlays.conversation_menu = None;
+        self.overlays.navigation_menu = None;
+        self.close_create_chat();
+        self.overlays.emoji_picker = None;
+    }
+
     fn open_settings(&mut self) {
-        self.profile_card = None;
-        self.thread_menu = None;
-        self.conversation_menu = None;
-        self.navigation_menu = None;
-        self.about_open = false;
-        self.settings_open = true;
+        self.close_transient_menus();
+        self.overlays.about_open = false;
+        self.overlays.settings_open = true;
     }
 
     fn open_about(&mut self) {
-        self.profile_card = None;
-        self.thread_menu = None;
-        self.conversation_menu = None;
-        self.navigation_menu = None;
-        self.settings_open = false;
-        self.about_open = true;
+        self.close_transient_menus();
+        self.overlays.settings_open = false;
+        self.overlays.about_open = true;
     }
 
     fn status_notice(&self, ui: &egui::Ui) -> (Option<String>, Option<egui::Color32>, bool) {
@@ -264,6 +268,8 @@ impl App {
         }
         self.settings.font_size = size;
         apply_font_size(ctx, size);
+        ui::reset_composer_panel_height(ctx);
+        ui::reset_status_bar_height(ctx);
         self.persist_settings();
     }
 

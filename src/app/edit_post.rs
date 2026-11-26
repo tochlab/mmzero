@@ -40,18 +40,18 @@ impl App {
             return;
         }
         self.cancel_task(TaskKind::EditPost);
-        self.edit_post_request_id = self.edit_post_request_id.wrapping_add(1);
+        self.requests.edit_post = self.requests.edit_post.wrapping_add(1);
         self.edit_post = Some(EditPost {
             post_id,
             channel_id: channel_id.clone(),
             original: message.clone(),
             draft: message,
-            request_id: self.edit_post_request_id,
+            request_id: self.requests.edit_post,
             pending: false,
             error: None,
             focus: true,
         });
-        self.thread_menu = None;
+        self.overlays.thread_menu = None;
         self.mention_input = ui::MentionInputState::default();
         ui::clear_text_edit_state(&self.events.ctx, ui::edit_post_input_id());
         self.prepare_mention_channel(Some(&channel_id));
