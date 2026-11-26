@@ -390,7 +390,6 @@ impl App {
             self.state.selected_channel.clone()
         };
         self.prepare_mention_channel(mention_channel.as_deref());
-        let ctrl_enter = ctx.input(ctrl_enter_pressed);
         let modal_open = self.overlays.create_chat.is_some()
             || self.overlays.emoji_picker.is_some()
             || self.overlays.settings_open
@@ -411,7 +410,8 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(8, 6))
                         .show(ui, |ui| {
                             if editing {
-                                edit_outcome = self.show_edit_composer_row(ui, ctrl_enter);
+                                edit_outcome =
+                                    self.show_edit_composer_row(ui, self.settings.send_shortcut);
                             } else {
                                 remove_files = attachment_chips(ui, &selected_files);
                                 let draft = if in_thread {
@@ -430,7 +430,7 @@ impl App {
                                         attach_enabled,
                                         show_attach: true,
                                         editor_id: None,
-                                        ctrl_enter,
+                                        send_shortcut: self.settings.send_shortcut,
                                         users: self.mention_users.as_deref().unwrap_or_default(),
                                         loading: self.mention_loading,
                                         error: self.mention_error.as_deref(),
@@ -1354,9 +1354,6 @@ fn remove_selected_files(
     attachments.get(key).is_none_or(Vec::is_empty)
 }
 
-fn ctrl_enter_pressed(input: &egui::InputState) -> bool {
-    input.key_pressed(egui::Key::Enter) && input.modifiers.command
-}
 fn pinned_panel_width(window_width: f32) -> f32 {
     let window_width = if window_width.is_finite() && window_width > 0.0 {
         window_width

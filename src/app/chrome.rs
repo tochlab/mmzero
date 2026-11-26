@@ -1,6 +1,8 @@
 use eframe::egui;
 
-use crate::settings::{DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, Theme, WindowGeometry};
+use crate::settings::{
+    DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, SendShortcut, Theme, WindowGeometry,
+};
 use crate::ui;
 
 use super::App;
@@ -279,6 +281,14 @@ impl App {
         }
         self.settings.theme = theme;
         apply_theme(ctx, theme);
+        self.persist_settings();
+    }
+
+    pub(super) fn set_send_shortcut(&mut self, shortcut: SendShortcut) {
+        if self.settings.send_shortcut == shortcut {
+            return;
+        }
+        self.settings.send_shortcut = shortcut;
         self.persist_settings();
     }
 

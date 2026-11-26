@@ -878,7 +878,14 @@ fn thread_screen_composer_and_reply_controls_fit_first_frame() {
         egui::Panel::bottom("thread-screen-test-composer")
             .default_size(ui::composer_panel_height(ctx))
             .show(ctx, |ui| {
-                let _ = ui::composer_row(ui, &mut draft, "Reply in thread…", "Reply", true, false);
+                let _ = ui::composer_row(
+                    ui,
+                    &mut draft,
+                    "Reply in thread…",
+                    "Reply",
+                    true,
+                    crate::settings::SendShortcut::CtrlEnter,
+                );
                 composer_rect = Some(ui.min_rect());
             });
         egui::CentralPanel::default().show(ctx, |ui| {

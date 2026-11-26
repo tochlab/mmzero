@@ -32,7 +32,7 @@ Release packages are produced for x86_64 only.
 - Clicking an author name in a message opens a profile card with the data the server exposes: display name, username, nickname, position, email, roles, language, time zone, sign-in method, presence, last activity, account dates, and custom status. Profiles are fetched on demand and kept in a small bounded cache; close the card with Escape, its Close button, or a click outside it.
 - Local date separators and unread separators, jump to latest messages.
 - Scrolling of history, threads, and the channel list with the wheel and keys: ↑/↓ arrows and PageUp/PageDown act on the area under the pointer, and outside the side panels on the channel history; arrows are not captured from the input field. The conversation list can be navigated with the keyboard: ↑/↓ move the selection and scroll the list to it, Enter opens the selected conversation; this works when the pointer is over the list or the list has focus (`Tab`, clicking an empty spot in the list). Keyboard selection differs from the open conversation and does not interfere with clicking. `Ctrl+F` or `/` focus the search field, `Esc` closes the open thread.
-- The `☰` application menu is in the chat list panel next to the team selector (and in the top-left corner on the sign-in screen): `Settings` (Dark/Light theme and font-size `−`/`+` buttons), `About`, `Sign out` when signed in, and `Quit`, which exits the app like the tray menu. Status, error, and settings messages are shown in a one-line bar at the bottom of the window.
+- The `☰` application menu is in the chat list panel next to the team selector (and in the top-left corner on the sign-in screen): `Settings` (Dark/Light theme, font size, and the send-message shortcut), `About`, `Sign out` when signed in, and `Quit`, which exits the app like the tray menu. Status, error, and settings messages are shown in a one-line bar at the bottom of the window.
 - Markdown in messages: GFM tables, task lists, nested and numbered lists, quotes, headings, code blocks, nested bold/italic/strikethrough/code, explicit and bare `http`/`https` links, and inline images rendered as alt text (or the URL when alt is empty). External links open in the browser; other schemes are blocked. A message with several links offers `Copy link` as a submenu in the message context menu. Message text can be selected with the mouse and copied (`Ctrl+C`). Messages longer than 64 KiB are rendered as plain text.
 - Images attached to messages are shown directly in channel history and in threads: JPEG, PNG, GIF (first frame), WebP, and BMP. The thumbnail uses the server preview; clicking opens an overlay and loads the original in the background. Non-images are shown as a line with name and size. Images live only in process memory; the cache is bounded and cleared on logout.
 - Attachments can be downloaded: non-images have a "Download" button, and the image viewer allows saving the original. The file is streamed to the OS downloads folder; existing files are not overwritten, a ` (1)` suffix is added on name collision. The saved path or an error is shown in the status bar.
@@ -97,6 +97,7 @@ team_id=abc123def456
 FontSize=12
 Theme=dark
 NavWidthPercent=21
+SendShortcut=ctrl_enter
 
 [Window]
 Width=1180
@@ -110,7 +111,9 @@ The password and token are not stored in the file. Comments in the file are not 
 
 `NavWidthPercent` sets the width of the left panel as a percentage of the window width (allowed `5`–`65`). A new percentage is written when the panel width is changed with the mouse and applied on the next launch; resizing the window itself does not change the saved setting.
 
-The theme and font size can be changed in the Settings window, opened from the `☰` menu in the chat list panel or on the sign-in screen. Invalid INI values are replaced with defaults with a warning in the bottom status bar; unknown sections and keys are preserved. If the settings file is damaged and later replaced, the original is first copied to `<path>.ini.bak`.
+`SendShortcut` selects the key combination that sends a message: `enter`, `ctrl_enter` (the default), or `shift_enter`. The same combination also saves an edited message. With `enter`, Shift+Enter inserts a line break; with `ctrl_enter` or `shift_enter`, plain Enter does. The current shortcut is shown in the Send button tooltip.
+
+The theme, font size, and send shortcut can be changed in the Settings window, opened from the `☰` menu in the chat list panel or on the sign-in screen. Invalid INI values are replaced with defaults with a warning in the bottom status bar; unknown sections and keys are preserved. If the settings file is damaged and later replaced, the original is first copied to `<path>.ini.bak`.
 
 ## Downloads
 

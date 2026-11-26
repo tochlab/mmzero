@@ -1,6 +1,6 @@
 use eframe::egui;
 
-use crate::settings::{MAX_FONT_SIZE, MIN_FONT_SIZE, Theme};
+use crate::settings::{MAX_FONT_SIZE, MIN_FONT_SIZE, SendShortcut, Theme};
 use crate::ui;
 
 use super::App;
@@ -13,6 +13,7 @@ impl App {
         let mut open = true;
         let mut theme = self.settings.theme;
         let mut font_size = self.settings.font_size;
+        let mut send_shortcut = self.settings.send_shortcut;
         let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 420.0);
         let modal = egui::Modal::new(egui::Id::unique("settings-modal")).show(ctx, |ui| {
             ui.set_min_width(width);
@@ -24,6 +25,13 @@ impl App {
             ui.horizontal(|ui| {
                 ui.radio_value(&mut theme, Theme::Dark, "Dark");
                 ui.radio_value(&mut theme, Theme::Light, "Light");
+            });
+            ui.add_space(10.0);
+            ui.label("Send message with");
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut send_shortcut, SendShortcut::Enter, "Enter");
+                ui.radio_value(&mut send_shortcut, SendShortcut::CtrlEnter, "Ctrl+Enter");
+                ui.radio_value(&mut send_shortcut, SendShortcut::ShiftEnter, "Shift+Enter");
             });
             ui.add_space(10.0);
             ui.label("Font size");
@@ -54,6 +62,9 @@ impl App {
         }
         if (font_size - self.settings.font_size).abs() > f32::EPSILON {
             self.set_font_size(ctx, font_size);
+        }
+        if send_shortcut != self.settings.send_shortcut {
+            self.set_send_shortcut(send_shortcut);
         }
     }
 }

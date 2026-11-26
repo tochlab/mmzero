@@ -1,5 +1,7 @@
 use eframe::egui;
 
+use crate::settings::SendShortcut;
+
 const COMPOSER_INPUT_HEIGHT: f32 = 54.0;
 
 const COMPOSER_PANEL_EXTRA: f32 = 17.0;
@@ -220,9 +222,18 @@ pub fn composer_row(
     hint: &str,
     send_label: &str,
     send_enabled: bool,
-    ctrl_enter: bool,
+    send_shortcut: SendShortcut,
 ) -> bool {
-    composer_row_with_attach(ui, draft, hint, send_label, send_enabled, false, ctrl_enter).0
+    composer_row_with_attach(
+        ui,
+        draft,
+        hint,
+        send_label,
+        send_enabled,
+        false,
+        send_shortcut,
+    )
+    .0
 }
 
 #[cfg(test)]
@@ -233,7 +244,7 @@ pub fn composer_row_with_attach(
     send_label: &str,
     send_enabled: bool,
     attach_enabled: bool,
-    ctrl_enter: bool,
+    send_shortcut: SendShortcut,
 ) -> (bool, bool) {
     let mut mention_state = MentionInputState::default();
     let outcome = composer_row_with_mentions(
@@ -247,7 +258,7 @@ pub fn composer_row_with_attach(
             attach_enabled,
             show_attach: true,
             editor_id: None,
-            ctrl_enter,
+            send_shortcut,
             users: &[],
             loading: false,
             error: None,
@@ -272,7 +283,7 @@ pub struct ComposerRow<'a> {
     pub attach_enabled: bool,
     pub show_attach: bool,
     pub editor_id: Option<egui::Id>,
-    pub ctrl_enter: bool,
+    pub send_shortcut: SendShortcut,
     pub users: &'a [crate::mattermost::MentionUser],
     pub loading: bool,
     pub error: Option<&'a str>,
@@ -298,7 +309,7 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
         attach_enabled,
         show_attach,
         editor_id,
-        ctrl_enter,
+        send_shortcut,
         users,
         loading,
         error,
@@ -310,8 +321,11 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
     #[cfg(test)]
     let mut input_height = 0.0;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        let send_tooltip = format!("{send_label} ({})", send_shortcut.label());
         let send = composer_control(ui, |ui| {
             ui.add_enabled(send_enabled, egui::Button::new(send_label))
+                .on_hover_text(&send_tooltip)
+                .on_disabled_hover_text(&send_tooltip)
         });
         if show_attach {
             attach_pressed = composer_control(ui, |ui| attach_button(ui, attach_enabled)).clicked();
@@ -360,6 +374,10 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
                 mention_state.dismissed = None;
             }
         }
+        let send_key = focused
+            && ui
+                .ctx()
+                .input_mut(|input| consume_send_key(input, send_shortcut));
         let response = ui.add(
             egui::TextEdit::multiline(draft)
                 .id(editor_id)
@@ -434,8 +452,7 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
             mention_state.selected = 0;
             mention_state.dismissed = None;
         }
-        send_pressed = send.clicked()
-            || (response.has_focus() && keyboard_available(ui) && ctrl_enter && send_enabled);
+        send_pressed = send.clicked() || (send_key && send_enabled);
         #[cfg(test)]
         {
             input_height = response.rect.height();
@@ -448,6 +465,29 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
         #[cfg(test)]
         input_height,
     }
+}
+
+fn consume_send_key(input: &mut egui::InputState, shortcut: SendShortcut) -> bool {
+    let modifiers = match shortcut {
+        SendShortcut::Enter => egui::Modifiers::NONE,
+        SendShortcut::CtrlEnter => egui::Modifiers::CTRL,
+        SendShortcut::ShiftEnter => egui::Modifiers::SHIFT,
+    };
+    let mut consumed = false;
+    input.events.retain(|event| {
+        let matches = matches!(
+            event,
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                pressed: true,
+                modifiers: event_modifiers,
+                ..
+            } if event_modifiers.matches_exact(modifiers)
+        );
+        consumed |= matches;
+        !matches
+    });
+    consumed
 }
 
 struct MentionQuery {
@@ -781,7 +821,7 @@ mod tests {
                                     "Reply in thread…",
                                     "Reply",
                                     true,
-                                    false,
+                                    SendShortcut::CtrlEnter,
                                 );
                             });
                     });
@@ -829,7 +869,7 @@ mod tests {
                                             attach_enabled: false,
                                             show_attach: true,
                                             editor_id: None,
-                                            ctrl_enter: false,
+                                            send_shortcut: SendShortcut::CtrlEnter,
                                             users: &[],
                                             loading: false,
                                             error: None,
@@ -884,7 +924,8 @@ mod tests {
                 let panel = egui::Panel::bottom(COMPOSER_PANEL_ID)
                     .default_size(composer_panel_height(ui.ctx()))
                     .show(ui, |ui| {
-                        let _ = composer_row(ui, draft, hint, "Send", true, false);
+                        let _ =
+                            composer_row(ui, draft, hint, "Send", true, SendShortcut::CtrlEnter);
                     });
                 panel_height = panel.response.rect.height();
             });
@@ -922,7 +963,7 @@ mod tests {
                         attach_enabled: false,
                         show_attach: true,
                         editor_id: None,
-                        ctrl_enter: false,
+                        send_shortcut: SendShortcut::CtrlEnter,
                         users: &[],
                         loading: false,
                         error: None,
@@ -932,6 +973,73 @@ mod tests {
             });
         });
         assert!(composer_input_has_focus(&ctx));
+    }
+
+    fn enter_event(modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn draw_composer_with_enter(
+        ctx: &egui::Context,
+        shortcut: SendShortcut,
+        modifiers: egui::Modifiers,
+        draft: &mut String,
+    ) -> bool {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events: vec![enter_event(modifiers)],
+            ..Default::default()
+        };
+        let editor_id = egui::Id::unique(COMPOSER_INPUT_ID);
+        let mut sent = false;
+        let _ = ctx.run_test_ui(input, |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(editor_id));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                sent = composer_row(ui, draft, "Write…", "Send", true, shortcut);
+            });
+        });
+        sent
+    }
+
+    #[test]
+    fn each_send_shortcut_sends_without_inserting_a_newline() {
+        let ctx = egui::Context::default();
+        for (shortcut, modifiers) in [
+            (SendShortcut::Enter, egui::Modifiers::NONE),
+            (SendShortcut::CtrlEnter, egui::Modifiers::CTRL),
+            (SendShortcut::ShiftEnter, egui::Modifiers::SHIFT),
+        ] {
+            let mut draft = "hello".to_owned();
+            assert!(draw_composer_with_enter(
+                &ctx, shortcut, modifiers, &mut draft
+            ));
+            assert_eq!(draft, "hello");
+        }
+    }
+
+    #[test]
+    fn other_enter_combinations_insert_a_newline() {
+        let ctx = egui::Context::default();
+        for (shortcut, modifiers) in [
+            (SendShortcut::Enter, egui::Modifiers::SHIFT),
+            (SendShortcut::CtrlEnter, egui::Modifiers::NONE),
+            (SendShortcut::ShiftEnter, egui::Modifiers::NONE),
+        ] {
+            let mut draft = "hello".to_owned();
+            assert!(!draw_composer_with_enter(
+                &ctx, shortcut, modifiers, &mut draft
+            ));
+            assert!(draft.contains('\n'), "draft was {draft:?}");
+        }
     }
 
     fn key_event(key: egui::Key) -> egui::Event {
@@ -968,7 +1076,8 @@ mod tests {
             let _ = ctx.run_test_ui(input, |ctx| {
                 ctx.memory_mut(|memory| memory.request_focus(editor_id));
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let _ = composer_row(ui, draft, "Write…", "Send", true, false);
+                    let _ =
+                        composer_row(ui, draft, "Write…", "Send", true, SendShortcut::CtrlEnter);
                 });
             });
         };
@@ -1009,7 +1118,8 @@ mod tests {
             let _ = ctx.run_test_ui(input, |ctx| {
                 ctx.memory_mut(|memory| memory.request_focus(editor_id));
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let _ = composer_row(ui, draft, "Write…", "Send", true, false);
+                    let _ =
+                        composer_row(ui, draft, "Write…", "Send", true, SendShortcut::CtrlEnter);
                 });
             });
         };

@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use crate::mattermost::{ApiError, Post};
+use crate::settings::SendShortcut;
 use crate::ui;
 
 use super::App;
@@ -61,7 +62,7 @@ impl App {
     pub(super) fn show_edit_composer_row(
         &mut self,
         ui: &mut egui::Ui,
-        ctrl_enter: bool,
+        send_shortcut: SendShortcut,
     ) -> EditComposerOutcome {
         let mut outcome = EditComposerOutcome::default();
         let Some(edit) = self.edit_post.as_mut() else {
@@ -105,7 +106,7 @@ impl App {
                         attach_enabled: false,
                         show_attach: false,
                         editor_id: Some(ui::edit_post_input_id()),
-                        ctrl_enter,
+                        send_shortcut,
                         users: mention_users,
                         loading: mention_loading,
                         error: mention_error,

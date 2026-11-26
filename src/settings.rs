@@ -15,6 +15,7 @@ const UI_SECTION: &str = "UI";
 const FONT_SIZE_KEY: &str = "FontSize";
 const THEME_KEY: &str = "Theme";
 const NAV_WIDTH_KEY: &str = "NavWidthPercent";
+const SEND_SHORTCUT_KEY: &str = "SendShortcut";
 const WINDOW_SECTION: &str = "Window";
 const WIDTH_KEY: &str = "Width";
 const HEIGHT_KEY: &str = "Height";
@@ -54,6 +55,41 @@ impl Theme {
             "dark" => Some(Self::Dark),
             "light" => Some(Self::Light),
             _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SendShortcut {
+    Enter,
+    #[default]
+    CtrlEnter,
+    ShiftEnter,
+}
+
+impl SendShortcut {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Enter => "enter",
+            Self::CtrlEnter => "ctrl_enter",
+            Self::ShiftEnter => "shift_enter",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "enter" => Some(Self::Enter),
+            "ctrl_enter" => Some(Self::CtrlEnter),
+            "shift_enter" => Some(Self::ShiftEnter),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Enter => "Enter",
+            Self::CtrlEnter => "Ctrl+Enter",
+            Self::ShiftEnter => "Shift+Enter",
         }
     }
 }
@@ -132,6 +168,7 @@ pub struct SettingsValues {
     pub font_size: f32,
     pub theme: Theme,
     pub nav_width_percent: f32,
+    pub send_shortcut: SendShortcut,
     pub window: Option<WindowGeometry>,
 }
 
@@ -144,6 +181,7 @@ impl Default for SettingsValues {
             font_size: DEFAULT_FONT_SIZE,
             theme: Theme::Dark,
             nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,
+            send_shortcut: SendShortcut::CtrlEnter,
             window: None,
         }
     }
@@ -291,6 +329,19 @@ impl SettingsStore {
         };
         let nav_width_percent =
             parse_panel_percent(&ini, NAV_WIDTH_KEY, DEFAULT_NAV_WIDTH_PERCENT, &mut warning);
+        let send_shortcut = match ini.get(UI_SECTION, SEND_SHORTCUT_KEY) {
+            Some(value) => match SendShortcut::parse(&value) {
+                Some(shortcut) => shortcut,
+                None => {
+                    push_warning(
+                        &mut warning,
+                        "Invalid [UI] SendShortcut; using Ctrl+Enter".to_owned(),
+                    );
+                    SendShortcut::CtrlEnter
+                }
+            },
+            None => SendShortcut::CtrlEnter,
+        };
         let window = parse_window(&ini, &mut warning);
 
         let values = SettingsValues {
@@ -300,6 +351,7 @@ impl SettingsStore {
             font_size: configured_font_size.unwrap_or(DEFAULT_FONT_SIZE),
             theme,
             nav_width_percent,
+            send_shortcut,
             window,
         };
         LoadedSettings {
@@ -329,6 +381,7 @@ impl SettingsStore {
                 values.nav_width_percent,
                 DEFAULT_NAV_WIDTH_PERCENT,
             ),
+            send_shortcut: values.send_shortcut,
             window: values.window.map(WindowGeometry::clamped),
         };
         if self.last_saved.as_ref() == Some(&normalized) {
@@ -352,6 +405,11 @@ impl SettingsStore {
             UI_SECTION,
             NAV_WIDTH_KEY,
             Some(&format_percent(normalized.nav_width_percent)),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            SEND_SHORTCUT_KEY,
+            Some(normalized.send_shortcut.as_str()),
         );
         match normalized.window {
             Some(window) => {
@@ -742,6 +800,7 @@ mod tests {
             font_size: 16.0,
             theme: Theme::Light,
             nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,
+            send_shortcut: SendShortcut::Enter,
             window: Some(WindowGeometry {
                 width: 1280.0,
                 height: 800.0,
@@ -755,6 +814,7 @@ mod tests {
         let loaded = SettingsStore::load_from_path(path.clone());
         assert_eq!(loaded.values.team_id, "team-42");
         assert_eq!(loaded.values.theme, Theme::Light);
+        assert_eq!(loaded.values.send_shortcut, SendShortcut::Enter);
         let window = loaded.values.window.unwrap();
         assert_eq!(window.width, 1280.0);
         assert_eq!(window.height, 800.0);
@@ -846,6 +906,54 @@ mod tests {
         fs::write(&path, "[UI]\nNavWidthPercent = 999\n").unwrap();
         let loaded = SettingsStore::load_from_path(path.clone());
         assert_eq!(loaded.values.nav_width_percent, DEFAULT_NAV_WIDTH_PERCENT);
+        assert!(loaded.warning.is_some());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn send_shortcut_defaults_to_ctrl_enter_and_round_trips() {
+        let default_path = test_path("shortcut-default.ini");
+        let loaded = SettingsStore::load_from_path(default_path);
+        assert_eq!(loaded.values.send_shortcut, SendShortcut::CtrlEnter);
+
+        let path = test_path("shortcut.ini");
+        let mut store = SettingsStore::at_path(path.clone());
+        let mut saved = values("https://example.org", "user", DEFAULT_FONT_SIZE);
+        saved.send_shortcut = SendShortcut::ShiftEnter;
+        store.save(&saved).unwrap();
+
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert_eq!(loaded.values.send_shortcut, SendShortcut::ShiftEnter);
+        assert!(loaded.warning.is_none());
+
+        let mut parsed = Ini::new_cs();
+        parsed.read(fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            parsed.get(UI_SECTION, SEND_SHORTCUT_KEY).as_deref(),
+            Some("shift_enter")
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn send_shortcut_names_parse_and_invalid_values_fall_back_with_warning() {
+        assert_eq!(SendShortcut::parse(" Enter "), Some(SendShortcut::Enter));
+        assert_eq!(
+            SendShortcut::parse("ctrl_enter"),
+            Some(SendShortcut::CtrlEnter)
+        );
+        assert_eq!(
+            SendShortcut::parse("SHIFT_ENTER"),
+            Some(SendShortcut::ShiftEnter)
+        );
+        assert_eq!(SendShortcut::parse("cmd_enter"), None);
+        assert_eq!(SendShortcut::CtrlEnter.label(), "Ctrl+Enter");
+
+        let path = test_path("invalid-shortcut.ini");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[UI]\nSendShortcut = cmd_enter\n").unwrap();
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert_eq!(loaded.values.send_shortcut, SendShortcut::CtrlEnter);
         assert!(loaded.warning.is_some());
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
@@ -986,6 +1094,7 @@ mod tests {
             font_size: DEFAULT_FONT_SIZE,
             theme: Theme::Dark,
             nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,
+            send_shortcut: SendShortcut::CtrlEnter,
             window: Some(WindowGeometry {
                 width: 100.0,
                 height: 100.0,
