@@ -10,6 +10,11 @@ use crate::state::Action;
 use super::App;
 use super::events::{AppEvent, TaskKind};
 
+const ZOOM_STEP: f32 = 1.25;
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 8.0;
+const WHEEL_ZOOM_RATE: f32 = 0.004;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OriginalState {
     Loading,
@@ -23,6 +28,9 @@ pub(super) struct ImageViewer {
     pub(super) original: ImageKey,
     pub(super) original_texture: Option<egui::TextureHandle>,
     pub(super) original_state: OriginalState,
+    pub(super) zoom: f32,
+    pub(super) pan: egui::Vec2,
+    pub(super) image_rect: Option<egui::Rect>,
 }
 
 impl App {
@@ -177,6 +185,9 @@ impl App {
             original,
             original_texture: None,
             original_state: OriginalState::Loading,
+            zoom: 1.0,
+            pan: egui::Vec2::ZERO,
+            image_rect: None,
         });
     }
 
@@ -209,23 +220,18 @@ impl App {
                 ImageSlot::Failed => (None, Some("Failed to load preview")),
                 ImageSlot::Loading | ImageSlot::Missing => (None, Some("Loading image…")),
             };
-            let texture = viewer.original_texture.as_ref().or(preview_texture);
+            let texture = viewer
+                .original_texture
+                .clone()
+                .or_else(|| preview_texture.cloned());
             let original_status = match (viewer.original_texture.is_some(), viewer.original_state) {
                 (true, _) | (false, OriginalState::Ready) => None,
                 (false, OriginalState::Loading) => Some("Loading original…"),
                 (false, OriginalState::Failed) => Some("Original unavailable; showing preview"),
             };
 
-            let image = texture.map(|texture| {
-                let natural = texture.size_vec2() / ctx.pixels_per_point().max(1.0);
-
-                let available = screen.size() - egui::vec2(160.0, 220.0);
-                let available = egui::vec2(available.x.max(160.0), available.y.max(120.0));
-                let scale = (available.x / natural.x)
-                    .min(available.y / natural.y)
-                    .min(3.0);
-                (texture.id(), natural * scale)
-            });
+            let available = screen.size() - egui::vec2(160.0, 260.0);
+            let available = egui::vec2(available.x.max(160.0), available.y.max(120.0));
 
             let response = egui::Modal::new(egui::Id::unique("image-viewer"))
                 .backdrop_color(egui::Color32::from_black_alpha(200))
@@ -258,8 +264,97 @@ impl App {
                             );
                         });
                     });
-                    if let Some((texture_id, size)) = image {
-                        center_image(ui, texture_id, size);
+                    if texture.is_some()
+                        && viewer
+                            .image_rect
+                            .is_some_and(|rect| ui.rect_contains_pointer(rect))
+                    {
+                        let delta = ui.input(|input| input.smooth_scroll_delta().y);
+                        if delta != 0.0 {
+                            let (zoom, pan) = zoom_about_center(
+                                viewer.zoom,
+                                viewer.pan,
+                                (delta * WHEEL_ZOOM_RATE).exp(),
+                            );
+                            viewer.zoom = zoom;
+                            viewer.pan = pan;
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(viewer.zoom > MIN_ZOOM, egui::Button::new("−"))
+                            .on_hover_text("Zoom out")
+                            .clicked()
+                        {
+                            let (zoom, pan) =
+                                zoom_about_center(viewer.zoom, viewer.pan, 1.0 / ZOOM_STEP);
+                            viewer.zoom = zoom;
+                            viewer.pan = pan;
+                        }
+                        ui.add_sized(
+                            [52.0, ui.spacing().interact_size.y],
+                            egui::Label::new(
+                                egui::RichText::new(format!("{:.0}%", viewer.zoom * 100.0))
+                                    .strong(),
+                            ),
+                        )
+                        .on_hover_text("Zoom relative to the fitted size");
+                        if ui
+                            .add_enabled(viewer.zoom < MAX_ZOOM, egui::Button::new("+"))
+                            .on_hover_text("Zoom in")
+                            .clicked()
+                        {
+                            let (zoom, pan) = zoom_about_center(viewer.zoom, viewer.pan, ZOOM_STEP);
+                            viewer.zoom = zoom;
+                            viewer.pan = pan;
+                        }
+                        if ui
+                            .add_enabled(
+                                (viewer.zoom - 1.0).abs() > f32::EPSILON,
+                                egui::Button::new("Fit"),
+                            )
+                            .on_hover_text("Fit the image to the window")
+                            .clicked()
+                        {
+                            viewer.zoom = 1.0;
+                            viewer.pan = egui::Vec2::ZERO;
+                        }
+                    });
+                    ui.add_space(4.0);
+                    if let Some(texture) = texture.as_ref() {
+                        let natural = texture.size_vec2() / ctx.pixels_per_point().max(1.0);
+                        let layout = image_layout(natural, available, viewer.zoom, viewer.pan);
+                        viewer.pan = layout.pan;
+
+                        let content_width = ui.min_rect().width().max(layout.viewport.x);
+                        let side = ((content_width - layout.viewport.x) * 0.5).max(0.0);
+                        let (rect, response) = ui
+                            .horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.add_space(side);
+                                ui.allocate_exact_size(layout.viewport, egui::Sense::drag())
+                            })
+                            .inner;
+                        let drag = response.drag_delta();
+                        if drag != egui::Vec2::ZERO {
+                            viewer.pan = clamp_pan(viewer.pan + drag, layout.size, layout.viewport);
+                        }
+                        if response.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        }
+                        response.on_hover_cursor(egui::CursorIcon::Grab);
+                        viewer.image_rect = Some(rect);
+
+                        let image_rect = egui::Rect::from_min_size(
+                            rect.min + layout.offset(viewer.pan),
+                            layout.size,
+                        );
+                        let clip = ui.clip_rect();
+                        ui.set_clip_rect(clip.intersect(rect));
+                        egui::Image::new(egui::load::SizedTexture::new(texture.id(), layout.size))
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .paint_at(ui, image_rect);
+                        ui.set_clip_rect(clip);
                     } else if let Some(placeholder) = placeholder {
                         ui.add_space(24.0);
                         ui.weak(placeholder);
@@ -281,24 +376,47 @@ impl App {
     }
 }
 
-fn center_image(
-    ui: &mut egui::Ui,
-    texture_id: egui::TextureId,
+fn fit_scale(natural: egui::Vec2, available: egui::Vec2) -> f32 {
+    (available.x / natural.x)
+        .min(available.y / natural.y)
+        .min(3.0)
+}
+
+struct ImageLayout {
     size: egui::Vec2,
-) -> egui::Response {
-    let content_width = ui.min_rect().width().max(size.x);
-    let side = ((content_width - size.x) * 0.5).max(0.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.add_space(side);
-        let response = ui.add(
-            egui::Image::new(egui::load::SizedTexture::new(texture_id, size))
-                .corner_radius(egui::CornerRadius::same(6)),
-        );
-        ui.add_space(side);
-        response
-    })
-    .inner
+    viewport: egui::Vec2,
+    pan: egui::Vec2,
+}
+
+impl ImageLayout {
+    fn offset(&self, pan: egui::Vec2) -> egui::Vec2 {
+        (self.viewport - self.size) * 0.5 + pan
+    }
+}
+
+fn image_layout(
+    natural: egui::Vec2,
+    available: egui::Vec2,
+    zoom: f32,
+    pan: egui::Vec2,
+) -> ImageLayout {
+    let size = natural * (fit_scale(natural, available) * zoom);
+    let viewport = egui::vec2(size.x.min(available.x), size.y.min(available.y));
+    ImageLayout {
+        size,
+        viewport,
+        pan: clamp_pan(pan, size, viewport),
+    }
+}
+
+fn clamp_pan(pan: egui::Vec2, size: egui::Vec2, viewport: egui::Vec2) -> egui::Vec2 {
+    let slack = ((size - viewport) * 0.5).max(egui::Vec2::ZERO);
+    pan.clamp(-slack, slack)
+}
+
+fn zoom_about_center(zoom: f32, pan: egui::Vec2, factor: f32) -> (f32, egui::Vec2) {
+    let next = (zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    (next, pan * (next / zoom))
 }
 
 async fn load_clipboard_image(api: &ApiClient, file_id: &str) -> Result<DecodedImage, ApiError> {
@@ -386,7 +504,6 @@ pub(super) fn attachment_size(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::TestContextExt;
 
     fn assert_size(actual: egui::Vec2, expected: egui::Vec2) {
         assert!(
@@ -418,37 +535,73 @@ mod tests {
     }
 
     #[test]
-    fn image_is_centered_in_the_dialog_width() {
-        let ctx = egui::Context::default();
-        let texture = ctx.load_texture(
-            "centering-test",
-            egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
-            egui::TextureOptions::LINEAR,
+    fn zoom_keeps_the_image_centered_in_the_viewport() {
+        let natural = egui::vec2(1000.0, 500.0);
+        let available = egui::vec2(400.0, 400.0);
+        let layout = image_layout(natural, available, 2.0, egui::Vec2::ZERO);
+        assert_size(layout.size, egui::vec2(800.0, 400.0));
+        assert_size(layout.viewport, egui::vec2(400.0, 400.0));
+        assert_size(layout.offset(layout.pan), egui::vec2(-200.0, 0.0));
+        assert_size(
+            layout.offset(layout.pan) + layout.size * 0.5,
+            layout.viewport * 0.5,
         );
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            ..Default::default()
-        };
-        let mut image_center = None;
-        let mut content_center = None;
-        ctx.run_test_ui(input, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.set_width(400.0);
-                ui.label("a header wider than the image");
-                let response = center_image(ui, texture.id(), egui::vec2(100.0, 60.0));
-                image_center = Some(response.rect.center().x);
-                content_center = Some(ui.min_rect().center().x);
-            });
-        });
-        let image_center = image_center.expect("image was drawn");
-        let content_center = content_center.expect("content was laid out");
-        assert!(
-            (image_center - content_center).abs() < 0.5,
-            "image center {image_center} != content center {content_center}"
+    }
+
+    #[test]
+    fn images_that_fit_are_centered_without_pan() {
+        let natural = egui::vec2(100.0, 60.0);
+        let available = egui::vec2(400.0, 400.0);
+        let layout = image_layout(natural, available, 1.0, egui::vec2(30.0, 40.0));
+        assert_size(layout.viewport, layout.size);
+        assert_size(layout.pan, egui::Vec2::ZERO);
+        assert_size(layout.offset(layout.pan), egui::Vec2::ZERO);
+    }
+
+    #[test]
+    fn pan_is_clamped_to_the_image_edges() {
+        let size = egui::vec2(800.0, 600.0);
+        let viewport = egui::vec2(400.0, 400.0);
+        assert_size(
+            clamp_pan(egui::vec2(1000.0, -1000.0), size, viewport),
+            egui::vec2(200.0, -100.0),
         );
+        assert_size(
+            clamp_pan(egui::vec2(0.0, 0.0), egui::vec2(300.0, 200.0), viewport),
+            egui::Vec2::ZERO,
+        );
+    }
+
+    #[test]
+    fn zoom_about_center_scales_the_pan_and_respects_limits() {
+        let (zoom, pan) = zoom_about_center(1.0, egui::vec2(20.0, -10.0), 2.0);
+        assert!((zoom - 2.0).abs() < 0.001);
+        assert_size(pan, egui::vec2(40.0, -20.0));
+        assert_eq!(
+            zoom_about_center(MAX_ZOOM, egui::Vec2::ZERO, 10.0).0,
+            MAX_ZOOM
+        );
+        assert_eq!(
+            zoom_about_center(MIN_ZOOM, egui::Vec2::ZERO, 0.1).0,
+            MIN_ZOOM
+        );
+    }
+
+    #[test]
+    fn zoomed_size_is_relative_to_the_fitted_size() {
+        let natural = egui::vec2(1000.0, 500.0);
+        let available = egui::vec2(400.0, 400.0);
+        let fit = fit_scale(natural, available);
+        assert!((fit - 0.4).abs() < 0.001);
+        assert_size(natural * (fit * 1.0), egui::vec2(400.0, 200.0));
+        assert_size(natural * (fit * 2.0), egui::vec2(800.0, 400.0));
+    }
+
+    #[test]
+    fn fit_scale_does_not_upscale_past_three_times() {
+        let natural = egui::vec2(10.0, 10.0);
+        let scale = fit_scale(natural, egui::vec2(400.0, 400.0));
+        assert!((scale - 3.0).abs() < 0.001);
     }
 
     #[test]
