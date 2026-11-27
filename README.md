@@ -22,7 +22,7 @@ Release packages are produced for x86_64 only.
 - Channels and conversations are sorted by the time of the last non-system top-level message. System notices (join/leave, presence-like membership events, and other `system_*` posts) and thread replies do not reorder the list.
 - Channel history in batches of 50 messages with loading of older ones.
 - Sending text messages, viewing threads and replying in them; send with Ctrl+Enter. A message with replies has an "N replies" button that opens the thread. Right-clicking a message opens a context menu with "Open thread" (which also opens a thread with no replies), "Edit message" for the author's own posts, "Copy message" (copies the full message text), and "Copy image" for attached images (a submenu when there are several). Editing reuses the bottom composer, keeps the channel or thread draft and attachments untouched, changes only the message text, and marks the message with "(edited)" next to the timestamp.
-- Message reactions: emoji chips under a message with their counts, with the user's own reactions highlighted; clicking a chip toggles that reaction, and "Add reaction" in the message context menu opens a searchable emoji picker with System and Custom tabs plus a row of recently used emoji. Recently used emoji are stored in Mattermost user preferences. The bundled system emoji set is Fluent Emoji (MIT); custom server emoji are loaded from the server and their images are cached like other attachments. Reactions are sent to the server and updated in real time. Emoji with skin-tone modifiers are shown as the base variant; country flag emoji are not part of the bundled set; unresolved names fall back to their shortcode.
+- Message reactions: emoji chips under a message with their counts, with the user's own reactions highlighted; clicking a chip toggles that reaction, and "Add reaction" in the message context menu opens a searchable, resizable emoji picker with System and Custom tabs plus a row of recently used emoji. The picker remembers its size between launches. Recently used emoji are stored in Mattermost user preferences. The bundled system emoji set is Fluent Emoji (MIT); custom server emoji are loaded from the server and their images are cached like other attachments. Reactions are sent to the server and updated in real time. Emoji with skin-tone modifiers are shown as the base variant; country flag emoji are not part of the bundled set; unresolved names fall back to their shortcode.
 - Emoji in message text: Unicode emoji and Mattermost shortcodes (`:smile:`, `:+1:`) are replaced with the same bundled images, and custom server emoji shortcodes render their server image. Code spans and blocks keep the literal text; shortcodes and emoji inside links or bare URLs are left alone. Unsupported sequences (country flags, ZWJ families) are left to the system font.
 - "Threads" filter: all threads the user follows in the selected team, with indicators for unread replies and mentions. Opening a thread shows a dedicated screen with the root message, replies, and a back-to-channel button; the root and replies share one scrollable history, so images and other attachments are shown at full message size, and the list loads page by page.
 - Real-time updates via the Mattermost WebSocket with reconnection and recovery of missed state.
@@ -97,6 +97,8 @@ team_id=abc123def456
 FontSize=12
 Theme=dark
 NavWidthPercent=21
+ReactionPickerWidth=400
+ReactionPickerHeight=520
 SendShortcut=ctrl_enter
 
 [Window]
@@ -110,6 +112,8 @@ Maximized=false
 The password and token are not stored in the file. Comments in the file are not preserved when the app saves. `team_id` is the ID of the last opened team; on the next sign-in it is selected automatically if the user is still a member of it, otherwise the first available team opens. `FontSize` is limited to the range `6`–`48`; `Theme` accepts `dark` or `light`. The window is saved on exit; on the next launch its size, position, and maximized state are restored.
 
 `NavWidthPercent` sets the width of the left panel as a percentage of the window width (allowed `5`–`65`). A new percentage is written when the panel width is changed with the mouse and applied on the next launch; resizing the window itself does not change the saved setting.
+
+`ReactionPickerWidth` and `ReactionPickerHeight` store the size in logical pixels of the "Add reaction" window (minimum `240`×`280`). The window can be resized by dragging its bottom-right corner; a new size is written when the drag ends and is restored on the next launch, clamped to the current screen.
 
 `SendShortcut` selects the key combination that sends a message: `enter`, `ctrl_enter` (the default), or `shift_enter`. The same combination also saves an edited message. With `enter`, Shift+Enter inserts a line break; with `ctrl_enter` or `shift_enter`, plain Enter does. The current shortcut is shown in the Send button tooltip.
 

@@ -16,6 +16,8 @@ const FONT_SIZE_KEY: &str = "FontSize";
 const THEME_KEY: &str = "Theme";
 const NAV_WIDTH_KEY: &str = "NavWidthPercent";
 const SEND_SHORTCUT_KEY: &str = "SendShortcut";
+const REACTION_PICKER_WIDTH_KEY: &str = "ReactionPickerWidth";
+const REACTION_PICKER_HEIGHT_KEY: &str = "ReactionPickerHeight";
 const WINDOW_SECTION: &str = "Window";
 const WIDTH_KEY: &str = "Width";
 const HEIGHT_KEY: &str = "Height";
@@ -28,6 +30,10 @@ pub const MAX_FONT_SIZE: f32 = 48.0;
 pub const MIN_PANEL_PERCENT: f32 = 5.0;
 pub const MAX_PANEL_PERCENT: f32 = 65.0;
 pub const DEFAULT_NAV_WIDTH_PERCENT: f32 = 21.0;
+pub const DEFAULT_REACTION_PICKER_WIDTH: f32 = 400.0;
+pub const DEFAULT_REACTION_PICKER_HEIGHT: f32 = 520.0;
+pub const MIN_REACTION_PICKER_WIDTH: f32 = 240.0;
+pub const MIN_REACTION_PICKER_HEIGHT: f32 = 280.0;
 const MIN_WINDOW_WIDTH: f32 = 320.0;
 const MIN_WINDOW_HEIGHT: f32 = 240.0;
 const MAX_WINDOW_SIZE: f32 = 20_000.0;
@@ -168,6 +174,8 @@ pub struct SettingsValues {
     pub font_size: f32,
     pub theme: Theme,
     pub nav_width_percent: f32,
+    pub reaction_picker_width: f32,
+    pub reaction_picker_height: f32,
     pub send_shortcut: SendShortcut,
     pub window: Option<WindowGeometry>,
 }
@@ -181,6 +189,8 @@ impl Default for SettingsValues {
             font_size: DEFAULT_FONT_SIZE,
             theme: Theme::Dark,
             nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,
+            reaction_picker_width: DEFAULT_REACTION_PICKER_WIDTH,
+            reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::CtrlEnter,
             window: None,
         }
@@ -329,6 +339,20 @@ impl SettingsStore {
         };
         let nav_width_percent =
             parse_panel_percent(&ini, NAV_WIDTH_KEY, DEFAULT_NAV_WIDTH_PERCENT, &mut warning);
+        let reaction_picker_width = parse_ui_size(
+            &ini,
+            REACTION_PICKER_WIDTH_KEY,
+            DEFAULT_REACTION_PICKER_WIDTH,
+            MIN_REACTION_PICKER_WIDTH,
+            &mut warning,
+        );
+        let reaction_picker_height = parse_ui_size(
+            &ini,
+            REACTION_PICKER_HEIGHT_KEY,
+            DEFAULT_REACTION_PICKER_HEIGHT,
+            MIN_REACTION_PICKER_HEIGHT,
+            &mut warning,
+        );
         let send_shortcut = match ini.get(UI_SECTION, SEND_SHORTCUT_KEY) {
             Some(value) => match SendShortcut::parse(&value) {
                 Some(shortcut) => shortcut,
@@ -351,6 +375,8 @@ impl SettingsStore {
             font_size: configured_font_size.unwrap_or(DEFAULT_FONT_SIZE),
             theme,
             nav_width_percent,
+            reaction_picker_width,
+            reaction_picker_height,
             send_shortcut,
             window,
         };
@@ -381,6 +407,16 @@ impl SettingsStore {
                 values.nav_width_percent,
                 DEFAULT_NAV_WIDTH_PERCENT,
             ),
+            reaction_picker_width: normalize_ui_size(
+                values.reaction_picker_width,
+                DEFAULT_REACTION_PICKER_WIDTH,
+                MIN_REACTION_PICKER_WIDTH,
+            ),
+            reaction_picker_height: normalize_ui_size(
+                values.reaction_picker_height,
+                DEFAULT_REACTION_PICKER_HEIGHT,
+                MIN_REACTION_PICKER_HEIGHT,
+            ),
             send_shortcut: values.send_shortcut,
             window: values.window.map(WindowGeometry::clamped),
         };
@@ -405,6 +441,16 @@ impl SettingsStore {
             UI_SECTION,
             NAV_WIDTH_KEY,
             Some(&format_percent(normalized.nav_width_percent)),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            REACTION_PICKER_WIDTH_KEY,
+            Some(&format_size(normalized.reaction_picker_width)),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            REACTION_PICKER_HEIGHT_KEY,
+            Some(&format_size(normalized.reaction_picker_height)),
         );
         updated_ini.setstr(
             UI_SECTION,
@@ -550,6 +596,37 @@ fn normalize_panel_percent(value: f32, default: f32) -> f32 {
     } else {
         default
     }
+}
+
+fn parse_ui_size(
+    ini: &Ini,
+    key: &str,
+    default: f32,
+    minimum: f32,
+    warning: &mut Option<String>,
+) -> f32 {
+    let Some(value) = ini.get(UI_SECTION, key) else {
+        return default;
+    };
+    match value.trim().parse::<f32>() {
+        Ok(size) if size.is_finite() && (minimum..=MAX_WINDOW_SIZE).contains(&size) => size,
+        _ => {
+            push_warning(warning, format!("Invalid [UI] {key}; using {default}"));
+            default
+        }
+    }
+}
+
+fn normalize_ui_size(value: f32, default: f32, minimum: f32) -> f32 {
+    if value.is_finite() {
+        (value.clamp(minimum, MAX_WINDOW_SIZE) * 10.0).round() / 10.0
+    } else {
+        default
+    }
+}
+
+fn format_size(value: f32) -> String {
+    ((value * 10.0).round() / 10.0).to_string()
 }
 
 fn format_percent(value: f32) -> String {
@@ -800,6 +877,8 @@ mod tests {
             font_size: 16.0,
             theme: Theme::Light,
             nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,
+            reaction_picker_width: DEFAULT_REACTION_PICKER_WIDTH,
+            reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::Enter,
             window: Some(WindowGeometry {
                 width: 1280.0,
@@ -908,6 +987,73 @@ mod tests {
         assert_eq!(loaded.values.nav_width_percent, DEFAULT_NAV_WIDTH_PERCENT);
         assert!(loaded.warning.is_some());
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn reaction_picker_size_round_trips() {
+        let path = test_path("picker-size.ini");
+        let mut store = SettingsStore::at_path(path.clone());
+        let mut saved = values("https://example.org", "user", DEFAULT_FONT_SIZE);
+        saved.reaction_picker_width = 333.3;
+        saved.reaction_picker_height = 444.4;
+        assert!(store.save(&saved).unwrap());
+
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert_eq!(loaded.values.reaction_picker_width, 333.3);
+        assert_eq!(loaded.values.reaction_picker_height, 444.4);
+        assert!(loaded.warning.is_none());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn invalid_reaction_picker_size_falls_back_to_defaults() {
+        let path = test_path("invalid-picker-size.ini");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "[UI]\nReactionPickerWidth = wide\nReactionPickerHeight = 10\n",
+        )
+        .unwrap();
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert_eq!(
+            loaded.values.reaction_picker_width,
+            DEFAULT_REACTION_PICKER_WIDTH
+        );
+        assert_eq!(
+            loaded.values.reaction_picker_height,
+            DEFAULT_REACTION_PICKER_HEIGHT
+        );
+        assert!(loaded.warning.is_some());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn reaction_picker_size_is_clamped_when_saving() {
+        assert_eq!(
+            normalize_ui_size(
+                100.0,
+                DEFAULT_REACTION_PICKER_WIDTH,
+                MIN_REACTION_PICKER_WIDTH
+            ),
+            MIN_REACTION_PICKER_WIDTH
+        );
+        assert_eq!(
+            normalize_ui_size(
+                100.0,
+                DEFAULT_REACTION_PICKER_HEIGHT,
+                MIN_REACTION_PICKER_HEIGHT
+            ),
+            MIN_REACTION_PICKER_HEIGHT
+        );
+        assert_eq!(
+            normalize_ui_size(
+                f32::NAN,
+                DEFAULT_REACTION_PICKER_WIDTH,
+                MIN_REACTION_PICKER_WIDTH
+            ),
+            DEFAULT_REACTION_PICKER_WIDTH
+        );
+        assert_eq!(format_size(333.34), "333.3");
     }
 
     #[test]
@@ -1094,6 +1240,8 @@ mod tests {
             font_size: DEFAULT_FONT_SIZE,
             theme: Theme::Dark,
             nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,
+            reaction_picker_width: DEFAULT_REACTION_PICKER_WIDTH,
+            reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::CtrlEnter,
             window: Some(WindowGeometry {
                 width: 100.0,
