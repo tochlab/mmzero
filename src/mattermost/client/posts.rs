@@ -50,14 +50,6 @@ impl ApiClient {
             .pop()
             .ok_or_else(|| ApiError::Internal("post was not returned".to_owned()))
     }
-    pub async fn posts_before(
-        &self,
-        channel_id: &str,
-        post_id: &str,
-    ) -> Result<Vec<Post>, ApiError> {
-        self.channel_posts_around(channel_id, "before", post_id)
-            .await
-    }
     pub async fn posts_after(
         &self,
         channel_id: &str,

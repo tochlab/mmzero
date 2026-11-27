@@ -21,6 +21,7 @@ mod emoji_loader;
 mod events;
 mod images;
 mod navigation;
+mod permalinks;
 mod profiles;
 mod reaction_picker;
 mod realtime;
@@ -54,6 +55,7 @@ struct RequestIds {
     create_chat: u64,
     directory: u64,
     edit_post: u64,
+    permalink: u64,
 }
 
 #[derive(Default)]
@@ -112,6 +114,10 @@ pub struct App {
     focus_login_password: bool,
     edit_post: Option<edit_post::EditPost>,
     pending_menu_action: Option<chrome::MenuAction>,
+    pending_permalink: Option<permalinks::PendingPermalink>,
+    pending_thread_focus: Option<permalinks::PendingThreadFocus>,
+    history_scroll_offset: Option<f32>,
+    thread_scroll_offset: Option<f32>,
     emoji_textures: crate::emoji::EmojiTextures,
     emoji_loader: std::sync::Arc<emoji_loader::EmojiImageLoader>,
     recent_emoji_save_due: Option<std::time::Instant>,
@@ -201,6 +207,10 @@ impl App {
             focus_login_password,
             edit_post: None,
             pending_menu_action: None,
+            pending_permalink: None,
+            pending_thread_focus: None,
+            history_scroll_offset: None,
+            thread_scroll_offset: None,
             emoji_textures: crate::emoji::EmojiTextures::default(),
             emoji_loader,
             recent_emoji_save_due: None,
@@ -270,6 +280,8 @@ impl eframe::App for App {
             });
         self.drain_events();
         self.settle_tasks();
+        self.run_pending_permalink();
+        self.run_pending_thread_focus();
         let (direct_unread, other_unread) = self.state.tray_unread_state();
         self.tray.set_unread(direct_unread, other_unread);
         if let Some(action) = self.state.take_pending_refresh_posts() {
@@ -354,7 +366,7 @@ impl eframe::App for App {
             _ => {}
         }
         self.start_queued_image_loads();
-        block_disallowed_open_urls(&ctx);
+        self.handle_message_links(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

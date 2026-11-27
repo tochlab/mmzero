@@ -6,6 +6,7 @@ pub const UNKNOWN_USER: &str = "Unknown user";
 mod client;
 mod error;
 mod models;
+mod permalink;
 mod realtime;
 
 pub use client::{ApiClient, FileVariant, normalize_server_url};
@@ -15,6 +16,7 @@ pub use models::{
     PostsPage, Reaction, RecentEmoji, Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserPresence,
     UserProfile, UserThread,
 };
+pub use permalink::{MessagePermalink, parse_message_permalink};
 pub use realtime::{RealtimeEvent, parse_realtime_event};
 
 #[cfg(test)]

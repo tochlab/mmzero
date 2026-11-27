@@ -490,18 +490,8 @@ impl App {
                 if target_id != post_id {
                     target = api.post(&target_id).await?;
                 }
-                let (older, newer) = tokio::join!(
-                    api.posts_before(&channel_id, &target_id),
-                    api.posts_after(&channel_id, &target_id)
-                );
-                Ok((
-                    target_id,
-                    PostWindow {
-                        target,
-                        older: older?,
-                        newer: newer?,
-                    },
-                ))
+                let newer = api.posts_after(&channel_id, &target_id).await?;
+                Ok((target_id, PostWindow { target, newer }))
             }
             .await;
             let (target_id, result) = match result {
@@ -836,6 +826,10 @@ impl App {
         self.edit_post = None;
         self.requests.edit_post = self.requests.edit_post.wrapping_add(1);
         self.pending_menu_action = None;
+        self.pending_permalink = None;
+        self.pending_thread_focus = None;
+        self.history_scroll_offset = None;
+        self.thread_scroll_offset = None;
         self.overlays.settings_open = false;
         self.overlays.about_open = false;
         self.overlays.thread_menu = None;

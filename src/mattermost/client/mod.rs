@@ -403,6 +403,16 @@ impl ApiClient {
             .map(|request| request.timeout(self.timeouts.request))
     }
 
+    pub fn site_base(&self) -> Url {
+        let mut base = self.api_base.clone();
+        let path = base.path().trim_end_matches('/').to_owned();
+        let path = path.strip_suffix("/api/v4").unwrap_or(&path).to_owned();
+        base.set_path(if path.is_empty() { "/" } else { &path });
+        base.set_query(None);
+        base.set_fragment(None);
+        base
+    }
+
     fn endpoint(&self, path: &str) -> Result<Url, ApiError> {
         self.api_base
             .join(path)

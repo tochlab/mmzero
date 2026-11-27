@@ -57,15 +57,15 @@ impl AppState {
         }
         match result {
             Ok(window) => {
-                let older_count = window.older.len();
-                let mut posts = window.older;
+                let target_id = window.target.id.to_string();
+                let mut newer = window.newer;
+                newer.retain(|post| post.id != target_id);
+                enforce_text_budget(&mut newer, MAX_HISTORY_TEXT_BYTES);
+                let mut posts = Vec::with_capacity(newer.len() + 1);
                 posts.push(window.target);
-                posts.extend(window.newer);
-                posts.sort_by_key(|post| post.create_at);
-                posts.dedup_by(|left, right| left.id == right.id);
-                enforce_text_budget(&mut posts, MAX_HISTORY_TEXT_BYTES);
+                posts.extend(newer);
                 self.posts.posts = posts;
-                self.posts.can_load_older = older_count >= PAGE_SIZE;
+                self.posts.can_load_older = true;
                 self.posts.latest_loaded = false;
                 self.posts.viewing_latest_messages = false;
                 self.posts.jump_to_latest = false;

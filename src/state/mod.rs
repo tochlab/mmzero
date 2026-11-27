@@ -71,7 +71,6 @@ pub struct PostsState {
 
 pub struct PostWindow {
     pub target: Post,
-    pub older: Vec<Post>,
     pub newer: Vec<Post>,
 }
 
@@ -100,6 +99,7 @@ pub struct ThreadState {
     pub thread_viewing_latest: bool,
     pub thread_jump_to_latest: bool,
     pub thread_scroll_anchor_post_id: Option<String>,
+    pub thread_focus_post_id: Option<String>,
     pub thread_root_post: Option<Post>,
     pub thread_channel_id: Option<String>,
     pub thread_last_reply_at: i64,
@@ -117,6 +117,7 @@ impl Default for ThreadState {
             thread_viewing_latest: true,
             thread_jump_to_latest: false,
             thread_scroll_anchor_post_id: None,
+            thread_focus_post_id: None,
             thread_root_post: None,
             thread_channel_id: None,
             thread_last_reply_at: 0,
@@ -671,6 +672,7 @@ impl AppState {
         self.thread.can_load_older_thread = false;
         self.thread.thread_viewing_latest = true;
         self.thread.thread_jump_to_latest = true;
+        self.thread.thread_focus_post_id = None;
         self.thread.thread_draft.clear();
     }
 
@@ -688,6 +690,7 @@ impl AppState {
         self.thread.can_load_older_thread = false;
         self.thread.thread_viewing_latest = true;
         self.thread.thread_jump_to_latest = true;
+        self.thread.thread_focus_post_id = None;
         self.thread.thread_draft.clear();
 
         self.threads.thread_last_read_at.remove(&thread.id);
@@ -712,6 +715,7 @@ impl AppState {
         self.thread.can_load_older_thread = false;
         self.thread.thread_viewing_latest = true;
         self.thread.thread_jump_to_latest = true;
+        self.thread.thread_focus_post_id = None;
         self.thread.thread_draft.clear();
 
         self.threads.thread_last_read_at.remove(&root_id);
@@ -740,6 +744,10 @@ impl AppState {
 
     pub fn posts_loading(&self) -> bool {
         self.pending(OperationKind::Posts) > 0 || self.pending(OperationKind::OlderPosts) > 0
+    }
+
+    pub fn channels_loading(&self) -> bool {
+        self.pending(OperationKind::Channels) > 0
     }
 
     pub fn thread_loading(&self) -> bool {

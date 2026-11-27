@@ -539,7 +539,7 @@ fn successful_mute_clears_message_badges_and_refreshes_unread_state() {
     assert!(actions.contains(&Action::RefreshThreads));
 }
 #[test]
-fn jumping_to_a_post_loads_a_window_and_focuses_the_target() {
+fn jumping_to_a_post_puts_the_target_first_and_focuses_it() {
     let mut state = state_with_channels();
     state.selected_channel = Some("a".to_owned());
     let (data_generation, jump_generation) = state.begin_jump_to_post("a").unwrap();
@@ -550,7 +550,6 @@ fn jumping_to_a_post_loads_a_window_and_focuses_the_target() {
         "target",
         Ok(PostWindow {
             target: post("target", "a", 20),
-            older: vec![post("old", "a", 10)],
             newer: vec![post("new", "a", 30)],
         }),
     );
@@ -562,11 +561,12 @@ fn jumping_to_a_post_loads_a_window_and_focuses_the_target() {
             .iter()
             .map(|post| post.id.as_str())
             .collect::<Vec<_>>(),
-        vec!["old", "target", "new"]
+        vec!["target", "new"]
     );
     assert!(!state.posts.latest_loaded);
     assert!(!state.posts.viewing_latest_messages);
     assert!(!state.posts.jump_to_latest);
+    assert!(state.posts.can_load_older);
     assert_eq!(state.posts.focus_post_id.as_deref(), Some("target"));
     assert_eq!(state.posts.scroll_anchor_post_id.as_deref(), Some("target"));
 }
@@ -582,7 +582,6 @@ fn stale_jump_results_do_not_replace_the_visible_history() {
         "target",
         Ok(PostWindow {
             target: post("target", "a", 20),
-            older: Vec::new(),
             newer: Vec::new(),
         }),
     );
@@ -625,7 +624,6 @@ fn a_second_jump_invalidates_the_first_result() {
         post_id: "target".to_owned(),
         result: Ok(PostWindow {
             target: post("target", "a", 20),
-            older: Vec::new(),
             newer: Vec::new(),
         }),
     });
@@ -2855,4 +2853,14 @@ fn reactions_and_reply_counts_stay_in_sync_across_post_copies() {
     );
     assert_eq!(state.pinned.posts[0].reply_count, 0);
     assert_eq!(state.threads.threads[0].post.reply_count, 0);
+}
+
+#[test]
+fn channels_loading_tracks_the_channels_operation() {
+    let mut state = state_with_channels();
+    assert!(!state.channels_loading());
+    state.begin_operation(OperationKind::Channels);
+    assert!(state.channels_loading());
+    state.finish_operation(OperationKind::Channels);
+    assert!(!state.channels_loading());
 }

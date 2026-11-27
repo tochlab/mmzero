@@ -193,6 +193,23 @@ fn preserves_reverse_proxy_path() {
     );
 }
 #[test]
+fn site_base_strips_the_api_path_and_keeps_reverse_proxy_paths() {
+    for (input, expected) in [
+        ("https://chat.example.org", "https://chat.example.org/"),
+        (
+            "https://example.org/mattermost/",
+            "https://example.org/mattermost",
+        ),
+        (
+            "https://chat.example.org/api/v4",
+            "https://chat.example.org/",
+        ),
+    ] {
+        let client = ApiClient::new(input).unwrap();
+        assert_eq!(client.site_base().as_str(), expected, "{input}");
+    }
+}
+#[test]
 fn does_not_duplicate_api_path() {
     let client = ApiClient::new("https://chat.example.org/api/v4").unwrap();
     assert_eq!(client.api_base.as_str(), "https://chat.example.org/api/v4/");

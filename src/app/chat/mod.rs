@@ -29,7 +29,8 @@ mod profile;
 
 use self::menu::thread_context_menu;
 use self::message::{
-    CardCaches, CardContext, draw_or_cull_card, message_card, pinned_message_card,
+    CardCaches, CardContext, draw_focus_border, draw_or_cull_card, message_card,
+    pinned_message_card,
 };
 pub(super) use self::profile::show_profile_card;
 
@@ -272,6 +273,24 @@ fn menu_matches_view(
 ) -> bool {
     active_channel == Some(menu.channel_id.as_str())
         && active_thread == menu.view_thread_id.as_deref()
+}
+
+fn focus_cleared_by_scroll(
+    scroll_anchor: bool,
+    key_scrolled: bool,
+    pointer_over_history: bool,
+    scroll_delta: f32,
+    previous_offset: Option<f32>,
+    offset: f32,
+    pointer_down: bool,
+) -> bool {
+    if scroll_anchor {
+        return false;
+    }
+    if key_scrolled || (pointer_over_history && scroll_delta != 0.0) {
+        return true;
+    }
+    pointer_down && previous_offset.is_some_and(|previous| (previous - offset).abs() > 0.5)
 }
 
 #[derive(Default)]
@@ -631,12 +650,7 @@ impl App {
                                     })
                                     .response;
                                 if focused {
-                                    ui.painter().rect_stroke(
-                                        card.rect.expand(1.0),
-                                        egui::CornerRadius::same(10),
-                                        ui.visuals().selection.stroke,
-                                        egui::StrokeKind::Inside,
-                                    );
+                                    draw_focus_border(ui, card.rect);
                                 }
                                 ui.horizontal(|ui| {
                                     ui.with_layout(
@@ -728,6 +742,10 @@ impl App {
         let mut jump_to_latest = false;
         let mut actions = MessageActions::default();
         let scroll_anchor = self.state.thread.thread_scroll_anchor_post_id.clone();
+        let focus_post_id = self.state.thread.thread_focus_post_id.clone();
+        let previous_offset = self.thread_scroll_offset;
+        let mut thread_offset = None;
+        let mut clear_focus = false;
 
         let esc_pressed = !self.overlays.profile_card.is_some()
             && self.edit_post.is_none()
@@ -790,6 +808,8 @@ impl App {
 
             let area = ui.available_rect_before_wrap();
             let key_scrolled = ui::keyboard_scroll_in(ui, area, area.height());
+            let pointer_over_history = ui.rect_contains_pointer(area);
+            let scroll_delta = ui.input(|input| input.smooth_scroll_delta());
             let output = egui::ScrollArea::vertical()
                 .id_salt(("thread-history", root_id.as_str()))
                 .auto_shrink([false, false])
@@ -810,8 +830,17 @@ impl App {
                     );
                     if let Some(root) = root_post.as_ref() {
                         let own = current_user_id.as_deref() == Some(root.user_id.as_str());
-                        let action = message_card(ui, root, false, own, &mut card_context);
-                        actions.record(action, &root.id, reply_channel.as_deref(), Some(&root_id));
+                        let rendered =
+                            ui.scope(|ui| message_card(ui, root, false, own, &mut card_context));
+                        if focus_post_id.as_deref() == Some(root.id.as_str()) {
+                            draw_focus_border(ui, rendered.response.rect);
+                        }
+                        actions.record(
+                            rendered.inner,
+                            &root.id,
+                            reply_channel.as_deref(),
+                            Some(&root_id),
+                        );
                         ui.add_space(6.0);
                     } else {
                         ui.label("The original message is not in the loaded history");
@@ -833,7 +862,7 @@ impl App {
                             false,
                             own,
                             &mut card_context,
-                            false,
+                            focus_post_id.as_deref() == Some(post.id.as_str()),
                             scroll_anchor.as_deref() == Some(post.id.as_str()),
                         );
                         actions.record(action, &post.id, reply_channel.as_deref(), Some(&root_id));
@@ -845,9 +874,26 @@ impl App {
                         );
                     }
                 });
+            let offset = output.state.clamped_offset().y;
+            clear_focus = focus_cleared_by_scroll(
+                scroll_anchor.is_some(),
+                key_scrolled,
+                pointer_over_history,
+                scroll_delta.y,
+                previous_offset,
+                offset,
+                ui.input(|input| input.pointer.any_down()),
+            );
+            thread_offset = Some(offset);
             reached_latest = output.state.clamped_offset().y + output.inner_rect.height()
                 >= output.content_size.y - 12.0;
         });
+        if let Some(offset) = thread_offset {
+            self.thread_scroll_offset = Some(offset);
+        }
+        if clear_focus {
+            self.state.thread.thread_focus_post_id = None;
+        }
         self.state.thread.thread_scroll_anchor_post_id = None;
 
         if close || esc_pressed {
@@ -924,6 +970,9 @@ impl App {
         let mut reload_latest = false;
         let mut toggle_pinned = false;
         let mut reached_latest = false;
+        let mut history_offset = None;
+        let mut clear_focus = false;
+        let previous_offset = self.history_scroll_offset;
 
         let label = channel_id
             .as_deref()
@@ -1024,6 +1073,8 @@ impl App {
 
             let area = ui.available_rect_before_wrap();
             let key_scrolled = ui::keyboard_scroll_in(ui, area, area.height());
+            let pointer_over_history = ui.rect_contains_pointer(area);
+            let scroll_delta = ui.input(|input| input.smooth_scroll_delta());
             let output = egui::ScrollArea::vertical()
                 .id_salt(("channel-message-history", channel_id))
                 .auto_shrink([false, false])
@@ -1111,9 +1162,26 @@ impl App {
                         );
                     }
                 });
+            let offset = output.state.clamped_offset().y;
+            clear_focus = focus_cleared_by_scroll(
+                scroll_anchor.is_some(),
+                key_scrolled,
+                pointer_over_history,
+                scroll_delta.y,
+                previous_offset,
+                offset,
+                ui.input(|input| input.pointer.any_down()),
+            );
+            history_offset = Some(offset);
             reached_latest = output.state.clamped_offset().y + output.inner_rect.height()
                 >= output.content_size.y - 12.0;
         });
+        if let Some(offset) = history_offset {
+            self.history_scroll_offset = Some(offset);
+        }
+        if clear_focus {
+            self.state.posts.focus_post_id = None;
+        }
         self.state.posts.scroll_anchor_post_id = None;
 
         if let Some(channel_id) = channel_id.clone()

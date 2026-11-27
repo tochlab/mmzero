@@ -399,6 +399,16 @@ pub(super) struct CardContext<'a, 'b> {
     pub(super) load_images: bool,
 }
 
+pub(super) fn draw_focus_border(ui: &egui::Ui, rect: egui::Rect) {
+    let stroke = ui.visuals().selection.stroke;
+    ui.painter().rect_stroke(
+        rect.expand(1.5),
+        egui::CornerRadius::same(11),
+        egui::Stroke::new(stroke.width.max(2.0), stroke.color),
+        egui::StrokeKind::Inside,
+    );
+}
+
 pub(super) fn draw_or_cull_card(
     ui: &mut egui::Ui,
     post: &Post,
@@ -431,12 +441,7 @@ pub(super) fn draw_or_cull_card(
     #[cfg(test)]
     crate::app::chat::cull_stats::drawn_add();
     if focused {
-        ui.painter().rect_stroke(
-            rendered.response.rect.expand(1.0),
-            egui::CornerRadius::same(10),
-            ui.visuals().selection.stroke,
-            egui::StrokeKind::Inside,
-        );
+        draw_focus_border(ui, rendered.response.rect);
     }
     context
         .caches

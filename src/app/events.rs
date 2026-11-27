@@ -64,6 +64,11 @@ pub(super) enum AppEvent {
         post_id: String,
         result: Result<Post, ApiError>,
     },
+    PermalinkResolved {
+        request_id: u64,
+        target: crate::mattermost::MessagePermalink,
+        result: Result<Post, ApiError>,
+    },
 }
 
 pub(super) enum IncomingEvent {
@@ -128,6 +133,7 @@ pub(super) enum TaskKind {
     UserDirectory,
     Pinned,
     JumpPost,
+    Permalink,
     CustomEmoji,
     CopyImage,
     RecentEmojiLoad,
@@ -265,6 +271,8 @@ impl App {
         }
         self.recover_edit_after_event_overflow();
         self.images.abandon_pending();
+        self.pending_permalink = None;
+        self.pending_thread_focus = None;
         self.state.set_error_status(
             "Some realtime updates could not be delivered; reloading the current view",
         );
@@ -344,6 +352,36 @@ impl App {
                     ..
                 } => Some((channel_id.clone(), *create_at)),
                 _ => None,
+            };
+            let channels_loaded = matches!(
+                &event,
+                UiEvent::ChannelsLoaded {
+                    generation,
+                    result: Ok(_),
+                } if *generation == self.state.data_generation
+            );
+            let channels_failed = matches!(
+                &event,
+                UiEvent::ChannelsLoaded {
+                    generation,
+                    result: Err(_),
+                } if *generation == self.state.data_generation
+            );
+            let thread_page_failed = match &event {
+                UiEvent::ThreadLoaded {
+                    generation,
+                    root_id,
+                    result: Err(_),
+                }
+                | UiEvent::OlderThreadLoaded {
+                    generation,
+                    root_id,
+                    result: Err(_),
+                } => {
+                    *generation == self.state.thread.thread_generation
+                        && self.state.thread.selected_thread.as_deref() == Some(root_id)
+                }
+                _ => false,
             };
 
             match &event {
@@ -455,6 +493,15 @@ impl App {
                 self.emoji_loader.set_api(self.state.api.clone());
             }
             self.handle_actions(actions);
+            if channels_loaded {
+                self.open_pending_permalink_after_load();
+            }
+            if channels_failed {
+                self.pending_permalink = None;
+            }
+            if thread_page_failed {
+                self.pending_thread_focus = None;
+            }
         }
         if processed > 0 {
             self.retain_known_previews();
@@ -605,6 +652,11 @@ impl App {
                 post_id,
                 result,
             } => self.finish_post_edit(request_id, post_id, result),
+            AppEvent::PermalinkResolved {
+                request_id,
+                target,
+                result,
+            } => self.complete_permalink(request_id, target, result),
         }
     }
 

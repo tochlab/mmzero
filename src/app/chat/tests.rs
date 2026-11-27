@@ -1668,3 +1668,76 @@ fn height_cache_invalidates_on_message_and_layout_change() {
     heights.prepare(401.0, 14.0, 1.0);
     assert_eq!(heights.get("p", 1), None);
 }
+
+#[test]
+fn the_jump_focus_ignores_the_initial_anchor_scroll() {
+    assert!(!focus_cleared_by_scroll(
+        true,
+        false,
+        true,
+        20.0,
+        Some(0.0),
+        20.0,
+        true
+    ));
+}
+
+#[test]
+fn the_jump_focus_clears_on_the_first_user_scroll() {
+    assert!(focus_cleared_by_scroll(
+        false,
+        false,
+        true,
+        1.0,
+        Some(0.0),
+        0.0,
+        false
+    ));
+    assert!(focus_cleared_by_scroll(
+        false, true, false, 0.0, None, 0.0, false
+    ));
+    assert!(focus_cleared_by_scroll(
+        false,
+        false,
+        true,
+        0.0,
+        Some(0.0),
+        5.0,
+        true
+    ));
+    assert!(!focus_cleared_by_scroll(
+        false,
+        false,
+        false,
+        5.0,
+        Some(0.0),
+        0.0,
+        true
+    ));
+}
+
+fn has_visible_stroke(shape: &egui::epaint::Shape) -> bool {
+    match shape {
+        egui::epaint::Shape::Rect(rect) => rect.stroke.width >= 2.0,
+        egui::epaint::Shape::Vec(shapes) => shapes.iter().any(has_visible_stroke),
+        _ => false,
+    }
+}
+
+#[test]
+fn the_focused_message_border_is_thick_enough_to_see() {
+    let ctx = egui::Context::default();
+    let output = ctx.run_test_ui(raw_input(Vec::new()), |ui| {
+        draw_focus_border(
+            ui,
+            egui::Rect::from_min_size(egui::pos2(4.0, 4.0), egui::vec2(200.0, 50.0)),
+        );
+    });
+    assert!(
+        output
+            .shapes
+            .iter()
+            .any(|clipped| has_visible_stroke(&clipped.shape)),
+        "the focus border must be drawn with a visible stroke"
+    );
+}
