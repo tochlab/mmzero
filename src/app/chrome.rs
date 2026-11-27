@@ -7,6 +7,9 @@ use crate::ui;
 
 use super::App;
 
+const UI_ICON_FONT: &[u8] = include_bytes!("../../assets/icons/ui-icons.ttf");
+const UI_ICON_FONT_NAME: &str = "mmzero-ui-icons";
+
 #[derive(Clone, Copy)]
 pub(super) enum MenuAction {
     Settings,
@@ -350,6 +353,31 @@ pub(super) fn install_navigation_fonts(ctx: &egui::Context) {
     });
 }
 
+pub(super) fn install_ui_icon_font(ctx: &egui::Context) {
+    ctx.set_fonts(ui_icon_font_definitions());
+}
+
+fn ui_icon_font_definitions() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        UI_ICON_FONT_NAME.to_owned(),
+        std::sync::Arc::new(
+            egui::FontData::from_static(UI_ICON_FONT).tweak(egui::FontTweak {
+                scale: 0.9,
+                ..Default::default()
+            }),
+        ),
+    );
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .push(UI_ICON_FONT_NAME.to_owned());
+    }
+    fonts
+}
+
 pub(super) fn apply_font_size(ctx: &egui::Context, size: f32) {
     if !size.is_finite() {
         return;
@@ -444,6 +472,18 @@ mod tests {
         assert!(!has_unsupported_scheme("https://chat.example.org"));
         assert!(!has_unsupported_scheme("chat.example.org"));
         assert!(!has_unsupported_scheme(""));
+    }
+
+    #[test]
+    fn bundled_ui_icon_font_covers_the_menu_and_code_copy_glyphs() {
+        let font_id = egui::FontId::proportional(14.0);
+        let options = egui::epaint::text::TextOptions::default();
+        let mut fonts = egui::epaint::text::Fonts::new(options, ui_icon_font_definitions());
+        assert!(fonts.has_glyphs(&font_id, "☰🗐✔"));
+
+        let mut default_fonts =
+            egui::epaint::text::Fonts::new(options, egui::FontDefinitions::default());
+        assert!(!default_fonts.has_glyph(&font_id, '🗐'));
     }
 
     #[test]

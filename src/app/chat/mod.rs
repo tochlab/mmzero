@@ -44,6 +44,7 @@ enum MessageAction {
         pos: egui::Pos2,
         copy_text: Option<String>,
         links: Vec<String>,
+        images: Vec<FileAttachment>,
         message: String,
         can_open_thread: bool,
         can_edit: bool,
@@ -99,6 +100,7 @@ impl MessageActions {
                 pos,
                 copy_text,
                 links,
+                images,
                 message,
                 can_open_thread,
                 can_edit,
@@ -111,6 +113,7 @@ impl MessageActions {
                         view_thread_id: view_thread_id.map(str::to_owned),
                         copy_text,
                         links,
+                        images,
                         message,
                         can_open_thread,
                         can_edit,
@@ -155,6 +158,8 @@ pub(super) struct ThreadMenu {
 
     links: Vec<String>,
 
+    images: Vec<FileAttachment>,
+
     message: String,
 
     can_open_thread: bool,
@@ -173,6 +178,7 @@ enum ThreadMenuAction {
         message: String,
     },
     AddReaction(String),
+    CopyImage(FileAttachment),
     SetPinned {
         channel_id: String,
         post_id: String,
@@ -1210,6 +1216,9 @@ impl App {
             }
             Some(ThreadMenuAction::AddReaction(post_id)) => {
                 self.open_emoji_picker(post_id);
+            }
+            Some(ThreadMenuAction::CopyImage(file)) => {
+                self.start_copy_image(file);
             }
             Some(ThreadMenuAction::SetPinned {
                 channel_id,

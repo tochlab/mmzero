@@ -181,6 +181,13 @@ fn message_card_view(
                 pos,
                 copy_text,
                 links: context_links,
+                images: post
+                    .metadata
+                    .files
+                    .iter()
+                    .filter(|file| file.is_displayable_image())
+                    .cloned()
+                    .collect(),
                 message: post.message.to_string(),
                 can_open_thread: opens_thread,
                 can_edit,

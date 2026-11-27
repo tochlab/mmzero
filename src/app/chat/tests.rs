@@ -932,6 +932,7 @@ fn right_clicking_the_message_text_requests_the_thread_menu() {
             pos,
             copy_text: None,
             links: Vec::new(),
+            images: Vec::new(),
             message: "Hello".to_owned(),
             can_open_thread: true,
             can_edit: false,
@@ -974,6 +975,7 @@ fn right_click_without_selection_or_link_offers_copy_message_for_replies() {
             pos,
             copy_text: None,
             links: Vec::new(),
+            images: Vec::new(),
             message: "Hello".to_owned(),
             can_open_thread: false,
             can_edit: false,
@@ -998,12 +1000,37 @@ fn right_clicking_a_hyperlink_requests_a_link_copy_menu() {
             pos,
             copy_text: None,
             links: vec!["https://example.com/docs".to_owned()],
+            images: Vec::new(),
             message: "[Docs](https://example.com/docs)".to_owned(),
             can_open_thread: false,
             can_edit: false,
             pinned: false,
         }
     );
+}
+
+#[test]
+fn right_clicking_a_message_with_images_carries_them_for_copying() {
+    let ctx = egui::Context::default();
+    let mut post = sample_post(0);
+    post.metadata.files = vec![
+        sample_image(),
+        FileAttachment {
+            id: "file-2".to_owned(),
+            name: "notes.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            ..FileAttachment::default()
+        },
+    ];
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+    let pos = text_rect(&texts, "Hello").center();
+    message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
+    message_frame(&ctx, &post, true, vec![secondary(pos, true)]);
+    let (_, action, _) = message_frame(&ctx, &post, true, vec![secondary(pos, false)]);
+    let MessageAction::ShowThreadMenu { images, .. } = action else {
+        panic!("expected a message context menu");
+    };
+    assert_eq!(images, vec![sample_image()]);
 }
 
 #[test]
@@ -1027,6 +1054,7 @@ fn right_click_after_selecting_text_carries_only_that_selection() {
             pos: to,
             copy_text: Some("Hello".to_owned()),
             links: Vec::new(),
+            images: Vec::new(),
             message: "Hello".to_owned(),
             can_open_thread: false,
             can_edit: false,
@@ -1065,6 +1093,17 @@ fn the_reply_count_button_opens_the_thread() {
     assert_eq!(action, MessageAction::OpenThread);
 }
 
+fn sample_image() -> FileAttachment {
+    FileAttachment {
+        id: "file-1".to_owned(),
+        name: "photo.png".to_owned(),
+        mime_type: "image/png".to_owned(),
+        width: 640,
+        height: 480,
+        ..FileAttachment::default()
+    }
+}
+
 fn sample_menu() -> Option<ThreadMenu> {
     Some(ThreadMenu {
         post_id: "post-1".to_owned(),
@@ -1072,6 +1111,7 @@ fn sample_menu() -> Option<ThreadMenu> {
         view_thread_id: None,
         copy_text: Some("Hello".to_owned()),
         links: Vec::new(),
+        images: Vec::new(),
         message: "Hello".to_owned(),
         can_open_thread: true,
         can_edit: true,
@@ -1281,6 +1321,31 @@ fn the_message_menu_copies_only_the_selected_text() {
     assert!(opened.is_none(), "copying must not open the thread");
     assert_eq!(copied.as_deref(), Some("Hello"));
     assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
+fn the_message_menu_copies_a_single_image() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    menu.as_mut().unwrap().images = vec![sample_image()];
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Copy image"), "{texts:?}");
+
+    let center = text_rect(&texts, "Copy image").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, action, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert_eq!(action, Some(ThreadMenuAction::CopyImage(sample_image())));
+    assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
+fn the_message_menu_hides_image_copying_without_images() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    let texts = open_menu(&ctx, &mut menu);
+
+    assert!(!has_text(&texts, "Copy image"), "{texts:?}");
 }
 
 #[test]

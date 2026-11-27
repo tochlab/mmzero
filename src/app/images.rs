@@ -1,14 +1,14 @@
 use eframe::egui;
 
 use crate::images::{
-    DecodedImage, ImageKey, ImageSlot, MAX_ORIGINAL_TEXTURE_SIDE, avatar_decode_side, decode_image,
-    emoji_decode_side, fit_attachment_size, preview_decode_side,
+    DecodedImage, ImageKey, ImageSlot, MAX_CLIPBOARD_IMAGE_SIDE, MAX_ORIGINAL_TEXTURE_SIDE,
+    avatar_decode_side, decode_image, emoji_decode_side, fit_attachment_size, preview_decode_side,
 };
 use crate::mattermost::{ApiClient, ApiError, FileAttachment, FileVariant};
 use crate::state::Action;
 
 use super::App;
-use super::events::AppEvent;
+use super::events::{AppEvent, TaskKind};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OriginalState {
@@ -115,6 +115,40 @@ impl App {
                     self.handle_action(Action::ExpireSession);
                 }
             }
+        }
+    }
+
+    pub(super) fn start_copy_image(&mut self, file: FileAttachment) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let events = self.sender();
+        let file_name = file.display_name().to_owned();
+        let file_id = file.id.clone();
+        self.state.set_status(format!("Copying {file_name}…"));
+        self.spawn_tracked_task(TaskKind::CopyImage, async move {
+            let result = load_clipboard_image(&api, &file_id).await;
+            events.send_app(AppEvent::ImageCopied { file_name, result });
+        });
+    }
+
+    pub(super) fn complete_image_copy(
+        &mut self,
+        file_name: String,
+        result: Result<DecodedImage, ApiError>,
+    ) {
+        match result {
+            Ok(decoded) => {
+                self.events.ctx.copy_image(decoded.into_color_image());
+                self.state
+                    .set_status(format!("Copied \"{file_name}\" to clipboard"));
+            }
+            Err(error) if error.is_unauthorized() => {
+                self.handle_action(Action::ExpireSession);
+            }
+            Err(error) => self
+                .state
+                .set_error_status(format!("Failed to copy \"{file_name}\": {error}")),
         }
     }
 
@@ -265,6 +299,14 @@ fn center_image(
         response
     })
     .inner
+}
+
+async fn load_clipboard_image(api: &ApiClient, file_id: &str) -> Result<DecodedImage, ApiError> {
+    let bytes = api.file_bytes(file_id, FileVariant::Original).await?;
+
+    tokio::task::spawn_blocking(move || decode_image(&bytes, MAX_CLIPBOARD_IMAGE_SIDE))
+        .await
+        .map_err(|error| ApiError::Decode(format!("image decoding task failed: {error}")))?
 }
 
 async fn load_image(

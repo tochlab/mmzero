@@ -12,6 +12,7 @@ pub(super) fn thread_context_menu(
     let copy_text = std::cell::Cell::new(false);
     let pin = std::cell::Cell::new(false);
     let mut copy_link = None;
+    let mut copy_image = None;
     let area = egui::Area::new(egui::Id::unique("message-context-menu"))
         .kind(egui::UiKind::Menu)
         .order(egui::Order::Foreground)
@@ -45,12 +46,23 @@ pub(super) fn thread_context_menu(
                     } else if !current.links.is_empty() {
                         ui.menu_button("Copy link", |ui| {
                             for link in &current.links {
-                                if ui
-                                    .button(link_menu_label(link))
-                                    .on_hover_text(link)
-                                    .clicked()
-                                {
+                                if ui.button(menu_label(link)).on_hover_text(link).clicked() {
                                     copy_link = Some(link.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                    if current.images.len() == 1 {
+                        if ui.button("Copy image").clicked() {
+                            copy_image = current.images.first().cloned();
+                        }
+                    } else if !current.images.is_empty() {
+                        ui.menu_button("Copy image", |ui| {
+                            for image in &current.images {
+                                let name = image.display_name();
+                                if ui.button(menu_label(name)).on_hover_text(name).clicked() {
+                                    copy_image = Some(image.clone());
                                     ui.close();
                                 }
                             }
@@ -108,6 +120,10 @@ pub(super) fn thread_context_menu(
         *menu = None;
         return None;
     }
+    if let Some(file) = copy_image {
+        *menu = None;
+        return Some(ThreadMenuAction::CopyImage(file));
+    }
     if copy_text.get() {
         if let Some(menu) = menu.take() {
             ctx.copy_text(menu.copy_text.unwrap_or(menu.message));
@@ -120,12 +136,12 @@ pub(super) fn thread_context_menu(
     None
 }
 
-fn link_menu_label(url: &str) -> String {
+fn menu_label(text: &str) -> String {
     const MAX_CHARS: usize = 64;
-    if url.chars().count() <= MAX_CHARS {
-        return url.to_owned();
+    if text.chars().count() <= MAX_CHARS {
+        return text.to_owned();
     }
-    let mut label = url.chars().take(MAX_CHARS - 1).collect::<String>();
+    let mut label = text.chars().take(MAX_CHARS - 1).collect::<String>();
     label.push('…');
     label
 }

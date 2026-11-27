@@ -28,7 +28,7 @@ mod session;
 mod settings_window;
 
 use chat::ThreadMenu;
-use chrome::{apply_font_size, apply_theme, install_navigation_fonts};
+use chrome::{apply_font_size, apply_theme, install_navigation_fonts, install_ui_icon_font};
 use create_chat::CreateChat;
 use events::{EventSender, Tasks};
 use images::ImageViewer;
@@ -151,6 +151,7 @@ impl App {
 
         let settings_warning = warning;
         install_navigation_fonts(&cc.egui_ctx);
+        install_ui_icon_font(&cc.egui_ctx);
         apply_font_size(&cc.egui_ctx, values.font_size);
         apply_theme(&cc.egui_ctx, values.theme);
         cc.egui_ctx.add_plugin(chat::SelectionCapture::new());

@@ -50,6 +50,10 @@ pub(super) enum AppEvent {
         key: crate::images::ImageKey,
         result: Result<crate::images::DecodedImage, ApiError>,
     },
+    ImageCopied {
+        file_name: String,
+        result: Result<crate::images::DecodedImage, ApiError>,
+    },
     FileDownloaded {
         file_id: String,
         file_name: String,
@@ -125,6 +129,7 @@ pub(super) enum TaskKind {
     Pinned,
     JumpPost,
     CustomEmoji,
+    CopyImage,
     RecentEmojiLoad,
     RecentEmojiSave,
     Profile,
@@ -587,6 +592,9 @@ impl App {
                 }
             }
             AppEvent::ImageLoaded { key, result } => self.complete_image(key, result),
+            AppEvent::ImageCopied { file_name, result } => {
+                self.complete_image_copy(file_name, result);
+            }
             AppEvent::FileDownloaded {
                 file_id,
                 file_name,

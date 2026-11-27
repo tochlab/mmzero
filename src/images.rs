@@ -9,6 +9,8 @@ pub const MAX_PREVIEW_TEXTURE_SIDE: u32 = 1024;
 
 pub const MAX_ORIGINAL_TEXTURE_SIDE: u32 = 2048;
 
+pub const MAX_CLIPBOARD_IMAGE_SIDE: u32 = 4096;
+
 pub const MAX_PREVIEW_TEXTURE_BYTES: usize = 48 * 1024 * 1024;
 pub const MAX_PREVIEW_TEXTURES: usize = 32;
 
