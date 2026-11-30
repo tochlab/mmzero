@@ -1047,6 +1047,13 @@ impl App {
             0
         };
         let show_pinned = pinned_known && pinned_count > 0;
+        let channel_favorite = channel_id
+            .as_deref()
+            .is_some_and(|id| self.state.is_favorite_channel(id));
+        let channel_favorite_pending = channel_id
+            .as_deref()
+            .is_some_and(|id| self.state.is_channel_favorite_pending(id));
+        let mut toggle_favorite = None;
         let current_user_id = self.state.current_user_id().map(str::to_owned);
         let posts = &self.state.posts.posts;
         let posts_empty = posts.is_empty();
@@ -1079,6 +1086,22 @@ impl App {
                     .map(|font| font.size)
                     .unwrap_or(DEFAULT_FONT_SIZE);
                 ui.label(egui::RichText::new(&label).size(title_size));
+                let (mark, hint) = if channel_favorite {
+                    ("★", "Remove from Favorites")
+                } else {
+                    ("☆", "Add to Favorites")
+                };
+                let star_size = ui.spacing().interact_size.y;
+                let star = egui::Button::new(egui::RichText::new(mark).size(title_size + 3.0))
+                    .frame(false)
+                    .min_size(egui::vec2(star_size, star_size));
+                if ui
+                    .add_enabled(!channel_favorite_pending, star)
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    toggle_favorite = Some(!channel_favorite);
+                }
                 if show_pinned {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(format!("📌 Pinned ({pinned_count})")).clicked() {
@@ -1230,6 +1253,11 @@ impl App {
             && toggle_pinned
         {
             self.handle_action(Action::TogglePinned { channel_id });
+        }
+        if let Some(favorite) = toggle_favorite
+            && let Some(channel_id) = channel_id.clone()
+        {
+            self.set_channel_favorite(channel_id, favorite);
         }
         if reload_latest {
             if let Some(channel_id) = channel_id.clone() {

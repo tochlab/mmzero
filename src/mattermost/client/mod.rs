@@ -47,6 +47,8 @@ const MAX_CUSTOM_EMOJI_PAGES: usize = 10;
 
 const RECENT_EMOJI_CATEGORY: &str = "recent_emojis";
 
+pub(crate) const FAVORITE_CHANNEL_CATEGORY: &str = "favorite_channel";
+
 const API_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);

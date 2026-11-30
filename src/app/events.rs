@@ -146,6 +146,8 @@ pub(super) enum TaskKind {
     EditPost,
     Logout,
     ThreadFollow,
+    Favorites,
+    FavoriteToggle,
     Realtime,
 }
 
@@ -734,6 +736,11 @@ impl App {
             } => self.load_user_directory(team_id, term, request_id),
             Action::RefreshThreads => self.schedule_threads_refresh(),
             Action::LoadMoreThreads => self.refresh_threads(false),
+            Action::LoadFavorites => self.load_favorites(),
+            Action::SetChannelFavorite {
+                channel_id,
+                favorite,
+            } => self.set_channel_favorite(channel_id, favorite),
             Action::SetChannelMuted { channel_id, muted } => {
                 self.set_channel_muted(channel_id, muted)
             }

@@ -2974,3 +2974,126 @@ fn loaded_threads_are_known_as_followed() {
     assert!(state.is_thread_followed("t1"));
     assert_eq!(state.threads.threads.len(), 1);
 }
+
+#[test]
+fn favorites_are_loaded_for_the_selected_team() {
+    let mut state = state_with_channels();
+    state.selected_team = Some("team".to_owned());
+    let generation = state.begin_favorites_load();
+    assert!(!state.favorites_loaded());
+
+    let actions =
+        state.apply_favorites_load(generation, "team", Ok(HashSet::from(["a".to_owned()])));
+
+    assert!(actions.is_empty());
+    assert!(state.favorites_loaded());
+    assert!(state.is_favorite_channel("a"));
+    assert!(!state.is_favorite_channel("b"));
+}
+
+#[test]
+fn a_stale_favorites_load_is_ignored() {
+    let mut state = state_with_channels();
+    state.selected_team = Some("team".to_owned());
+    let generation = state.begin_favorites_load();
+    let _newer = state.begin_favorites_load();
+
+    state.apply_favorites_load(generation, "team", Ok(HashSet::from(["a".to_owned()])));
+
+    assert!(!state.is_favorite_channel("a"));
+    assert!(!state.favorites_loaded());
+}
+
+#[test]
+fn favorites_for_another_team_are_ignored() {
+    let mut state = state_with_channels();
+    state.selected_team = Some("team".to_owned());
+    let generation = state.begin_favorites_load();
+
+    state.apply_favorites_load(
+        generation,
+        "other-team",
+        Ok(HashSet::from(["a".to_owned()])),
+    );
+
+    assert!(!state.is_favorite_channel("a"));
+    assert!(!state.favorites_loaded());
+}
+
+#[test]
+fn favorites_count_unread_channels_and_direct_messages() {
+    let mut state = state_with_channels();
+    state.favorites.channels = HashSet::from(["a".to_owned(), "dm".to_owned()]);
+    state.unread.unread.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 2,
+            mention_count: 0,
+            ..ChannelUnread::default()
+        },
+    );
+    state.unread.unread.insert(
+        "dm".to_owned(),
+        ChannelUnread {
+            msg_count: 3,
+            all_msg_count: 3,
+            mention_count: 0,
+            ..ChannelUnread::default()
+        },
+    );
+    assert_eq!(state.favorites_unread_count(), 2);
+    assert_eq!(state.unread_counts().0, 1);
+}
+
+#[test]
+fn toggling_a_favorite_updates_the_set_after_success() {
+    let mut state = state_with_channels();
+    assert!(!state.is_channel_favorite_pending("a"));
+    assert!(state.begin_channel_favorite("a"));
+    assert!(!state.begin_channel_favorite("a"));
+    assert!(state.is_channel_favorite_pending("a"));
+
+    let actions = state.apply_event(UiEvent::ChannelFavoriteUpdated {
+        channel_id: "a".to_owned(),
+        favorite: true,
+        result: Ok(()),
+    });
+
+    assert!(!state.is_channel_favorite_pending("a"));
+    assert!(state.is_favorite_channel("a"));
+    assert!(matches!(actions.as_slice(), [Action::LoadFavorites]));
+
+    assert!(state.begin_channel_favorite("a"));
+    state.apply_event(UiEvent::ChannelFavoriteUpdated {
+        channel_id: "a".to_owned(),
+        favorite: false,
+        result: Ok(()),
+    });
+    assert!(!state.is_favorite_channel("a"));
+}
+
+#[test]
+fn a_failed_favorite_toggle_leaves_the_state_unchanged() {
+    let mut state = state_with_channels();
+    assert!(state.begin_channel_favorite("a"));
+    let actions = state.apply_event(UiEvent::ChannelFavoriteUpdated {
+        channel_id: "a".to_owned(),
+        favorite: true,
+        result: Err(ApiError::Internal("boom".to_owned())),
+    });
+    assert!(!state.is_channel_favorite_pending("a"));
+    assert!(!state.is_favorite_channel("a"));
+    assert!(actions.is_empty());
+}
+
+#[test]
+fn a_favorite_update_without_a_pending_toggle_is_ignored() {
+    let mut state = state_with_channels();
+    let actions = state.apply_event(UiEvent::ChannelFavoriteUpdated {
+        channel_id: "a".to_owned(),
+        favorite: true,
+        result: Ok(()),
+    });
+    assert!(actions.is_empty());
+    assert!(!state.is_favorite_channel("a"));
+}

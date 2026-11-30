@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::display;
 use crate::images::ImageCache;
 use crate::mattermost::{ChannelUnread, UserThread};
@@ -24,6 +26,7 @@ const DARK_TITLE_COLOR: egui::Color32 = egui::Color32::from_gray(200);
 pub(super) enum NavigationFilter {
     #[default]
     All,
+    Favorites,
     Channels,
     Direct,
     Threads,
@@ -56,6 +59,7 @@ enum ConversationMenuTarget {
 }
 
 enum ConversationMenuChoice {
+    SetFavorite { channel_id: String, favorite: bool },
     SetMuted { channel_id: String, muted: bool },
     UnfollowThread { thread_id: String },
 }
@@ -79,7 +83,7 @@ impl NavigationTarget {
             NavigationFilter::All => Some(Self::Both),
             NavigationFilter::Channels => Some(Self::Channels),
             NavigationFilter::Direct => Some(Self::Direct),
-            NavigationFilter::Threads => None,
+            NavigationFilter::Favorites | NavigationFilter::Threads => None,
         }
     }
 }
@@ -212,6 +216,7 @@ impl App {
         let mut channel_to_load = None;
         let mut thread_to_open = None;
         let mut load_more_threads = false;
+        let mut reload_favorites = false;
         let mut menu_request = None;
         let mut create_menu_request = None;
         let window_width = ctx.content_rect().width();
@@ -311,6 +316,7 @@ impl App {
                 });
                 ui.add_space(5.0);
                 let (channels_unread, direct_unread, threads_unread) = self.state.unread_counts();
+                let favorites_unread = self.state.favorites_unread_count();
                 ui.horizontal_wrapped(|ui| {
                     for (label, candidate, count) in [
                         (
@@ -318,6 +324,7 @@ impl App {
                             NavigationFilter::All,
                             channels_unread + direct_unread,
                         ),
+                        ("Favorites", NavigationFilter::Favorites, favorites_unread),
                         ("Channels", NavigationFilter::Channels, channels_unread),
                         ("Direct", NavigationFilter::Direct, direct_unread),
                         ("Threads", NavigationFilter::Threads, threads_unread),
@@ -332,6 +339,9 @@ impl App {
                         if response.clicked() {
                             self.navigation_filter = candidate;
                             self.highlighted_conversation = None;
+                            if candidate == NavigationFilter::Favorites {
+                                reload_favorites = true;
+                            }
                         }
                         if let Some(target) = NavigationTarget::for_filter(candidate)
                             && ui::keyboard_available(ui)
@@ -344,7 +354,8 @@ impl App {
                 });
                 ui.separator();
 
-                rows.retain(|row| navigation_filter_matches(&row.target, filter));
+                let favorites = &self.state.favorites.channels;
+                rows.retain(|row| row_matches_filter(row, filter, favorites));
                 let needle = self.navigation_search.trim().to_lowercase();
                 if !needle.is_empty() {
                     rows.retain(|row| {
@@ -386,6 +397,7 @@ impl App {
                                 ui.label(navigation_empty_label(
                                     filter,
                                     self.state.threads.threads_loaded,
+                                    self.state.favorites_loaded(),
                                     self.state.is_busy(),
                                     !self.navigation_search.trim().is_empty(),
                                 ));
@@ -479,6 +491,15 @@ impl App {
         }
         if let Some(choice) = self.show_conversation_menu(&ctx) {
             match choice {
+                ConversationMenuChoice::SetFavorite {
+                    channel_id,
+                    favorite,
+                } => {
+                    self.handle_action(Action::SetChannelFavorite {
+                        channel_id,
+                        favorite,
+                    });
+                }
                 ConversationMenuChoice::SetMuted { channel_id, muted } => {
                     self.handle_action(Action::SetChannelMuted { channel_id, muted });
                 }
@@ -502,6 +523,9 @@ impl App {
         }
         if load_more_threads {
             self.handle_action(Action::LoadMoreThreads);
+        }
+        if reload_favorites {
+            self.handle_action(Action::LoadFavorites);
         }
         if let Some(channel_id) = channel_to_load {
             self.overlays.profile_card = None;
@@ -544,6 +568,13 @@ impl App {
                 self.state.is_thread_follow_pending(thread_id)
             }
         };
+        let (favorite, favorite_pending) = match &target {
+            ConversationMenuTarget::Channel { channel_id, .. } => (
+                self.state.is_favorite_channel(channel_id),
+                self.state.is_channel_favorite_pending(channel_id),
+            ),
+            ConversationMenuTarget::Thread { .. } => (false, false),
+        };
         let mut action = None;
         let area = egui::Area::new(egui::Id::unique("conversation-context-menu"))
             .kind(egui::UiKind::Menu)
@@ -557,6 +588,23 @@ impl App {
                         ui.set_min_width(180.0);
                         match &target {
                             ConversationMenuTarget::Channel { channel_id, direct } => {
+                                let favorite_label = if favorite {
+                                    "Remove from Favorites"
+                                } else {
+                                    "Add to Favorites"
+                                };
+                                if ui
+                                    .add_enabled(
+                                        !favorite_pending,
+                                        egui::Button::new(favorite_label),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(ConversationMenuChoice::SetFavorite {
+                                        channel_id: channel_id.clone(),
+                                        favorite: !favorite,
+                                    });
+                                }
                                 let label = match (direct, muted) {
                                     (true, false) => "Mute conversation",
                                     (true, true) => "Unmute conversation",
@@ -977,9 +1025,23 @@ fn direct_avatar_user_id(
         .map(str::to_owned)
 }
 
+fn row_matches_filter(
+    row: &ConversationRow,
+    filter: NavigationFilter,
+    favorites: &HashSet<String>,
+) -> bool {
+    match filter {
+        NavigationFilter::Favorites => {
+            matches!(row.target, ConversationTarget::Channel { .. }) && favorites.contains(&row.id)
+        }
+        _ => navigation_filter_matches(&row.target, filter),
+    }
+}
+
 fn navigation_filter_matches(target: &ConversationTarget, filter: NavigationFilter) -> bool {
     match filter {
         NavigationFilter::All => matches!(target, ConversationTarget::Channel { .. }),
+        NavigationFilter::Favorites => false,
         NavigationFilter::Channels => {
             matches!(target, ConversationTarget::Channel { direct: false })
         }
@@ -1030,12 +1092,14 @@ fn search_shortcut_pressed(ctx: &egui::Context) -> bool {
 fn navigation_empty_label(
     filter: NavigationFilter,
     threads_loaded: bool,
+    favorites_loaded: bool,
     busy: bool,
     has_search: bool,
 ) -> &'static str {
     if busy {
         return match filter {
             NavigationFilter::Threads if !threads_loaded => "Loading threads…",
+            NavigationFilter::Favorites if !favorites_loaded => "Loading favorites…",
             _ => "Loading…",
         };
     }
@@ -1045,6 +1109,8 @@ fn navigation_empty_label(
     match filter {
         NavigationFilter::Threads if !threads_loaded => "Loading threads…",
         NavigationFilter::Threads => "No threads yet",
+        NavigationFilter::Favorites if !favorites_loaded => "Loading favorites…",
+        NavigationFilter::Favorites => "No favorites yet",
         NavigationFilter::Direct => "No direct conversations yet",
         NavigationFilter::Channels => "No channels yet",
         NavigationFilter::All => "Nothing here yet",
@@ -1408,36 +1474,47 @@ mod tests {
     fn empty_list_labels_distinguish_loading_search_and_per_filter_states() {
         use NavigationFilter as F;
         assert_eq!(
-            navigation_empty_label(F::Threads, false, false, false),
+            navigation_empty_label(F::Threads, false, true, false, false),
             "Loading threads…"
         );
         assert_eq!(
-            navigation_empty_label(F::Threads, true, false, false),
+            navigation_empty_label(F::Threads, true, true, false, false),
             "No threads yet"
         );
         assert_eq!(
-            navigation_empty_label(F::Direct, true, false, false),
+            navigation_empty_label(F::Favorites, true, false, false, false),
+            "Loading favorites…"
+        );
+        assert_eq!(
+            navigation_empty_label(F::Favorites, true, true, false, false),
+            "No favorites yet"
+        );
+        assert_eq!(
+            navigation_empty_label(F::Direct, true, true, false, false),
             "No direct conversations yet"
         );
         assert_eq!(
-            navigation_empty_label(F::Channels, true, false, false),
+            navigation_empty_label(F::Channels, true, true, false, false),
             "No channels yet"
         );
         assert_eq!(
-            navigation_empty_label(F::All, true, false, false),
+            navigation_empty_label(F::All, true, true, false, false),
             "Nothing here yet"
         );
         assert_eq!(
-            navigation_empty_label(F::All, true, true, false),
+            navigation_empty_label(F::All, true, true, true, false),
             "Loading…"
         );
         assert_eq!(
-            navigation_empty_label(F::Threads, false, true, true),
+            navigation_empty_label(F::Threads, false, true, true, true),
             "Loading threads…"
         );
-        assert_eq!(navigation_empty_label(F::All, true, true, true), "Loading…");
         assert_eq!(
-            navigation_empty_label(F::All, true, false, true),
+            navigation_empty_label(F::All, true, true, true, true),
+            "Loading…"
+        );
+        assert_eq!(
+            navigation_empty_label(F::All, true, true, false, true),
             "Nothing found"
         );
     }
@@ -1621,6 +1698,34 @@ mod tests {
             selected: false,
             target: ConversationTarget::Channel { direct: false },
         }
+    }
+
+    #[test]
+    fn the_favorites_filter_matches_only_favorite_channels() {
+        use NavigationFilter as F;
+
+        let row = sample_row();
+        let favorites = HashSet::from(["channel".to_owned()]);
+        assert!(row_matches_filter(&row, F::Favorites, &favorites));
+        assert!(!row_matches_filter(&row, F::Favorites, &HashSet::new()));
+
+        let mut direct = sample_row();
+        direct.id = "dm".to_owned();
+        direct.target = ConversationTarget::Channel { direct: true };
+        assert!(row_matches_filter(
+            &direct,
+            F::Favorites,
+            &HashSet::from(["dm".to_owned()])
+        ));
+
+        let mut thread = sample_row();
+        thread.id = "root".to_owned();
+        thread.target = ConversationTarget::Thread("root".to_owned());
+        assert!(!row_matches_filter(
+            &thread,
+            F::Favorites,
+            &HashSet::from(["root".to_owned()])
+        ));
     }
 
     #[test]

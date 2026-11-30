@@ -20,6 +20,7 @@ pub enum RealtimeEvent {
         user_id: String,
     },
     ThreadsChanged,
+    FavoritesChanged,
 }
 
 pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
@@ -67,6 +68,13 @@ pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
         "thread_updated" | "thread_follow_changed" | "thread_read_changed" => {
             Some(RealtimeEvent::ThreadsChanged)
         }
+        "preference_changed" | "preferences_changed" | "preferences_deleted" => {
+            preference_event_touches_favorites(data).then_some(RealtimeEvent::FavoritesChanged)
+        }
+        "sidebar_category_created"
+        | "sidebar_category_updated"
+        | "sidebar_category_deleted"
+        | "sidebar_category_order_updated" => Some(RealtimeEvent::FavoritesChanged),
         _ => None,
     }
 }
@@ -109,4 +117,31 @@ fn parse_post_data(data: Option<&serde_json::Value>) -> Option<Post> {
     }
     clamp_post_message(&mut post.message);
     Some(post)
+}
+
+fn preference_event_touches_favorites(data: Option<&serde_json::Value>) -> bool {
+    let Some(data) = data else {
+        return false;
+    };
+    ["preference", "preferences"]
+        .iter()
+        .filter_map(|key| data.get(*key))
+        .any(preference_value_has_favorite)
+}
+
+fn preference_value_has_favorite(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(serialized) => {
+            serde_json::from_str::<serde_json::Value>(serialized)
+                .ok()
+                .is_some_and(|parsed| preference_value_has_favorite(&parsed))
+        }
+        serde_json::Value::Array(items) => items.iter().any(preference_is_favorite),
+        _ => preference_is_favorite(value),
+    }
+}
+
+fn preference_is_favorite(value: &serde_json::Value) -> bool {
+    value.get("category").and_then(serde_json::Value::as_str)
+        == Some(super::client::FAVORITE_CHANNEL_CATEGORY)
 }

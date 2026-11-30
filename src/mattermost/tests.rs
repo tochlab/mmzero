@@ -2309,6 +2309,115 @@ mod test_server {
     }
 
     #[tokio::test]
+    async fn adding_a_favorite_saves_the_legacy_preference() {
+        let (base, captured) =
+            serve_capturing([Response::ok(br#"{"status":"OK"}"#.to_vec())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        client
+            .set_channel_favorite("channel-1", true)
+            .await
+            .unwrap();
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(
+            request.starts_with("PUT /api/v4/users/me/preferences "),
+            "unexpected request: {request}"
+        );
+        assert!(
+            request.contains("\"category\":\"favorite_channel\""),
+            "{request}"
+        );
+        assert!(request.contains("\"name\":\"channel-1\""), "{request}");
+    }
+
+    #[tokio::test]
+    async fn removing_a_favorite_deletes_the_legacy_preference() {
+        let (base, captured) =
+            serve_capturing([Response::ok(br#"{"status":"OK"}"#.to_vec())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        client
+            .set_channel_favorite("channel-1", false)
+            .await
+            .unwrap();
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(
+            request.starts_with("POST /api/v4/users/me/preferences/delete "),
+            "unexpected request: {request}"
+        );
+        assert!(
+            request.contains("\"category\":\"favorite_channel\""),
+            "{request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn favorites_merge_sidebar_categories_and_legacy_preferences() {
+        let categories = serde_json::json!({
+            "order": ["favorites", "channels"],
+            "categories": [
+                {"id": "favorites", "type": "favorites", "channel_ids": ["c1", "c2"]},
+                {"id": "channels", "type": "channels", "channel_ids": ["c3"]}
+            ]
+        });
+        let preferences = serde_json::json!([
+            {"name": "c2", "value": "true"},
+            {"name": "c3", "value": "true"},
+            {"name": "c4", "value": "false"}
+        ]);
+        let (base, captured) = serve_capturing(
+            [
+                Response::ok(categories.to_string().into_bytes()),
+                Response::ok(preferences.to_string().into_bytes()),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+
+        let ids = client.favorite_channel_ids("team-1").await.unwrap();
+
+        assert_eq!(
+            ids,
+            HashSet::from(["c1".to_owned(), "c2".to_owned(), "c3".to_owned()])
+        );
+        let requests = captured.lock().unwrap();
+        let categories_request = String::from_utf8_lossy(&requests[0]);
+        assert!(
+            categories_request
+                .starts_with("GET /api/v4/users/me/teams/team-1/channels/categories "),
+            "unexpected request: {categories_request}"
+        );
+        let preferences_request = String::from_utf8_lossy(&requests[1]);
+        assert!(
+            preferences_request.starts_with("GET /api/v4/users/me/preferences/favorite_channel "),
+            "unexpected request: {preferences_request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn favorites_fall_back_to_preferences_without_sidebar_categories() {
+        let preferences = serde_json::json!([{ "name": "c1", "value": "true" }]);
+        let (base, _captured) = serve_capturing(
+            [
+                Response::ok(Vec::new()).with_status("404 Not Found"),
+                Response::ok(preferences.to_string().into_bytes()),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+
+        let ids = client.favorite_channel_ids("team-1").await.unwrap();
+
+        assert_eq!(ids, HashSet::from(["c1".to_owned()]));
+    }
+
+    #[tokio::test]
     async fn following_a_thread_uses_the_following_route() {
         let (base, captured) =
             serve_capturing([Response::ok(br#"{"status":"OK"}"#.to_vec())], 1).await;

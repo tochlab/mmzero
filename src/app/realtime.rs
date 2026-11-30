@@ -143,6 +143,9 @@ impl App {
                             Some(RealtimeEvent::ThreadsChanged) => {
                                 events.send(UiEvent::ThreadsChanged);
                             }
+                            Some(RealtimeEvent::FavoritesChanged) => {
+                                events.send(UiEvent::FavoritesChanged);
+                            }
                             None => {}
                         },
                         Some(Ok(WsMessage::Ping(payload))) => {

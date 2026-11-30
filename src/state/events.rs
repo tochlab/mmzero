@@ -134,6 +134,17 @@ pub enum UiEvent {
         page: usize,
         result: Result<ThreadsPage, ApiError>,
     },
+    FavoritesLoaded {
+        generation: u64,
+        team_id: String,
+        result: Result<HashSet<String>, ApiError>,
+    },
+    FavoritesChanged,
+    ChannelFavoriteUpdated {
+        channel_id: String,
+        favorite: bool,
+        result: Result<(), ApiError>,
+    },
     ThreadFollowUpdated {
         thread_id: String,
         following: bool,
@@ -190,6 +201,11 @@ pub enum Action {
     },
     RefreshThreads,
     LoadMoreThreads,
+    LoadFavorites,
+    SetChannelFavorite {
+        channel_id: String,
+        favorite: bool,
+    },
     SetChannelMuted {
         channel_id: String,
         muted: bool,
@@ -585,6 +601,34 @@ impl AppState {
             }
             UiEvent::ChannelsChanged => actions.push(Action::RefreshNavigation),
             UiEvent::ThreadsChanged => actions.push(Action::RefreshThreads),
+            UiEvent::FavoritesChanged => actions.push(Action::LoadFavorites),
+            UiEvent::ChannelFavoriteUpdated {
+                channel_id,
+                favorite,
+                result,
+            } => {
+                if !self.apply_channel_favorite(&channel_id, favorite, result.is_ok()) {
+                    return actions;
+                }
+                match result {
+                    Ok(()) => {
+                        self.set_status(if favorite {
+                            "Added to Favorites"
+                        } else {
+                            "Removed from Favorites"
+                        });
+                        actions.push(Action::LoadFavorites);
+                    }
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
+                }
+            }
+            UiEvent::FavoritesLoaded {
+                generation,
+                team_id,
+                result,
+            } => {
+                actions.extend(self.apply_favorites_load(generation, &team_id, result));
+            }
             UiEvent::UnreadRefreshed { generation, result } => {
                 if generation != self.unread_generation {
                     return actions;

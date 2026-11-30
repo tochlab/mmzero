@@ -68,6 +68,26 @@ impl AppState {
         (channels, direct, threads)
     }
 
+    pub fn favorites_unread_count(&self) -> usize {
+        let channels = self
+            .channels
+            .iter()
+            .filter(|channel| {
+                self.is_favorite_channel(&channel.id) && self.has_unread(&channel.id, false)
+            })
+            .count();
+        let direct = self
+            .direct_channels
+            .iter()
+            .filter(|channel| {
+                matches!(channel.channel_type.as_str(), "D" | "G")
+                    && self.is_favorite_channel(&channel.id)
+                    && self.has_unread(&channel.id, true)
+            })
+            .count();
+        channels + direct
+    }
+
     pub fn mark_current_channel_read(&mut self) -> Option<Action> {
         let channel_id = self.selected_channel.clone()?;
         let latest = self.posts.posts.last()?;

@@ -135,6 +135,14 @@ pub enum TraySignal {
 }
 
 #[derive(Default)]
+pub struct FavoritesState {
+    pub channels: HashSet<String>,
+    pub pending: HashSet<String>,
+    pub generation: u64,
+    pub loaded: bool,
+}
+
+#[derive(Default)]
 pub struct ThreadsState {
     pub threads: Vec<UserThread>,
     pub threads_page: usize,
@@ -278,6 +286,8 @@ pub struct AppState {
 
     pub threads: ThreadsState,
 
+    pub favorites: FavoritesState,
+
     pub pinned: PinnedState,
 
     pub custom_emoji: CustomEmojiState,
@@ -320,6 +330,7 @@ impl AppState {
             posts: PostsState::default(),
             thread: ThreadState::default(),
             threads: ThreadsState::default(),
+            favorites: FavoritesState::default(),
             pinned: PinnedState::default(),
             custom_emoji: CustomEmojiState::default(),
             recent_emoji: RecentEmojiState::default(),
@@ -371,6 +382,66 @@ impl AppState {
 
     pub fn is_thread_follow_pending(&self, thread_id: &str) -> bool {
         self.threads.pending_follows.contains_key(thread_id)
+    }
+
+    pub fn is_favorite_channel(&self, channel_id: &str) -> bool {
+        self.favorites.channels.contains(channel_id)
+    }
+
+    pub fn favorites_loaded(&self) -> bool {
+        self.favorites.loaded
+    }
+
+    pub fn is_channel_favorite_pending(&self, channel_id: &str) -> bool {
+        self.favorites.pending.contains(channel_id)
+    }
+
+    pub(crate) fn begin_channel_favorite(&mut self, channel_id: &str) -> bool {
+        self.favorites.pending.insert(channel_id.to_owned())
+    }
+
+    pub(crate) fn apply_channel_favorite(
+        &mut self,
+        channel_id: &str,
+        favorite: bool,
+        succeeded: bool,
+    ) -> bool {
+        if !self.favorites.pending.remove(channel_id) {
+            return false;
+        }
+        if succeeded {
+            if favorite {
+                self.favorites.channels.insert(channel_id.to_owned());
+            } else {
+                self.favorites.channels.remove(channel_id);
+            }
+        }
+        true
+    }
+
+    pub(crate) fn begin_favorites_load(&mut self) -> u64 {
+        self.favorites.generation = self.favorites.generation.wrapping_add(1);
+        self.favorites.generation
+    }
+
+    pub(crate) fn apply_favorites_load(
+        &mut self,
+        generation: u64,
+        team_id: &str,
+        result: Result<HashSet<String>, ApiError>,
+    ) -> Vec<Action> {
+        if generation != self.favorites.generation || self.selected_team.as_deref() != Some(team_id)
+        {
+            return Vec::new();
+        }
+        self.favorites.loaded = true;
+        match result {
+            Ok(channels) => {
+                self.favorites.channels = channels;
+                Vec::new()
+            }
+            Err(error) => self.handle_api_error(&error),
+        }
     }
 
     pub(crate) fn begin_thread_follow(&mut self, thread_id: &str, following: bool) -> bool {
@@ -604,6 +675,10 @@ impl AppState {
         self.threads.thread_last_read_at.clear();
         self.threads.pending_follows.clear();
         self.threads.followed_threads.clear();
+        self.favorites.channels.clear();
+        self.favorites.pending.clear();
+        self.favorites.generation = self.favorites.generation.wrapping_add(1);
+        self.favorites.loaded = false;
         self.posts.viewing_latest_messages = true;
         self.draft.clear();
         self.drafts.clear();
@@ -863,6 +938,10 @@ impl AppState {
             threads_generation: self.threads.threads_generation.wrapping_add(1),
             tray_generation: self.threads.tray_generation.wrapping_add(1),
             ..ThreadsState::default()
+        };
+        self.favorites = FavoritesState {
+            generation: self.favorites.generation.wrapping_add(1),
+            ..FavoritesState::default()
         };
         self.pending_operations.clear();
         self.pending_reactions.clear();

@@ -361,4 +361,141 @@ impl ApiClient {
         }
         Ok(unread)
     }
+
+    pub async fn favorite_channel_ids(&self, team_id: &str) -> Result<HashSet<String>, ApiError> {
+        let categories = self.category_favorite_channel_ids(team_id).await;
+        let legacy = self.legacy_favorite_channel_ids().await;
+        match (categories, legacy) {
+            (Ok(mut ids), Ok(more)) => {
+                ids.extend(more);
+                Ok(ids)
+            }
+            (Ok(ids), Err(error)) | (Err(error), Ok(ids)) => {
+                if error.is_unauthorized() {
+                    Err(error)
+                } else {
+                    Ok(ids)
+                }
+            }
+            (Err(error), Err(_)) => Err(error),
+        }
+    }
+
+    pub async fn set_channel_favorite(
+        &self,
+        channel_id: &str,
+        favorite: bool,
+    ) -> Result<(), ApiError> {
+        let user_id = self.current_user_id()?;
+        let preference = serde_json::json!({
+            "user_id": user_id,
+            "category": FAVORITE_CHANNEL_CATEGORY,
+            "name": channel_id,
+            "value": "true",
+        });
+        let path = if favorite {
+            format!("users/{}/preferences", path_segment(user_id))
+        } else {
+            format!("users/{}/preferences/delete", path_segment(user_id))
+        };
+        self.send_request(&|client| {
+            let request = if favorite {
+                client.http.put(client.endpoint(&path)?)
+            } else {
+                client.http.post(client.endpoint(&path)?)
+            };
+            Ok(client
+                .authorized_json(request)?
+                .json(std::slice::from_ref(&preference)))
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn category_favorite_channel_ids(
+        &self,
+        team_id: &str,
+    ) -> Result<HashSet<String>, ApiError> {
+        let user_id = self.current_user_id()?;
+        let path = format!("users/{user_id}/teams/{team_id}/channels/categories");
+        let response: serde_json::Value = self.get_json(&path, &[]).await?;
+        Ok(favorite_channel_ids_from_categories(&response))
+    }
+
+    async fn legacy_favorite_channel_ids(&self) -> Result<HashSet<String>, ApiError> {
+        let user_id = self.current_user_id()?;
+        let path = format!("users/{user_id}/preferences/{FAVORITE_CHANNEL_CATEGORY}");
+        let preferences: Vec<Preference> = self.get_json(&path, &[]).await?;
+        Ok(preferences
+            .into_iter()
+            .filter(|preference| preference.value == "true")
+            .map(|preference| preference.name)
+            .collect())
+    }
+}
+
+fn favorite_channel_ids_from_categories(value: &serde_json::Value) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    collect_favorite_channel_ids(value, &mut ids);
+    ids
+}
+
+fn collect_favorite_channel_ids(value: &serde_json::Value, ids: &mut HashSet<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if map.get("type").and_then(serde_json::Value::as_str) == Some("favorites")
+                && let Some(channels) = map.get("channel_ids").and_then(serde_json::Value::as_array)
+            {
+                ids.extend(
+                    channels
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                );
+            }
+            if let Some(categories) = map.get("categories") {
+                collect_favorite_channel_ids(categories, ids);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_favorite_channel_ids(item, ids);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn favorite_ids_come_from_the_wrapped_categories_response() {
+        let response = serde_json::json!({
+            "order": ["favorites", "channels"],
+            "categories": [
+                { "id": "favorites", "type": "favorites", "channel_ids": ["c1", "c2"] },
+                { "id": "channels", "type": "channels", "channel_ids": ["c3"] }
+            ]
+        });
+        let ids = favorite_channel_ids_from_categories(&response);
+        assert_eq!(ids, HashSet::from(["c1".to_owned(), "c2".to_owned()]));
+    }
+
+    #[test]
+    fn favorite_ids_come_from_a_bare_category_array() {
+        let response = serde_json::json!([
+            { "id": "favorites", "type": "favorites", "channel_ids": ["dm1"] },
+            { "id": "direct_messages", "type": "direct_messages", "channel_ids": ["dm2"] }
+        ]);
+        let ids = favorite_channel_ids_from_categories(&response);
+        assert_eq!(ids, HashSet::from(["dm1".to_owned()]));
+    }
+
+    #[test]
+    fn a_response_without_favorites_yields_nothing() {
+        let response = serde_json::json!({ "categories": [] });
+        assert!(favorite_channel_ids_from_categories(&response).is_empty());
+    }
 }

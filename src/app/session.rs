@@ -130,6 +130,8 @@ impl App {
             TaskKind::RefreshPosts,
             TaskKind::Threads,
             TaskKind::TrayThreads,
+            TaskKind::Favorites,
+            TaskKind::FavoriteToggle,
             TaskKind::Unread,
             TaskKind::Navigation,
             TaskKind::Pinned,
@@ -153,6 +155,44 @@ impl App {
         self.spawn_task(TaskKind::Channels, async move {
             let result = api.channels(&team_id).await;
             events.send(UiEvent::ChannelsLoaded { generation, result });
+        });
+        self.load_favorites();
+    }
+
+    pub(super) fn set_channel_favorite(&mut self, channel_id: String, favorite: bool) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        if !self.state.begin_channel_favorite(&channel_id) {
+            return;
+        }
+        let events = self.sender();
+        self.spawn_tracked_task(TaskKind::FavoriteToggle, async move {
+            let result = api.set_channel_favorite(&channel_id, favorite).await;
+            events.send(UiEvent::ChannelFavoriteUpdated {
+                channel_id,
+                favorite,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn load_favorites(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let Some(team_id) = self.state.selected_team.clone() else {
+            return;
+        };
+        let generation = self.state.begin_favorites_load();
+        let events = self.sender();
+        self.spawn_task(TaskKind::Favorites, async move {
+            let result = api.favorite_channel_ids(&team_id).await;
+            events.send(UiEvent::FavoritesLoaded {
+                generation,
+                team_id,
+                result,
+            });
         });
     }
 
