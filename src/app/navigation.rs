@@ -281,11 +281,10 @@ impl App {
                     self.overlays.profile_card = None;
                 }
                 ui.horizontal(|ui| {
-                    let control_width = ui.spacing().interact_size.x;
                     let icon_size = ui.spacing().interact_size.y;
                     let spacing = ui.spacing().item_spacing.x;
                     let field_width =
-                        (ui.available_width() - control_width - icon_size - spacing * 2.0).max(1.0);
+                        (ui.available_width() - icon_size * 2.0 - spacing * 2.0).max(1.0);
                     let (unread_rect, unread_response) = ui.allocate_exact_size(
                         egui::vec2(icon_size, icon_size),
                         egui::Sense::click(),
@@ -334,22 +333,21 @@ impl App {
                         self.focus_search = false;
                         search_response.request_focus();
                     }
-                    if self.navigation_search.is_empty() {
-                        ui.add_space(control_width);
-                    } else {
-                        let control_height = ui.spacing().interact_size.y;
-                        let clear = ui
-                            .add_sized(
-                                [control_width, control_height],
-                                egui::Button::new("×").frame(false),
-                            )
-                            .on_hover_text("Clear search");
-                        if clear.clicked() {
-                            self.navigation_search.clear();
-                            self.highlighted_conversation = None;
-                            self.focus_search = false;
-                            search_response.request_focus();
-                        }
+                    let has_search = !self.navigation_search.is_empty();
+                    let clear = ui.add_enabled(
+                        has_search,
+                        egui::Button::new("×")
+                            .frame(false)
+                            .min_size(egui::vec2(icon_size, icon_size)),
+                    );
+                    clear.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, has_search, "Clear search")
+                    });
+                    if clear.on_hover_text("Clear search").clicked() {
+                        self.navigation_search.clear();
+                        self.highlighted_conversation = None;
+                        self.focus_search = false;
+                        search_response.request_focus();
                     }
                 });
                 ui.add_space(5.0);
