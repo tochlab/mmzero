@@ -840,6 +840,24 @@ impl AppState {
                         } else {
                             page_len == THREADS_PAGE_SIZE
                         };
+                        if reset && !self.threads.threads_has_more {
+                            let present = self
+                                .threads
+                                .threads
+                                .iter()
+                                .map(|thread| thread.id.clone())
+                                .collect::<HashSet<_>>();
+                            let pending = self
+                                .threads
+                                .pending_follows
+                                .iter()
+                                .filter(|(_, following)| **following)
+                                .map(|(thread_id, _)| thread_id.clone())
+                                .collect::<HashSet<_>>();
+                            self.threads.followed_threads.retain(|thread_id| {
+                                present.contains(thread_id) || pending.contains(thread_id)
+                            });
+                        }
                         self.threads.threads_loaded = true;
                         self.threads.threads_load_failed = false;
                     }

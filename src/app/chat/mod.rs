@@ -1095,11 +1095,16 @@ impl App {
                 let star = egui::Button::new(egui::RichText::new(mark).size(title_size + 3.0))
                     .frame(false)
                     .min_size(egui::vec2(star_size, star_size));
-                if ui
-                    .add_enabled(!channel_favorite_pending, star)
-                    .on_hover_text(hint)
-                    .clicked()
-                {
+                let star_response = ui.add_enabled(!channel_favorite_pending, star);
+                star_response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        channel_favorite,
+                        "Favorite channel",
+                    )
+                });
+                if star_response.on_hover_text(hint).clicked() {
                     toggle_favorite = Some(!channel_favorite);
                 }
                 if show_pinned {

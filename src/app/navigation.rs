@@ -282,15 +282,24 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     let control_width = ui.spacing().interact_size.x;
+                    let icon_size = ui.spacing().interact_size.y;
                     let spacing = ui.spacing().item_spacing.x;
                     let field_width =
-                        (ui.available_width() - control_width * 2.0 - spacing * 2.0).max(1.0);
+                        (ui.available_width() - control_width - icon_size - spacing * 2.0).max(1.0);
                     let (unread_rect, unread_response) = ui.allocate_exact_size(
-                        egui::vec2(control_width, ui.spacing().interact_size.y),
+                        egui::vec2(icon_size, icon_size),
                         egui::Sense::click(),
                     );
                     let unread_response = unread_response
                         .on_hover_text("Show only unread channels and direct messages");
+                    unread_response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::Button,
+                            ui.is_enabled(),
+                            self.unread_only,
+                            "Unread messages",
+                        )
+                    });
                     if ui.is_rect_visible(unread_rect) {
                         let visuals = ui
                             .style()
@@ -442,27 +451,14 @@ impl App {
                         if rows.is_empty() {
                             ui.add_space(16.0);
                             ui.centered_and_justified(|ui| {
-                                let searching = !self.navigation_search.trim().is_empty();
-                                let label = if self.unread_only {
-                                    if self.state.is_busy() {
-                                        "Loading…"
-                                    } else if searching {
-                                        "Nothing found"
-                                    } else if filter == NavigationFilter::Threads {
-                                        "No unread threads"
-                                    } else {
-                                        "No unread messages"
-                                    }
-                                } else {
-                                    navigation_empty_label(
-                                        filter,
-                                        self.state.threads.threads_loaded,
-                                        self.state.favorites_loaded(),
-                                        self.state.is_busy(),
-                                        searching,
-                                    )
-                                };
-                                ui.label(label);
+                                ui.label(navigation_empty_label(
+                                    filter,
+                                    self.state.threads.threads_loaded,
+                                    self.state.favorites_loaded(),
+                                    self.unread_only,
+                                    self.state.is_busy(),
+                                    !self.navigation_search.trim().is_empty(),
+                                ));
                             });
                         }
                         for (index, row) in rows.iter().enumerate() {
@@ -1200,6 +1196,7 @@ fn navigation_empty_label(
     filter: NavigationFilter,
     threads_loaded: bool,
     favorites_loaded: bool,
+    unread_only: bool,
     busy: bool,
     has_search: bool,
 ) -> &'static str {
@@ -1212,6 +1209,14 @@ fn navigation_empty_label(
     }
     if has_search {
         return "Nothing found";
+    }
+    if unread_only {
+        return match filter {
+            NavigationFilter::Threads if !threads_loaded => "Loading threads…",
+            NavigationFilter::Favorites if !favorites_loaded => "Loading favorites…",
+            NavigationFilter::Threads => "No unread threads",
+            _ => "No unread messages",
+        };
     }
     match filter {
         NavigationFilter::Threads if !threads_loaded => "Loading threads…",
@@ -1581,47 +1586,67 @@ mod tests {
     fn empty_list_labels_distinguish_loading_search_and_per_filter_states() {
         use NavigationFilter as F;
         assert_eq!(
-            navigation_empty_label(F::Threads, false, true, false, false),
+            navigation_empty_label(F::Threads, false, true, false, false, false),
             "Loading threads…"
         );
         assert_eq!(
-            navigation_empty_label(F::Threads, true, true, false, false),
+            navigation_empty_label(F::Threads, true, true, false, false, false),
             "No threads yet"
         );
         assert_eq!(
-            navigation_empty_label(F::Favorites, true, false, false, false),
+            navigation_empty_label(F::Favorites, true, false, false, false, false),
             "Loading favorites…"
         );
         assert_eq!(
-            navigation_empty_label(F::Favorites, true, true, false, false),
+            navigation_empty_label(F::Favorites, true, true, false, false, false),
             "No favorites yet"
         );
         assert_eq!(
-            navigation_empty_label(F::Direct, true, true, false, false),
+            navigation_empty_label(F::Direct, true, true, false, false, false),
             "No direct conversations yet"
         );
         assert_eq!(
-            navigation_empty_label(F::Channels, true, true, false, false),
+            navigation_empty_label(F::Channels, true, true, false, false, false),
             "No channels yet"
         );
         assert_eq!(
-            navigation_empty_label(F::All, true, true, false, false),
+            navigation_empty_label(F::All, true, true, false, false, false),
             "Nothing here yet"
         );
         assert_eq!(
-            navigation_empty_label(F::All, true, true, true, false),
+            navigation_empty_label(F::All, true, true, false, true, false),
             "Loading…"
         );
         assert_eq!(
-            navigation_empty_label(F::Threads, false, true, true, true),
+            navigation_empty_label(F::Threads, false, true, false, true, true),
             "Loading threads…"
         );
         assert_eq!(
-            navigation_empty_label(F::All, true, true, true, true),
+            navigation_empty_label(F::All, true, true, false, true, true),
             "Loading…"
         );
         assert_eq!(
-            navigation_empty_label(F::All, true, true, false, true),
+            navigation_empty_label(F::All, true, true, false, false, true),
+            "Nothing found"
+        );
+        assert_eq!(
+            navigation_empty_label(F::Threads, true, true, true, false, false),
+            "No unread threads"
+        );
+        assert_eq!(
+            navigation_empty_label(F::All, true, true, true, false, false),
+            "No unread messages"
+        );
+        assert_eq!(
+            navigation_empty_label(F::Favorites, true, false, true, false, false),
+            "Loading favorites…"
+        );
+        assert_eq!(
+            navigation_empty_label(F::Threads, false, true, true, false, false),
+            "Loading threads…"
+        );
+        assert_eq!(
+            navigation_empty_label(F::All, true, true, true, false, true),
             "Nothing found"
         );
     }

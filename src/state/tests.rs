@@ -3097,3 +3097,64 @@ fn a_favorite_update_without_a_pending_toggle_is_ignored() {
     assert!(actions.is_empty());
     assert!(!state.is_favorite_channel("a"));
 }
+
+#[test]
+fn a_complete_threads_load_prunes_stale_followed_ids() {
+    let mut state = state_with_channels();
+    state.threads.followed_threads = HashSet::from(["t1".to_owned(), "gone".to_owned()]);
+    let (generation, page) = state.begin_threads_load(true).unwrap();
+
+    state.apply_event(UiEvent::ThreadsLoaded {
+        generation,
+        reset: true,
+        page,
+        result: Ok(ThreadsPage {
+            threads: vec![user_thread("t1", "a", 10)],
+            total: 1,
+        }),
+    });
+
+    assert!(state.is_thread_followed("t1"));
+    assert!(!state.is_thread_followed("gone"));
+}
+
+#[test]
+fn a_partial_threads_load_keeps_unknown_followed_ids() {
+    let mut state = state_with_channels();
+    state.threads.followed_threads = HashSet::from(["gone".to_owned()]);
+    let (generation, page) = state.begin_threads_load(true).unwrap();
+
+    state.apply_event(UiEvent::ThreadsLoaded {
+        generation,
+        reset: true,
+        page,
+        result: Ok(ThreadsPage {
+            threads: vec![user_thread("t1", "a", 10)],
+            total: 3,
+        }),
+    });
+
+    assert!(state.threads.threads_has_more);
+    assert!(state.is_thread_followed("t1"));
+    assert!(state.is_thread_followed("gone"));
+}
+
+#[test]
+fn a_complete_threads_load_keeps_a_pending_follow() {
+    let mut state = state_with_channels();
+    state.threads.followed_threads.insert("new".to_owned());
+    state.threads.pending_follows.insert("new".to_owned(), true);
+    let (generation, page) = state.begin_threads_load(true).unwrap();
+
+    state.apply_event(UiEvent::ThreadsLoaded {
+        generation,
+        reset: true,
+        page,
+        result: Ok(ThreadsPage {
+            threads: vec![user_thread("t1", "a", 10)],
+            total: 1,
+        }),
+    });
+
+    assert!(state.is_thread_followed("new"));
+}
