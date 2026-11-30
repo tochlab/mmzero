@@ -644,80 +644,61 @@ impl App {
             ConversationMenuTarget::Thread { .. } => (false, false),
         };
         let mut action = None;
-        let area = egui::Area::new(egui::Id::unique("conversation-context-menu"))
-            .kind(egui::UiKind::Menu)
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .default_size([ctx.global_style().spacing.menu_width, 60.0])
-            .constrain(true)
-            .show(ctx, |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| {
-                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                        ui.set_min_width(180.0);
-                        match &target {
-                            ConversationMenuTarget::Channel { channel_id, direct } => {
-                                let favorite_label = if favorite {
-                                    "Remove from Favorites"
-                                } else {
-                                    "Add to Favorites"
-                                };
-                                if ui
-                                    .add_enabled(
-                                        !favorite_pending,
-                                        egui::Button::new(favorite_label),
-                                    )
-                                    .clicked()
-                                {
-                                    action = Some(ConversationMenuChoice::SetFavorite {
-                                        channel_id: channel_id.clone(),
-                                        favorite: !favorite,
-                                    });
-                                }
-                                let label = match (direct, muted) {
-                                    (true, false) => "Mute conversation",
-                                    (true, true) => "Unmute conversation",
-                                    (false, false) => "Mute channel",
-                                    (false, true) => "Unmute channel",
-                                };
-                                if ui.add_enabled(!pending, egui::Button::new(label)).clicked() {
-                                    action = Some(ConversationMenuChoice::SetMuted {
-                                        channel_id: channel_id.clone(),
-                                        muted: !muted,
-                                    });
-                                }
-                            }
-                            ConversationMenuTarget::Thread { thread_id } => {
-                                if ui
-                                    .add_enabled(!pending, egui::Button::new("Unfollow thread"))
-                                    .clicked()
-                                {
-                                    action = Some(ConversationMenuChoice::UnfollowThread {
-                                        thread_id: thread_id.clone(),
-                                    });
-                                }
-                            }
+        let rect = chat::show_context_menu(
+            ctx,
+            "conversation-context-menu",
+            pos,
+            [ctx.global_style().spacing.menu_width, 60.0],
+            |ui| {
+                ui.set_min_width(180.0);
+                match &target {
+                    ConversationMenuTarget::Channel { channel_id, direct } => {
+                        let favorite_label = if favorite {
+                            "Remove from Favorites"
+                        } else {
+                            "Add to Favorites"
+                        };
+                        if ui
+                            .add_enabled(!favorite_pending, egui::Button::new(favorite_label))
+                            .clicked()
+                        {
+                            action = Some(ConversationMenuChoice::SetFavorite {
+                                channel_id: channel_id.clone(),
+                                favorite: !favorite,
+                            });
                         }
-                    });
-                });
-            });
-        let click_pos = ctx
-            .input(|input| {
-                input
-                    .pointer
-                    .any_click()
-                    .then(|| input.pointer.interact_pos())
-                    .flatten()
-            })
-            .or_else(|| chat::context_secondary_click(ctx));
-        let clicked_outside =
-            !fresh && click_pos.is_some_and(|pos| !area.response.rect.contains(pos));
-        let escaped =
-            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                        let label = match (direct, muted) {
+                            (true, false) => "Mute conversation",
+                            (true, true) => "Unmute conversation",
+                            (false, false) => "Mute channel",
+                            (false, true) => "Unmute channel",
+                        };
+                        if ui.add_enabled(!pending, egui::Button::new(label)).clicked() {
+                            action = Some(ConversationMenuChoice::SetMuted {
+                                channel_id: channel_id.clone(),
+                                muted: !muted,
+                            });
+                        }
+                    }
+                    ConversationMenuTarget::Thread { thread_id } => {
+                        if ui
+                            .add_enabled(!pending, egui::Button::new("Unfollow thread"))
+                            .clicked()
+                        {
+                            action = Some(ConversationMenuChoice::UnfollowThread {
+                                thread_id: thread_id.clone(),
+                            });
+                        }
+                    }
+                }
+            },
+        );
+        let dismissed = chat::context_menu_dismissed(ctx, rect, fresh);
         if action.is_some() {
             self.overlays.conversation_menu = None;
             return action;
         }
-        if clicked_outside || escaped {
+        if dismissed {
             self.overlays.conversation_menu = None;
         }
         None
@@ -893,45 +874,29 @@ fn create_chat_menu(ctx: &egui::Context, menu: &mut NavigationMenu) -> CreateMen
     let target = menu.target;
     let pos = menu.pos;
     let mut chosen = None;
-    let area = egui::Area::new(egui::Id::unique("create-chat-menu"))
-        .kind(egui::UiKind::Menu)
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .default_size([ctx.global_style().spacing.menu_width, 60.0])
-        .constrain(true)
-        .show(ctx, |ui| {
-            egui::Frame::menu(ui.style()).show(ui, |ui| {
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    ui.set_min_width(200.0);
-                    if matches!(target, NavigationTarget::Channels | NavigationTarget::Both)
-                        && ui.button("Create channel…").clicked()
-                    {
-                        chosen = Some(CreateChatChoice::Channel);
-                    }
-                    if matches!(target, NavigationTarget::Direct | NavigationTarget::Both)
-                        && ui.button("Start direct message…").clicked()
-                    {
-                        chosen = Some(CreateChatChoice::Direct);
-                    }
-                });
-            });
-        });
+    let rect = chat::show_context_menu(
+        ctx,
+        "create-chat-menu",
+        pos,
+        [ctx.global_style().spacing.menu_width, 60.0],
+        |ui| {
+            ui.set_min_width(200.0);
+            if matches!(target, NavigationTarget::Channels | NavigationTarget::Both)
+                && ui.button("Create channel…").clicked()
+            {
+                chosen = Some(CreateChatChoice::Channel);
+            }
+            if matches!(target, NavigationTarget::Direct | NavigationTarget::Both)
+                && ui.button("Start direct message…").clicked()
+            {
+                chosen = Some(CreateChatChoice::Direct);
+            }
+        },
+    );
     if let Some(target) = chosen {
         return CreateMenuResult::Create(target);
     }
-    let click_pos = ctx
-        .input(|input| {
-            input
-                .pointer
-                .any_click()
-                .then(|| input.pointer.interact_pos())
-                .flatten()
-        })
-        .or_else(|| chat::context_secondary_click(ctx));
-    let clicked_outside = !fresh && click_pos.is_some_and(|pos| !area.response.rect.contains(pos));
-    let escaped =
-        ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    if clicked_outside || escaped {
+    if chat::context_menu_dismissed(ctx, rect, fresh) {
         CreateMenuResult::Close
     } else {
         CreateMenuResult::KeepOpen
@@ -1132,22 +1097,17 @@ fn row_matches_filter(
     favorites: &HashSet<String>,
 ) -> bool {
     match filter {
+        NavigationFilter::All => matches!(row.target, ConversationTarget::Channel { .. }),
         NavigationFilter::Favorites => {
             matches!(row.target, ConversationTarget::Channel { .. }) && favorites.contains(&row.id)
         }
-        _ => navigation_filter_matches(&row.target, filter),
-    }
-}
-
-fn navigation_filter_matches(target: &ConversationTarget, filter: NavigationFilter) -> bool {
-    match filter {
-        NavigationFilter::All => matches!(target, ConversationTarget::Channel { .. }),
-        NavigationFilter::Favorites => false,
         NavigationFilter::Channels => {
-            matches!(target, ConversationTarget::Channel { direct: false })
+            matches!(row.target, ConversationTarget::Channel { direct: false })
         }
-        NavigationFilter::Direct => matches!(target, ConversationTarget::Channel { direct: true }),
-        NavigationFilter::Threads => matches!(target, ConversationTarget::Thread(_)),
+        NavigationFilter::Direct => {
+            matches!(row.target, ConversationTarget::Channel { direct: true })
+        }
+        NavigationFilter::Threads => matches!(row.target, ConversationTarget::Thread(_)),
     }
 }
 
@@ -1303,813 +1263,5 @@ fn navigation_panel_width(window_width: f32, preferred_percent: f32) -> Navigati
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::TestContextExt;
-
-    #[test]
-    fn create_menu_offers_the_actions_for_the_requested_tab() {
-        fn collect(shape: &egui::epaint::Shape, labels: &mut Vec<String>) {
-            match shape {
-                egui::epaint::Shape::Text(text) => {
-                    labels.push(text.galley.text().to_owned());
-                }
-                egui::epaint::Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        collect(shape, labels);
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        fn labels(target: NavigationTarget) -> Vec<String> {
-            let ctx = egui::Context::default();
-            let mut menu = NavigationMenu {
-                target,
-                pos: egui::pos2(20.0, 20.0),
-                fresh: true,
-            };
-            let input = || egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800.0, 600.0),
-                )),
-                ..Default::default()
-            };
-            let _ = ctx.run_test_ui(input(), |ctx| {
-                let _ = create_chat_menu(ctx, &mut menu);
-            });
-            let output = ctx.run_test_ui(input(), |ctx| {
-                let _ = create_chat_menu(ctx, &mut menu);
-            });
-            let mut labels = Vec::new();
-            for clipped in &output.shapes {
-                collect(&clipped.shape, &mut labels);
-            }
-            labels
-        }
-
-        assert_eq!(labels(NavigationTarget::Channels), vec!["Create channel…"]);
-        assert_eq!(
-            labels(NavigationTarget::Direct),
-            vec!["Start direct message…"]
-        );
-        assert_eq!(
-            labels(NavigationTarget::Both),
-            vec!["Create channel…", "Start direct message…"]
-        );
-    }
-
-    #[test]
-    fn tab_filters_map_to_their_creation_targets() {
-        assert_eq!(
-            NavigationTarget::for_filter(NavigationFilter::Channels),
-            Some(NavigationTarget::Channels)
-        );
-        assert_eq!(
-            NavigationTarget::for_filter(NavigationFilter::Direct),
-            Some(NavigationTarget::Direct)
-        );
-        assert_eq!(
-            NavigationTarget::for_filter(NavigationFilter::All),
-            Some(NavigationTarget::Both)
-        );
-        assert_eq!(
-            NavigationTarget::for_filter(NavigationFilter::Threads),
-            None
-        );
-    }
-
-    #[test]
-    fn conversation_filters_keep_channels_directs_and_threads_separate() {
-        let channel = ConversationTarget::Channel { direct: false };
-        assert!(navigation_filter_matches(&channel, NavigationFilter::All));
-        assert!(navigation_filter_matches(
-            &channel,
-            NavigationFilter::Channels
-        ));
-        assert!(!navigation_filter_matches(
-            &channel,
-            NavigationFilter::Direct
-        ));
-        assert!(!navigation_filter_matches(
-            &channel,
-            NavigationFilter::Threads
-        ));
-
-        let thread = ConversationTarget::Thread("thread".to_owned());
-        assert!(
-            !navigation_filter_matches(&thread, NavigationFilter::All),
-            "threads must NOT appear in the \"All\" (All) tab"
-        );
-        assert!(navigation_filter_matches(
-            &thread,
-            NavigationFilter::Threads
-        ));
-        assert!(!navigation_filter_matches(
-            &thread,
-            NavigationFilter::Channels
-        ));
-        assert!(!navigation_filter_matches(
-            &thread,
-            NavigationFilter::Direct
-        ));
-    }
-
-    #[test]
-    fn direct_chat_avatars_use_the_other_participant() {
-        let channel = |channel_type: &str| crate::mattermost::Channel {
-            id: "channel".to_owned(),
-            display_name: String::new(),
-            name: "me__peer".to_owned(),
-            channel_type: channel_type.to_owned(),
-            last_post_at: 0,
-            latest_post_at: 0,
-            total_msg_count: 0,
-            total_msg_count_root: None,
-            peer_name: None,
-            member_names: Vec::new(),
-        };
-        assert_eq!(
-            direct_avatar_user_id(&channel("D"), Some("me")).as_deref(),
-            Some("peer")
-        );
-        assert_eq!(
-            direct_avatar_user_id(&channel("D"), Some("peer")).as_deref(),
-            Some("me")
-        );
-        assert!(direct_avatar_user_id(&channel("G"), Some("me")).is_none());
-        assert!(direct_avatar_user_id(&channel("O"), Some("me")).is_none());
-        assert!(direct_avatar_user_id(&channel("D"), None).is_none());
-    }
-
-    #[test]
-    fn channel_filter_does_not_hide_direct_message_from_all_list() {
-        let direct_channel = ConversationTarget::Channel { direct: true };
-        assert!(navigation_filter_matches(
-            &direct_channel,
-            NavigationFilter::All
-        ));
-        assert!(navigation_filter_matches(
-            &direct_channel,
-            NavigationFilter::Direct
-        ));
-        assert!(!navigation_filter_matches(
-            &direct_channel,
-            NavigationFilter::Channels
-        ));
-    }
-
-    #[test]
-    fn all_tab_uses_server_timestamp_while_channel_and_direct_tabs_use_recent_activity() {
-        let channel = crate::mattermost::Channel {
-            id: "channel".to_owned(),
-            display_name: "channel".to_owned(),
-            name: "channel".to_owned(),
-            channel_type: "O".to_owned(),
-            last_post_at: 10,
-            latest_post_at: 20,
-            total_msg_count: 0,
-            total_msg_count_root: None,
-            peer_name: None,
-            member_names: Vec::new(),
-        };
-        assert_eq!(channel.sort_timestamp(), 10);
-        assert_eq!(channel.recent_activity_timestamp(), 20);
-    }
-
-    #[test]
-    fn conversation_avatar_uses_up_to_two_unicode_initials() {
-        assert_eq!(crate::avatar::text("Alice Example"), "AE");
-        assert_eq!(crate::avatar::text("Сергей Петров"), "СП");
-        assert_eq!(crate::avatar::text(""), "?");
-    }
-
-    #[test]
-    fn navigation_panel_bounds_never_exceed_the_window() {
-        for window in [1180.0_f32, 800.0, 600.0, 400.0, 240.0, 140.0, 90.0, 40.0] {
-            let width = navigation_panel_width(window, 21.0);
-            assert!(width.minimum.is_finite() && width.minimum > 0.0);
-            assert!(
-                width.minimum <= window,
-                "min width {} exceeds window {window}",
-                width.minimum
-            );
-            assert!(width.minimum <= width.default);
-            assert!(width.default <= width.maximum);
-            assert!(
-                width.maximum <= window,
-                "max width {} exceeds window {window}",
-                width.maximum
-            );
-        }
-    }
-
-    #[test]
-    fn navigation_panel_respects_saved_width_when_window_is_wide() {
-        let width = navigation_panel_width(1200.0, 30.0);
-        assert_eq!(width.default, 360.0);
-        assert!(width.default >= width.minimum);
-        assert!(width.default <= width.maximum);
-    }
-
-    #[test]
-    fn navigation_panel_keeps_content_inside_its_rectangle_when_narrow() {
-        for window in [1180.0_f32, 600.0, 400.0, 240.0, 140.0, 90.0] {
-            let ctx = egui::Context::default();
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(window, 480.0));
-            let bounds = navigation_panel_width(window, 21.0);
-            let mut panel_frame_width = 0.0;
-            let mut central_width = 0.0;
-            for _ in 0..2 {
-                let input = egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                };
-                let _ = ctx.run_test_ui(input, |ctx| {
-                    let _ = egui::Panel::top("nav-test-header").show(ctx, |ui| ui.label("mmzero"));
-                    let panel = egui::Panel::left("nav-test-panel")
-                        .resizable(true)
-                        .default_size(bounds.default)
-                        .min_size(bounds.minimum)
-                        .max_size(bounds.maximum)
-                        .show(ctx, |ui| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(
-                                    "Очень длинное название канала, которое не помещается в панель",
-                                ))
-                                .truncate(),
-                            );
-                        });
-                    panel_frame_width = panel.response.rect.width();
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        central_width = ui.available_width();
-                    });
-                });
-            }
-            assert!(
-                panel_frame_width <= bounds.default + 1.0,
-                "content expanded the panel frame to {panel_frame_width} \
-                 (requested {}) at window {window}",
-                bounds.default
-            );
-            assert!(
-                panel_frame_width <= window + 1.0,
-                "panel frame {panel_frame_width} exceeded window {window}"
-            );
-            if window > panel_frame_width + 1.0 {
-                assert!(
-                    central_width > 0.0,
-                    "central area collapsed at window {window}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn selection_index_wraps_within_the_visible_list() {
-        assert_eq!(next_selection_index(None, 0, false), None);
-        assert_eq!(next_selection_index(None, 0, true), None);
-        assert_eq!(next_selection_index(None, 3, false), Some(0));
-        assert_eq!(next_selection_index(None, 3, true), Some(2));
-        assert_eq!(next_selection_index(Some(0), 3, false), Some(1));
-        assert_eq!(next_selection_index(Some(2), 3, false), Some(2));
-        assert_eq!(next_selection_index(Some(2), 3, true), Some(1));
-        assert_eq!(next_selection_index(Some(0), 3, true), Some(0));
-    }
-
-    #[test]
-    fn empty_list_labels_distinguish_loading_search_and_per_filter_states() {
-        use NavigationFilter as F;
-        assert_eq!(
-            navigation_empty_label(F::Threads, false, true, false, false, false),
-            "Loading threads…"
-        );
-        assert_eq!(
-            navigation_empty_label(F::Threads, true, true, false, false, false),
-            "No threads yet"
-        );
-        assert_eq!(
-            navigation_empty_label(F::Favorites, true, false, false, false, false),
-            "Loading favorites…"
-        );
-        assert_eq!(
-            navigation_empty_label(F::Favorites, true, true, false, false, false),
-            "No favorites yet"
-        );
-        assert_eq!(
-            navigation_empty_label(F::Direct, true, true, false, false, false),
-            "No direct conversations yet"
-        );
-        assert_eq!(
-            navigation_empty_label(F::Channels, true, true, false, false, false),
-            "No channels yet"
-        );
-        assert_eq!(
-            navigation_empty_label(F::All, true, true, false, false, false),
-            "Nothing here yet"
-        );
-        assert_eq!(
-            navigation_empty_label(F::All, true, true, false, true, false),
-            "Loading…"
-        );
-        assert_eq!(
-            navigation_empty_label(F::Threads, false, true, false, true, true),
-            "Loading threads…"
-        );
-        assert_eq!(
-            navigation_empty_label(F::All, true, true, false, true, true),
-            "Loading…"
-        );
-        assert_eq!(
-            navigation_empty_label(F::All, true, true, false, false, true),
-            "Nothing found"
-        );
-        assert_eq!(
-            navigation_empty_label(F::Threads, true, true, true, false, false),
-            "No unread threads"
-        );
-        assert_eq!(
-            navigation_empty_label(F::All, true, true, true, false, false),
-            "No unread messages"
-        );
-        assert_eq!(
-            navigation_empty_label(F::Favorites, true, false, true, false, false),
-            "Loading favorites…"
-        );
-        assert_eq!(
-            navigation_empty_label(F::Threads, false, true, true, false, false),
-            "Loading threads…"
-        );
-        assert_eq!(
-            navigation_empty_label(F::All, true, true, true, false, true),
-            "Nothing found"
-        );
-    }
-
-    #[test]
-    fn search_shortcut_fires_only_without_focus_and_consumes_the_keys() {
-        fn key(value: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-            egui::Event::Key {
-                key: value,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            }
-        }
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let run = |events: Vec<egui::Event>, focus: bool| -> bool {
-            let ctx = egui::Context::default();
-            let mut edit = String::new();
-            let mut pressed = false;
-            let mut input = egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            };
-            input.events.extend(events);
-            let _ = ctx.run_test_ui(input, |ctx| {
-                if focus {
-                    let response = egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut edit).id(egui::Id::unique("foc")))
-                    });
-                    response.inner.request_focus();
-                }
-                pressed = search_shortcut_pressed(ctx);
-            });
-            pressed
-        };
-        assert!(run(
-            vec![key(egui::Key::Slash, egui::Modifiers::NONE)],
-            false
-        ));
-        assert!(run(
-            vec![key(egui::Key::F, egui::Modifiers::COMMAND)],
-            false
-        ));
-        assert!(!run(
-            vec![key(egui::Key::Slash, egui::Modifiers::NONE)],
-            true
-        ));
-    }
-
-    #[test]
-    fn the_focused_conversation_list_is_not_text_input() {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 140.0));
-        let input = || egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-
-        let ctx = egui::Context::default();
-        let mut list_focused_typing = None;
-        let _ = ctx.run_test_ui(input(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let area = ui.available_rect_before_wrap();
-                let list = ui.interact(area, conversation_list_id(), egui::Sense::click());
-                list.request_focus();
-                list_focused_typing = Some(text_input_has_focus(ui.ctx()));
-            });
-        });
-        assert_eq!(list_focused_typing, Some(false));
-
-        let ctx = egui::Context::default();
-        let mut text = String::new();
-        let mut text_focused_typing = None;
-        let _ = ctx.run_test_ui(input(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut text))
-                    .request_focus();
-                text_focused_typing = Some(text_input_has_focus(ui.ctx()));
-            });
-        });
-        assert_eq!(text_focused_typing, Some(true));
-
-        let ctx = egui::Context::default();
-        let mut focused_list_shortcut = None;
-        let mut event_input = input();
-        event_input.events.push(egui::Event::Key {
-            key: egui::Key::Slash,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        });
-        let _ = ctx.run_test_ui(event_input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let area = ui.available_rect_before_wrap();
-                let list = ui.interact(area, conversation_list_id(), egui::Sense::click());
-                list.request_focus();
-                focused_list_shortcut = Some(search_shortcut_pressed(ui.ctx()));
-            });
-        });
-        assert_eq!(focused_list_shortcut, Some(true));
-    }
-
-    #[test]
-    fn navigation_panel_state_and_resize_handle_use_the_salted_id() {
-        let ctx = egui::Context::default();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        for _ in 0..2 {
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            };
-            ctx.run_test_ui(input, |ui| {
-                let _ = egui::Panel::left("navigation")
-                    .resizable(true)
-                    .default_size(200.0)
-                    .show(ui, |ui| ui.label("list"));
-            });
-        }
-
-        let panel_id = navigation_panel_id(&ctx);
-        assert!(
-            egui::containers::panel::PanelState::load(&ctx, panel_id).is_some(),
-            "panel state must be stored under the salted id"
-        );
-        assert!(
-            ctx.read_response(panel_id.with("__resize")).is_some(),
-            "the resize handle must be readable under the salted id"
-        );
-        assert!(
-            egui::containers::panel::PanelState::load(&ctx, egui::Id::unique("navigation"))
-                .is_none(),
-            "a pre-hashed id must not be used for panel state"
-        );
-    }
-
-    #[test]
-    fn the_conversation_list_is_reachable_with_tab() {
-        let ctx = egui::Context::default();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 140.0));
-        let run = |event: Option<egui::Event>| {
-            let mut input = egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            };
-            input.events.extend(event);
-            let _ = ctx.run_test_ui(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let area = ui.available_rect_before_wrap();
-                    let _ = ui.interact(area, conversation_list_id(), egui::Sense::click());
-                });
-            });
-        };
-        run(None);
-        run(Some(egui::Event::Key {
-            key: egui::Key::Tab,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }));
-        assert!(
-            ctx.memory(|memory| memory.has_focus(conversation_list_id())),
-            "Tab did not reach the conversation list"
-        );
-    }
-
-    fn sample_row() -> ConversationRow {
-        ConversationRow {
-            id: "channel".to_owned(),
-            title: "Общий канал".to_owned(),
-            avatar: "ОК".to_owned(),
-            avatar_user_id: None,
-            subtitle: ConversationSubtitle {
-                author: "alice".to_owned(),
-                text: "последнее сообщение".to_owned(),
-            },
-            timestamp: 3_600_000,
-            badge: Some("●".to_owned()),
-            muted: false,
-            selected: false,
-            target: ConversationTarget::Channel { direct: false },
-        }
-    }
-
-    #[test]
-    fn the_unread_filter_matches_unread_channels_and_threads() {
-        let row = sample_row();
-        assert!(unread_filter_matches(
-            &row,
-            Some(ChannelUnread {
-                msg_count: 1,
-                ..ChannelUnread::default()
-            }),
-            false
-        ));
-        assert!(unread_filter_matches(
-            &row,
-            Some(ChannelUnread {
-                mention_count: 1,
-                ..ChannelUnread::default()
-            }),
-            false
-        ));
-        assert!(!unread_filter_matches(
-            &row,
-            Some(ChannelUnread::default()),
-            false
-        ));
-        assert!(!unread_filter_matches(&row, None, false));
-
-        let mut thread = sample_row();
-        thread.target = ConversationTarget::Thread("root".to_owned());
-        assert!(unread_filter_matches(&thread, None, true));
-        assert!(!unread_filter_matches(&thread, None, false));
-    }
-
-    #[test]
-    fn the_favorites_filter_matches_only_favorite_channels() {
-        use NavigationFilter as F;
-
-        let row = sample_row();
-        let favorites = HashSet::from(["channel".to_owned()]);
-        assert!(row_matches_filter(&row, F::Favorites, &favorites));
-        assert!(!row_matches_filter(&row, F::Favorites, &HashSet::new()));
-
-        let mut direct = sample_row();
-        direct.id = "dm".to_owned();
-        direct.target = ConversationTarget::Channel { direct: true };
-        assert!(row_matches_filter(
-            &direct,
-            F::Favorites,
-            &HashSet::from(["dm".to_owned()])
-        ));
-
-        let mut thread = sample_row();
-        thread.id = "root".to_owned();
-        thread.target = ConversationTarget::Thread("root".to_owned());
-        assert!(!row_matches_filter(
-            &thread,
-            F::Favorites,
-            &HashSet::from(["root".to_owned()])
-        ));
-    }
-
-    #[test]
-    fn hovering_a_row_paints_its_background() {
-        let ctx = egui::Context::default();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 140.0));
-        let row = sample_row();
-        let mut fills = Vec::new();
-        for _ in 0..2 {
-            let mut input = egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            };
-            input
-                .events
-                .push(egui::Event::PointerMoved(egui::pos2(60.0, 25.0)));
-            let output = ctx.run_test_ui(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let mut images = ImageCache::default();
-                    let _ = conversation_button(ui, &row, false, &mut images, false);
-                });
-            });
-            fills.extend(
-                output
-                    .shapes
-                    .iter()
-                    .filter_map(|clipped| match &clipped.shape {
-                        egui::epaint::Shape::Rect(rect) => Some(rect.fill),
-                        _ => None,
-                    }),
-            );
-        }
-        let hover_fill = ctx.global_style().visuals.widgets.hovered.weak_bg_fill;
-        assert!(
-            fills.contains(&hover_fill),
-            "hover background was not painted: {fills:?}"
-        );
-    }
-
-    #[test]
-    fn a_cursor_row_still_reports_a_click() {
-        let ctx = egui::Context::default();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 140.0));
-        let row = sample_row();
-        let pos = egui::pos2(60.0, 25.0);
-        let events = [
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ];
-        let mut clicked = false;
-        for (index, event) in events.into_iter().enumerate() {
-            let mut input = egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            };
-            input.events.push(event);
-            let _ = ctx.run_test_ui(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let mut images = ImageCache::default();
-                    let response = conversation_button(ui, &row, true, &mut images, false);
-                    if index == 2 {
-                        clicked = response.clicked();
-                    }
-                });
-            });
-        }
-        assert!(clicked, "a cursor row must stay clickable");
-    }
-
-    #[test]
-    fn panel_percent_is_relative_to_the_window_width() {
-        assert_eq!(panel_percent(250.0, 1000.0), Some(25.0));
-        assert_eq!(panel_percent(380.0, 1180.0), Some(32.2));
-        assert_eq!(panel_percent(1.0, 1000.0), Some(MIN_PANEL_PERCENT));
-        assert_eq!(panel_percent(900.0, 1000.0), Some(MAX_PANEL_PERCENT));
-        assert_eq!(panel_percent(250.0, 0.0), None);
-        assert_eq!(panel_percent(f32::NAN, 1000.0), None);
-    }
-
-    #[test]
-    fn window_resize_does_not_rewrite_the_saved_panel_percent() {
-        assert_eq!(
-            navigation_percent_after_drag(21.0, 300.0, 1000.0, false),
-            21.0
-        );
-        assert_eq!(
-            navigation_percent_after_drag(21.0, 400.0, 1000.0, true),
-            40.0
-        );
-        assert_eq!(navigation_percent_after_drag(21.0, 400.0, 0.0, true), 21.0);
-    }
-
-    #[test]
-    fn conversation_title_starts_at_the_left_edge() {
-        let ctx = egui::Context::default();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 140.0));
-        let row = sample_row();
-        let mut panel_left = 0.0;
-        let mut title_x = None;
-        let mut subtitle_x = None;
-        let mut timestamp_x = None;
-        let input = egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-        let output = ctx.run_test_ui(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                panel_left = ui.min_rect().min.x;
-                let mut images = ImageCache::default();
-                let _ = conversation_button(ui, &row, false, &mut images, false);
-            });
-        });
-        for clipped in &output.shapes {
-            if let egui::epaint::Shape::Text(text) = &clipped.shape {
-                match text.galley.text() {
-                    "Общий канал" => title_x = Some(text.pos.x),
-                    "alice: последнее сообщение" => subtitle_x = Some(text.pos.x),
-                    "●" => timestamp_x = Some(text.pos.x),
-                    _ => {}
-                }
-            }
-        }
-        let title_x = title_x.expect("title was not rendered");
-        let subtitle_x = subtitle_x.expect("subtitle was not rendered");
-        let timestamp_x = timestamp_x.expect("badge was not rendered");
-        assert!(
-            title_x < panel_left + 150.0,
-            "title looks right-aligned: x={title_x}, panel left={panel_left}"
-        );
-        assert!(
-            timestamp_x > title_x + 100.0,
-            "meta should stay on the right: badge x={timestamp_x}, title x={title_x}"
-        );
-        assert!(
-            (subtitle_x - title_x).abs() < 1.0,
-            "subtitle must start at the same left edge as the title: subtitle x={subtitle_x}, title x={title_x}"
-        );
-    }
-
-    #[test]
-    fn preview_author_is_blue_and_the_dark_title_is_brighter() {
-        let ctx = egui::Context::default();
-        crate::app::chrome::apply_theme(&ctx, crate::settings::Theme::Dark);
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 140.0));
-        let mut row = sample_row();
-        row.badge = None;
-        let input = egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-        let output = ctx.run_test_ui(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let mut images = ImageCache::default();
-                let _ = conversation_button(ui, &row, false, &mut images, false);
-            });
-        });
-        let mut title = None;
-        let mut subtitle = None;
-        for clipped in &output.shapes {
-            if let egui::epaint::Shape::Text(text) = &clipped.shape {
-                match text.galley.text() {
-                    "Общий канал" => title = Some(text.galley.clone()),
-                    "alice: последнее сообщение" => {
-                        subtitle = Some(text.galley.clone())
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        let title = title.expect("title was not rendered");
-        assert_eq!(
-            title.job.sections[0].format.color, DARK_TITLE_COLOR,
-            "a read title must be lighter than the default dark text"
-        );
-
-        let subtitle = subtitle.expect("subtitle was not rendered");
-        let visuals = &ctx.global_style().visuals;
-        let colors = subtitle
-            .job
-            .sections
-            .iter()
-            .map(|section| section.format.color)
-            .collect::<Vec<_>>();
-        assert_eq!(colors.len(), 2, "author and preview text: {colors:?}");
-        assert_eq!(colors[0], visuals.hyperlink_color);
-        assert_eq!(colors[1], visuals.weak_text_color());
-    }
-
-    #[test]
-    fn unread_badges_prefer_mentions_over_generic_marker() {
-        assert_eq!(
-            unread_badge(ChannelUnread {
-                msg_count: 3,
-                mention_count: 2,
-                last_viewed_at: 0,
-                ..ChannelUnread::default()
-            })
-            .as_deref(),
-            Some("@2")
-        );
-        assert_eq!(
-            unread_badge(ChannelUnread {
-                msg_count: 1,
-                mention_count: 0,
-                last_viewed_at: 0,
-                ..ChannelUnread::default()
-            })
-            .as_deref(),
-            Some("●")
-        );
-        assert!(unread_badge(ChannelUnread::default()).is_none());
-    }
-}
+#[path = "navigation/tests.rs"]
+mod tests;

@@ -164,24 +164,18 @@ impl ApiClient {
         Ok(thread_page(posts, root_id))
     }
     pub async fn older_posts(&self, channel_id: &str, before: &str) -> Result<Vec<Post>, ApiError> {
-        let per_page = PAGE_SIZE.to_string();
-        let posts = self
-            .channel_post_list(
-                channel_id,
-                &[
-                    ("before", before),
-                    ("per_page", per_page.as_str()),
-                    ("collapsedThreads", "true"),
-                ],
-            )
-            .await?;
-        self.hydrate_posts(Self::root_posts(posts)).await
+        self.channel_posts_around(channel_id, "before", before)
+            .await
     }
     pub async fn post_file_infos(&self, post_id: &str) -> Result<Vec<FileAttachment>, ApiError> {
         self.get_json(&format!("posts/{post_id}/files/info"), &[])
             .await
     }
-    async fn hydrate_posts(&self, mut posts: Vec<Post>) -> Result<Vec<Post>, ApiError> {
+    pub(super) async fn prepare_posts<'a>(
+        &self,
+        posts: impl IntoIterator<Item = &'a mut Post>,
+    ) -> Result<(), ApiError> {
+        let mut posts = posts.into_iter().collect::<Vec<_>>();
         for post in &mut posts {
             clamp_post_message(&mut post.message);
         }
@@ -196,17 +190,20 @@ impl ApiClient {
         {
             return Err(error);
         }
-        {
-            let names = lock_unpoisoned(&self.user_names);
-            for post in &mut posts {
-                post.username = names
-                    .message
-                    .get(post.user_id.as_ref())
-                    .map(|(name, _)| name.clone())
-                    .or_else(|| trimmed_name(&post.username))
-                    .unwrap_or_else(|| SharedString::from(crate::mattermost::UNKNOWN_USER));
-            }
+        let names = lock_unpoisoned(&self.user_names);
+        for post in posts {
+            post.username = names
+                .message
+                .get(post.user_id.as_ref())
+                .map(|(name, _)| name.clone())
+                .or_else(|| trimmed_name(&post.username))
+                .unwrap_or_else(|| SharedString::from(crate::mattermost::UNKNOWN_USER));
         }
+        Ok(())
+    }
+
+    async fn hydrate_posts(&self, mut posts: Vec<Post>) -> Result<Vec<Post>, ApiError> {
+        self.prepare_posts(posts.iter_mut()).await?;
         self.hydrate_attachments(&mut posts).await?;
 
         posts.reverse();
@@ -280,19 +277,7 @@ impl ApiClient {
         Ok(fetched)
     }
     pub async fn hydrate_post(&self, mut post: Post) -> Result<Post, ApiError> {
-        let fallback_name = trimmed_name(&post.username);
-        if !post.user_id.is_empty()
-            && let Err(error) = self
-                .resolve_message_authors(&HashSet::from([post.user_id.to_string()]))
-                .await
-            && error.is_unauthorized()
-        {
-            return Err(error);
-        }
-        post.username = self
-            .message_name_shared(post.user_id.as_ref())
-            .or(fallback_name)
-            .unwrap_or_else(|| SharedString::from(crate::mattermost::UNKNOWN_USER));
+        self.prepare_posts(std::iter::once(&mut post)).await?;
         let mut posts = [post];
         self.hydrate_attachments(&mut posts).await?;
         Ok(posts.into_iter().next().expect("one post"))

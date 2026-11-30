@@ -458,17 +458,17 @@ impl SettingsStore {
         updated_ini.setstr(
             UI_SECTION,
             NAV_WIDTH_KEY,
-            Some(&format_percent(normalized.nav_width_percent)),
+            Some(&format_number(normalized.nav_width_percent)),
         );
         updated_ini.setstr(
             UI_SECTION,
             REACTION_PICKER_WIDTH_KEY,
-            Some(&format_size(normalized.reaction_picker_width)),
+            Some(&format_number(normalized.reaction_picker_width)),
         );
         updated_ini.setstr(
             UI_SECTION,
             REACTION_PICKER_HEIGHT_KEY,
-            Some(&format_size(normalized.reaction_picker_height)),
+            Some(&format_number(normalized.reaction_picker_height)),
         );
         updated_ini.setstr(
             UI_SECTION,
@@ -605,22 +605,33 @@ fn normalize_font_size(size: f32) -> f32 {
     }
 }
 
-fn parse_panel_percent(ini: &Ini, key: &str, default: f32, warning: &mut Option<String>) -> f32 {
+fn parse_ui_number(
+    ini: &Ini,
+    key: &str,
+    default: f32,
+    valid: impl Fn(f32) -> bool,
+    warning: &mut Option<String>,
+) -> f32 {
     let Some(value) = ini.get(UI_SECTION, key) else {
         return default;
     };
     match value.trim().parse::<f32>() {
-        Ok(percent)
-            if percent.is_finite()
-                && (MIN_PANEL_PERCENT..=MAX_PANEL_PERCENT).contains(&percent) =>
-        {
-            percent
-        }
+        Ok(number) if number.is_finite() && valid(number) => number,
         _ => {
             push_warning(warning, format!("Invalid [UI] {key}; using {default}"));
             default
         }
     }
+}
+
+fn parse_panel_percent(ini: &Ini, key: &str, default: f32, warning: &mut Option<String>) -> f32 {
+    parse_ui_number(
+        ini,
+        key,
+        default,
+        |percent| (MIN_PANEL_PERCENT..=MAX_PANEL_PERCENT).contains(&percent),
+        warning,
+    )
 }
 
 fn normalize_panel_percent(value: f32, default: f32) -> f32 {
@@ -638,16 +649,13 @@ fn parse_ui_size(
     minimum: f32,
     warning: &mut Option<String>,
 ) -> f32 {
-    let Some(value) = ini.get(UI_SECTION, key) else {
-        return default;
-    };
-    match value.trim().parse::<f32>() {
-        Ok(size) if size.is_finite() && (minimum..=MAX_WINDOW_SIZE).contains(&size) => size,
-        _ => {
-            push_warning(warning, format!("Invalid [UI] {key}; using {default}"));
-            default
-        }
-    }
+    parse_ui_number(
+        ini,
+        key,
+        default,
+        |size| (minimum..=MAX_WINDOW_SIZE).contains(&size),
+        warning,
+    )
 }
 
 fn normalize_ui_size(value: f32, default: f32, minimum: f32) -> f32 {
@@ -658,11 +666,7 @@ fn normalize_ui_size(value: f32, default: f32, minimum: f32) -> f32 {
     }
 }
 
-fn format_size(value: f32) -> String {
-    ((value * 10.0).round() / 10.0).to_string()
-}
-
-fn format_percent(value: f32) -> String {
+fn format_number(value: f32) -> String {
     ((value * 10.0).round() / 10.0).to_string()
 }
 
@@ -1088,7 +1092,7 @@ mod tests {
             ),
             DEFAULT_REACTION_PICKER_WIDTH
         );
-        assert_eq!(format_size(333.34), "333.3");
+        assert_eq!(format_number(333.34), "333.3");
     }
 
     #[test]
@@ -1149,8 +1153,8 @@ mod tests {
         );
         assert_eq!(normalize_panel_percent(90.0, 21.0), MAX_PANEL_PERCENT);
         assert_eq!(normalize_panel_percent(f32::NAN, 21.0), 21.0);
-        assert_eq!(format_percent(27.46), "27.5");
-        assert_eq!(format_percent(41.0), "41");
+        assert_eq!(format_number(27.46), "27.5");
+        assert_eq!(format_number(41.0), "41");
     }
 
     #[test]

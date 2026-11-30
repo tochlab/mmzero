@@ -310,7 +310,7 @@ impl App {
             self.show_thread_screen(ui);
         } else {
             self.show_pinned_panel(ui);
-            self.show_composer(ui);
+            self.show_composer_panel(ui);
             self.show_channel(ui);
         }
 
@@ -333,7 +333,7 @@ impl App {
                     if self.current_composer_key().as_deref() == Some(composer_key.as_str()) {
                         self.sender().send_app(events::AppEvent::FilesSelected {
                             composer_key,
-                            result: Ok(paths),
+                            paths,
                         });
                     } else {
                         self.state

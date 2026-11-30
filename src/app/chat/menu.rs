@@ -14,97 +14,82 @@ pub(super) fn thread_context_menu(
     let follow = std::cell::Cell::new(None);
     let mut copy_link = None;
     let mut copy_image = None;
-    let area = egui::Area::new(egui::Id::unique("message-context-menu"))
-        .kind(egui::UiKind::Menu)
-        .order(egui::Order::Foreground)
-        .fixed_pos(current.pos)
-        .default_size([ctx.global_style().spacing.menu_width, 180.0])
-        .constrain(true)
-        .show(ctx, |ui| {
-            egui::Frame::menu(ui.style()).show(ui, |ui| {
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    if current.can_open_thread && ui.button("Open thread").clicked() {
-                        open_thread.set(true);
-                    }
-                    if current.can_open_thread {
-                        let label = if current.followed {
-                            "Unfollow thread"
-                        } else {
-                            "Follow thread"
-                        };
-                        if ui
-                            .add_enabled(!current.follow_pending, egui::Button::new(label))
-                            .clicked()
-                        {
-                            follow.set(Some(!current.followed));
+    let rect = show_context_menu(
+        ctx,
+        "message-context-menu",
+        current.pos,
+        [ctx.global_style().spacing.menu_width, 180.0],
+        |ui| {
+            if current.can_open_thread && ui.button("Open thread").clicked() {
+                open_thread.set(true);
+            }
+            if current.can_open_thread {
+                let label = if current.followed {
+                    "Unfollow thread"
+                } else {
+                    "Follow thread"
+                };
+                if ui
+                    .add_enabled(!current.follow_pending, egui::Button::new(label))
+                    .clicked()
+                {
+                    follow.set(Some(!current.followed));
+                }
+            }
+            if current.can_edit && ui.button("Edit message").clicked() {
+                edit_message.set(true);
+            }
+            if ui.button("Add reaction").clicked() {
+                add_reaction.set(true);
+            }
+            let copy_label = if current.copy_text.is_some() {
+                "Copy"
+            } else {
+                "Copy message"
+            };
+            if ui.button(copy_label).clicked() {
+                copy_text.set(true);
+            }
+            if current.links.len() == 1 {
+                if ui.button("Copy link").clicked() {
+                    copy_link = current.links.first().cloned();
+                }
+            } else if !current.links.is_empty() {
+                ui.menu_button("Copy link", |ui| {
+                    for link in &current.links {
+                        if ui.button(menu_label(link)).on_hover_text(link).clicked() {
+                            copy_link = Some(link.clone());
+                            ui.close();
                         }
-                    }
-                    if current.can_edit && ui.button("Edit message").clicked() {
-                        edit_message.set(true);
-                    }
-                    if ui.button("Add reaction").clicked() {
-                        add_reaction.set(true);
-                    }
-                    let copy_label = if current.copy_text.is_some() {
-                        "Copy"
-                    } else {
-                        "Copy message"
-                    };
-                    if ui.button(copy_label).clicked() {
-                        copy_text.set(true);
-                    }
-                    if current.links.len() == 1 {
-                        if ui.button("Copy link").clicked() {
-                            copy_link = current.links.first().cloned();
-                        }
-                    } else if !current.links.is_empty() {
-                        ui.menu_button("Copy link", |ui| {
-                            for link in &current.links {
-                                if ui.button(menu_label(link)).on_hover_text(link).clicked() {
-                                    copy_link = Some(link.clone());
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                    if current.images.len() == 1 {
-                        if ui.button("Copy image").clicked() {
-                            copy_image = current.images.first().cloned();
-                        }
-                    } else if !current.images.is_empty() {
-                        ui.menu_button("Copy image", |ui| {
-                            for image in &current.images {
-                                let name = image.display_name();
-                                if ui.button(menu_label(name)).on_hover_text(name).clicked() {
-                                    copy_image = Some(image.clone());
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                    let pin_label = if current.pinned {
-                        "Unpin message"
-                    } else {
-                        "Pin message"
-                    };
-                    if ui.button(pin_label).clicked() {
-                        pin.set(true);
                     }
                 });
-            });
-        });
-
-    let click_pos = ctx
-        .input(|input| {
-            input
-                .pointer
-                .any_click()
-                .then(|| input.pointer.interact_pos())
-                .flatten()
-        })
-        .or_else(|| context_secondary_click(ctx));
-    let clicked_outside = !fresh && click_pos.is_some_and(|pos| !area.response.rect.contains(pos));
-    let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+            }
+            if current.images.len() == 1 {
+                if ui.button("Copy image").clicked() {
+                    copy_image = current.images.first().cloned();
+                }
+            } else if !current.images.is_empty() {
+                ui.menu_button("Copy image", |ui| {
+                    for image in &current.images {
+                        let name = image.display_name();
+                        if ui.button(menu_label(name)).on_hover_text(name).clicked() {
+                            copy_image = Some(image.clone());
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            let pin_label = if current.pinned {
+                "Unpin message"
+            } else {
+                "Pin message"
+            };
+            if ui.button(pin_label).clicked() {
+                pin.set(true);
+            }
+        },
+    );
+    let dismissed = context_menu_dismissed(ctx, rect, fresh);
     if open_thread.get() {
         return menu
             .take()
@@ -150,7 +135,7 @@ pub(super) fn thread_context_menu(
         }
         return None;
     }
-    if clicked_outside || escaped {
+    if dismissed {
         *menu = None;
     }
     None

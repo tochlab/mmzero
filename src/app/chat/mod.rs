@@ -21,8 +21,10 @@ use super::profiles::ProfileEntry;
 
 pub(super) const MAX_ATTACHMENTS: usize = 10;
 
+mod composer;
 mod menu;
 mod message;
+mod pinned;
 mod profile;
 
 use self::menu::thread_context_menu;
@@ -274,6 +276,46 @@ pub(super) fn context_secondary_click(ctx: &egui::Context) -> Option<egui::Pos2>
         .secondary_click()
 }
 
+pub(super) fn show_context_menu(
+    ctx: &egui::Context,
+    id: &str,
+    pos: egui::Pos2,
+    default_size: [f32; 2],
+    content: impl FnOnce(&mut egui::Ui),
+) -> egui::Rect {
+    egui::Area::new(egui::Id::unique(id))
+        .kind(egui::UiKind::Menu)
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .default_size(default_size)
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                    content(ui);
+                });
+            });
+        })
+        .response
+        .rect
+}
+
+pub(super) fn context_menu_dismissed(ctx: &egui::Context, rect: egui::Rect, fresh: bool) -> bool {
+    let click_pos = ctx
+        .input(|input| {
+            input
+                .pointer
+                .any_click()
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        })
+        .or_else(|| context_secondary_click(ctx));
+    let clicked_outside = !fresh && click_pos.is_some_and(|pos| !rect.contains(pos));
+    let escaped =
+        ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    clicked_outside || escaped
+}
+
 fn menu_matches_view(
     menu: &ThreadMenu,
     active_channel: Option<&str>,
@@ -374,338 +416,6 @@ impl HeightCache {
 }
 
 impl App {
-    pub(super) fn show_composer(&mut self, ui: &mut egui::Ui) {
-        self.show_composer_panel(ui);
-    }
-
-    pub(super) fn show_composer_panel(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let in_thread = self.state.thread.selected_thread.is_some();
-        let editing = self.edit_post.is_some();
-        let request_focus = !editing && self.focus_composer;
-        let hint = if in_thread {
-            "Reply in thread…"
-        } else if self.state.selected_channel.is_none() {
-            "Select a channel first…"
-        } else {
-            "Write a message…"
-        };
-        let send_label = if in_thread { "Reply" } else { "Send" };
-        let composer_key = self.current_composer_key();
-        let selected_files = composer_key
-            .as_ref()
-            .and_then(|key| self.attachments.get(key))
-            .cloned()
-            .unwrap_or_default();
-        let draft_empty = if in_thread {
-            self.state.thread.thread_draft.trim().is_empty()
-        } else {
-            self.state.draft.trim().is_empty()
-        };
-        let reply_channel = self
-            .state
-            .thread
-            .thread_channel_id
-            .clone()
-            .or_else(|| self.state.selected_channel.clone());
-        let target_available = if in_thread {
-            reply_channel.is_some()
-        } else {
-            self.state.selected_channel.is_some()
-        };
-        let send_enabled = target_available
-            && !self.state.sending()
-            && (!draft_empty || !selected_files.is_empty());
-        let attach_enabled = !self.state.sending() && reply_channel.is_some();
-        let mention_channel = if in_thread {
-            reply_channel.clone()
-        } else {
-            self.state.selected_channel.clone()
-        };
-        self.prepare_mention_channel(mention_channel.as_deref());
-        let modal_open = self.overlays.create_chat.is_some()
-            || self.overlays.emoji_picker.is_some()
-            || self.overlays.settings_open
-            || self.overlays.about_open
-            || self.image_viewer.is_some();
-        let mut send = false;
-        let mut attach = false;
-        let mut mention_active = false;
-        let mut remove_files = Vec::new();
-        let mut edit_outcome = EditComposerOutcome::default();
-        egui::Panel::bottom(ui::COMPOSER_PANEL_ID)
-            .default_size(ui::composer_panel_height(&ctx))
-            .show(ui, |ui| {
-                ui.add_enabled_ui(!modal_open, |ui| {
-                    egui::Frame::new()
-                        .fill(ui.visuals().faint_bg_color)
-                        .corner_radius(egui::CornerRadius::same(12))
-                        .inner_margin(egui::Margin::symmetric(8, 6))
-                        .show(ui, |ui| {
-                            if editing {
-                                edit_outcome =
-                                    self.show_edit_composer_row(ui, self.settings.send_shortcut);
-                            } else {
-                                remove_files = attachment_chips(ui, &selected_files);
-                                let draft = if in_thread {
-                                    &mut self.state.thread.thread_draft
-                                } else {
-                                    &mut self.state.draft
-                                };
-                                let outcome = ui::composer_row_with_mentions(
-                                    ui,
-                                    ui::ComposerRow {
-                                        draft,
-                                        mention_state: &mut self.mention_input,
-                                        hint,
-                                        send_label,
-                                        send_enabled,
-                                        attach_enabled,
-                                        show_attach: true,
-                                        editor_id: None,
-                                        send_shortcut: self.settings.send_shortcut,
-                                        users: self.mention_users.as_deref().unwrap_or_default(),
-                                        loading: self.mention_loading,
-                                        error: self.mention_error.as_deref(),
-                                        request_focus,
-                                    },
-                                );
-                                send = outcome.send;
-                                attach = outcome.attach;
-                                mention_active = outcome.mention_active;
-                            }
-                        });
-                });
-            });
-        if editing {
-            if ui::keyboard_available(ui) {
-                let escaped = ctx
-                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                if edit_outcome.cancel || escaped {
-                    self.cancel_edit_post();
-                } else if edit_outcome.save {
-                    self.submit_edit_post();
-                } else if edit_outcome.mention_active
-                    && let Some(channel_id) = reply_channel.clone()
-                {
-                    self.load_mention_users(channel_id);
-                }
-            }
-            return;
-        }
-        if request_focus && ui::composer_input_has_focus(&ctx) {
-            self.focus_composer = false;
-        }
-        if ui::keyboard_available(ui) {
-            self.attach_pasted_image(&ctx, composer_key.as_deref());
-        }
-        if mention_active && let Some(channel_id) = reply_channel.clone() {
-            self.load_mention_users(channel_id);
-        }
-        if send {
-            self.focus_composer = true;
-            if in_thread {
-                let (Some(channel_id), Some(root_id)) = (
-                    reply_channel.clone(),
-                    self.state.thread.selected_thread.clone(),
-                ) else {
-                    return;
-                };
-                let message = self.state.thread.thread_draft.clone();
-                let files = composer_key
-                    .as_ref()
-                    .and_then(|key| self.attachments.get(key))
-                    .cloned()
-                    .unwrap_or_default();
-                self.handle_action(Action::SendPost {
-                    channel_id,
-                    root_id: Some(root_id),
-                    message,
-                    composer_key: composer_key.clone().unwrap_or_default(),
-                    files,
-                });
-            } else if let Some(channel_id) = self.state.selected_channel.clone() {
-                let message = self.state.draft.clone();
-                let files = composer_key
-                    .as_ref()
-                    .and_then(|key| self.attachments.get(key))
-                    .cloned()
-                    .unwrap_or_default();
-                self.handle_action(Action::SendPost {
-                    channel_id,
-                    root_id: None,
-                    message,
-                    composer_key: composer_key.clone().unwrap_or_default(),
-                    files,
-                });
-            }
-        }
-        if let Some(key) = composer_key.as_deref() {
-            let emptied = remove_selected_files(&mut self.attachments, key, &remove_files);
-            if emptied && !remove_files.is_empty() {
-                ui::reset_composer_panel_height(&ctx);
-            }
-            if attach {
-                self.pick_attachments(key.to_owned());
-            }
-        }
-    }
-
-    pub(super) fn current_composer_key(&self) -> Option<String> {
-        if let Some(root) = self.state.thread.selected_thread.as_deref() {
-            let channel = self
-                .state
-                .thread
-                .thread_channel_id
-                .as_deref()
-                .or(self.state.selected_channel.as_deref())?;
-            return Some(thread_composer_key(channel, root));
-        }
-        self.state
-            .selected_channel
-            .as_deref()
-            .map(channel_composer_key)
-    }
-
-    pub(super) fn show_pinned_panel(&mut self, ui: &mut egui::Ui) {
-        if !self.state.pinned.open {
-            return;
-        }
-        let Some(channel_id) = self.state.selected_channel.clone() else {
-            self.state.reset_pinned();
-            return;
-        };
-        let width = pinned_panel_width(ui.ctx().content_rect().width());
-        let focus_post_id = self.state.posts.focus_post_id.clone();
-        let mut close = false;
-        let mut retry = false;
-        let mut jump = None;
-        let mut unpin = None;
-        let load_images = self.image_viewer.is_none();
-        let current_user_id = self.state.current_user_id().map(str::to_owned);
-        {
-            let pinned = &self.state.pinned;
-            let custom_emoji = &self.state.custom_emoji;
-            let markdown = &mut self.markdown;
-            let images = &mut self.images;
-            let emoji_textures = &mut self.emoji_textures;
-            let heights = &mut self.heights;
-            let reactions = &mut self.reactions;
-            let mut caches = CardCaches {
-                images,
-                markdown,
-                emoji_textures,
-                custom_emoji,
-                heights,
-                reactions,
-            };
-            let mut card_context = CardContext {
-                current_user_id: current_user_id.as_deref(),
-                caches: &mut caches,
-                load_images,
-            };
-            egui::Panel::right("pinned-messages")
-                .resizable(false)
-                .default_size(width)
-                .min_size(width)
-                .max_size(width)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong("Pinned messages");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Close").clicked() {
-                                close = true;
-                            }
-                        });
-                    });
-                    ui.separator();
-                    if pinned.loading && pinned.posts.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.weak("Loading pinned messages…");
-                        });
-                        return;
-                    }
-                    if pinned.failed {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            "Could not load pinned messages",
-                        );
-                        if ui.button("Retry").clicked() {
-                            retry = true;
-                        }
-                        if pinned.posts.is_empty() {
-                            return;
-                        }
-                    }
-                    if pinned.posts.is_empty() {
-                        ui.weak("No pinned messages");
-                        return;
-                    }
-                    let area = ui.available_rect_before_wrap();
-                    let key_scrolled = ui::keyboard_scroll_in(ui, area, area.height());
-                    egui::ScrollArea::vertical()
-                        .id_salt(("pinned-messages", channel_id.as_str()))
-                        .auto_shrink([false, false])
-                        .animated(!key_scrolled)
-                        .show(ui, |ui| {
-                            for post in &pinned.posts {
-                                let focused = focus_post_id.as_deref() == Some(post.id.as_str());
-                                let own = current_user_id.as_deref() == Some(post.user_id.as_str());
-                                let card = ui
-                                    .scope(|ui| {
-                                        pinned_message_card(ui, post, own, &mut card_context)
-                                    })
-                                    .response;
-                                if focused {
-                                    draw_focus_border(ui, card.rect);
-                                }
-                                ui.horizontal(|ui| {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button("Unpin").clicked() {
-                                                unpin = Some(post.id.to_string());
-                                            }
-                                            if ui
-                                                .small_button("Jump")
-                                                .on_hover_text("Jump to this message")
-                                                .clicked()
-                                            {
-                                                jump = Some(post.id.to_string());
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.add_space(4.0);
-                            }
-                        });
-                });
-        }
-        if close {
-            self.state.hide_pinned();
-            return;
-        }
-        if retry {
-            self.handle_action(Action::LoadPinned { channel_id });
-            return;
-        }
-        if let Some(post_id) = jump {
-            self.handle_action(Action::JumpToPost {
-                channel_id,
-                post_id,
-            });
-            return;
-        }
-        if let Some(post_id) = unpin {
-            self.handle_action(Action::SetPostPinned {
-                channel_id,
-                post_id,
-                pinned: false,
-            });
-        }
-    }
-
     pub(super) fn show_thread_screen(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let Some(root_id) = self.state.thread.selected_thread.clone() else {
@@ -936,7 +646,10 @@ impl App {
         }
         self.apply_message_actions(actions);
         if let Some(following) = follow {
-            self.set_thread_following(root_id.clone(), following);
+            self.handle_action(Action::SetThreadFollowing {
+                thread_id: root_id.clone(),
+                following,
+            });
         }
         if jump_to_latest {
             self.state.thread.thread_viewing_latest = true;
@@ -1262,7 +975,10 @@ impl App {
         if let Some(favorite) = toggle_favorite
             && let Some(channel_id) = channel_id.clone()
         {
-            self.set_channel_favorite(channel_id, favorite);
+            self.handle_action(Action::SetChannelFavorite {
+                channel_id,
+                favorite,
+            });
         }
         if reload_latest {
             if let Some(channel_id) = channel_id.clone() {

@@ -139,6 +139,7 @@ struct Runner {
     start: Instant,
     next_repaint: Option<Instant>,
     redraw_deadline: Option<Instant>,
+    pending_deltas: egui::TexturesDelta,
 }
 
 pub(crate) fn run(
@@ -184,6 +185,7 @@ pub(crate) fn run(
         start: Instant::now(),
         next_repaint: None,
         redraw_deadline: None,
+        pending_deltas: egui::TexturesDelta::default(),
     };
     let result = event_loop.run_app(&mut runner);
     if !runner.exited {
@@ -242,9 +244,6 @@ impl Runner {
         });
         self.attach_window(event_loop, window)?;
         self.run_frame(event_loop);
-        if let Some(window) = self.window.as_ref() {
-            window.window.set_visible(true);
-        }
         Ok(())
     }
 
@@ -530,17 +529,17 @@ impl Runner {
         let size: [u32; 2] = window.window.inner_size().into();
         let clear_color = clear_color(&self.ctx);
 
+        self.pending_deltas.append(output.textures_delta);
         if let Some(gl) = self.gl.as_mut()
             && gl.current.is_some()
             && let Some(painter) = gl.painter.as_mut()
         {
             painter.clear(size, clear_color);
-            let mut textures_delta = output.textures_delta;
             painter.paint_and_update_textures(
                 size,
                 pixels_per_point,
                 &primitives,
-                &mut textures_delta,
+                &mut self.pending_deltas,
             );
         }
 
@@ -568,8 +567,21 @@ impl Runner {
         }
         self.exited = true;
         self.app.on_exit();
+        self.destroy_painter();
         self.destroy_window();
         event_loop.exit();
+    }
+
+    fn destroy_painter(&mut self) {
+        let Some(gl) = self.gl.as_mut() else {
+            return;
+        };
+        if gl.current.is_none() {
+            return;
+        }
+        if let Some(painter) = gl.painter.as_mut() {
+            painter.destroy();
+        }
     }
 
     fn schedule_repaint(&mut self, when: Instant) {
@@ -602,11 +614,12 @@ impl Runner {
                 self.run_logic(event_loop);
             }
         }
-        let next = self.next_repaint.or(self.redraw_deadline);
-        event_loop.set_control_flow(match next {
-            Some(next) => ControlFlow::WaitUntil(next),
-            None => ControlFlow::Wait,
-        });
+        event_loop.set_control_flow(
+            match earliest_instant(self.next_repaint, self.redraw_deadline) {
+                Some(next) => ControlFlow::WaitUntil(next),
+                None => ControlFlow::Wait,
+            },
+        );
     }
 
     fn is_minimized(&self) -> bool {
@@ -651,7 +664,9 @@ impl Runner {
 
 impl Drop for Runner {
     fn drop(&mut self) {
+        self.destroy_painter();
         self.destroy_window();
+        self.pending_deltas.clear();
     }
 }
 
@@ -752,6 +767,13 @@ impl ApplicationHandler<UserEvent> for Runner {
     }
 }
 
+fn earliest_instant(first: Option<Instant>, second: Option<Instant>) -> Option<Instant> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.min(second)),
+        (first, second) => first.or(second),
+    }
+}
+
 fn load_gl(config: &Config) -> Arc<glow::Context> {
     let display = config.display();
     Arc::new(unsafe {
@@ -813,6 +835,19 @@ fn clear_color(ctx: &egui::Context) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_earliest_scheduled_wake_up_wins() {
+        let now = Instant::now();
+        let earlier = now + Duration::from_millis(10);
+        let later = now + Duration::from_millis(500);
+
+        assert_eq!(earliest_instant(None, None), None);
+        assert_eq!(earliest_instant(Some(earlier), None), Some(earlier));
+        assert_eq!(earliest_instant(None, Some(later)), Some(later));
+        assert_eq!(earliest_instant(Some(later), Some(earlier)), Some(earlier));
+        assert_eq!(earliest_instant(Some(earlier), Some(later)), Some(earlier));
+    }
 
     #[test]
     fn default_viewport_is_used_without_saved_geometry() {

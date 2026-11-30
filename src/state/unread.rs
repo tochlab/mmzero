@@ -1,5 +1,9 @@
 use super::*;
 
+fn is_direct_conversation(channel: &Channel) -> bool {
+    matches!(channel.channel_type.as_str(), "D" | "G")
+}
+
 impl AppState {
     fn has_unread(&self, channel_id: &str, include_replies: bool) -> bool {
         self.unread.unread.get(channel_id).is_some_and(|unread| {
@@ -9,6 +13,17 @@ impl AppState {
                 unread.is_unread()
             }
         })
+    }
+
+    fn count_unread<'a>(
+        &self,
+        channels: impl Iterator<Item = &'a Channel>,
+        include_replies: bool,
+        keep: impl Fn(&Channel) -> bool,
+    ) -> usize {
+        channels
+            .filter(|channel| keep(channel) && self.has_unread(&channel.id, include_replies))
+            .count()
     }
 
     pub fn tray_unread_state(&self) -> (bool, bool) {
@@ -46,19 +61,8 @@ impl AppState {
     }
 
     pub fn unread_counts(&self) -> (usize, usize, usize) {
-        let channels = self
-            .channels
-            .iter()
-            .filter(|channel| self.has_unread(&channel.id, false))
-            .count();
-        let direct = self
-            .direct_channels
-            .iter()
-            .filter(|channel| {
-                matches!(channel.channel_type.as_str(), "D" | "G")
-                    && self.has_unread(&channel.id, true)
-            })
-            .count();
+        let channels = self.count_unread(self.channels.iter(), false, |_| true);
+        let direct = self.count_unread(self.direct_channels.iter(), false, is_direct_conversation);
         let threads = self
             .threads
             .threads
@@ -69,22 +73,12 @@ impl AppState {
     }
 
     pub fn favorites_unread_count(&self) -> usize {
-        let channels = self
-            .channels
-            .iter()
-            .filter(|channel| {
-                self.is_favorite_channel(&channel.id) && self.has_unread(&channel.id, false)
-            })
-            .count();
-        let direct = self
-            .direct_channels
-            .iter()
-            .filter(|channel| {
-                matches!(channel.channel_type.as_str(), "D" | "G")
-                    && self.is_favorite_channel(&channel.id)
-                    && self.has_unread(&channel.id, true)
-            })
-            .count();
+        let channels = self.count_unread(self.channels.iter(), false, |channel| {
+            self.is_favorite_channel(&channel.id)
+        });
+        let direct = self.count_unread(self.direct_channels.iter(), false, |channel| {
+            is_direct_conversation(channel) && self.is_favorite_channel(&channel.id)
+        });
         channels + direct
     }
 

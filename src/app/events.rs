@@ -40,7 +40,7 @@ pub(super) enum AppEvent {
     },
     FilesSelected {
         composer_key: String,
-        result: Result<Vec<std::path::PathBuf>, String>,
+        paths: Vec<std::path::PathBuf>,
     },
     AttachmentPickerClosed {
         composer_key: String,
@@ -113,6 +113,12 @@ impl EventSender {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TaskScope {
+    Session,
+    Team,
+}
+
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) enum TaskKind {
     Login,
@@ -152,6 +158,46 @@ pub(super) enum TaskKind {
 }
 
 impl TaskKind {
+    fn scope(self) -> TaskScope {
+        match self {
+            Self::Channels
+            | Self::Posts
+            | Self::OlderPosts
+            | Self::Thread
+            | Self::Threads
+            | Self::TrayThreads
+            | Self::RefreshPosts
+            | Self::Unread
+            | Self::Navigation
+            | Self::Mentions
+            | Self::DirectChat
+            | Self::CreateChannel
+            | Self::UserDirectory
+            | Self::Pinned
+            | Self::JumpPost
+            | Self::Mute
+            | Self::Pin
+            | Self::ThreadRead
+            | Self::ChannelRead
+            | Self::ThreadFollow
+            | Self::Favorites
+            | Self::FavoriteToggle => TaskScope::Team,
+
+            Self::Login
+            | Self::SendPost
+            | Self::Permalink
+            | Self::CustomEmoji
+            | Self::CopyImage
+            | Self::RecentEmojiLoad
+            | Self::RecentEmojiSave
+            | Self::Profile
+            | Self::Reaction
+            | Self::EditPost
+            | Self::Logout
+            | Self::Realtime => TaskScope::Session,
+        }
+    }
+
     fn operation(self) -> Option<OperationKind> {
         match self {
             Self::Login => Some(OperationKind::Login),
@@ -193,6 +239,19 @@ impl Tasks {
         ids.into_iter()
             .filter_map(|id| self.entries.remove(&id))
             .map(|entry| entry.handle)
+            .collect()
+    }
+
+    fn take_scope(&mut self, scope: TaskScope) -> Vec<(TaskKind, AbortHandle)> {
+        let ids = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.kind.scope() == scope)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        ids.into_iter()
+            .filter_map(|id| self.entries.remove(&id))
+            .map(|entry| (entry.kind, entry.handle))
             .collect()
     }
 
@@ -256,6 +315,15 @@ impl App {
         self.finish_aborted_tasks(kind, handles);
     }
 
+    pub(super) fn cancel_team_tasks(&mut self) {
+        for (kind, handle) in self.tasks.take_scope(TaskScope::Team) {
+            handle.abort();
+            if let Some(operation) = kind.operation() {
+                self.state.finish_operation(operation);
+            }
+        }
+    }
+
     pub(super) fn settle_tasks(&mut self) {
         for kind in self.tasks.take_finished() {
             if let Some(operation) = kind.operation() {
@@ -273,6 +341,7 @@ impl App {
         }
         self.recover_edit_after_event_overflow();
         self.images.abandon_pending();
+        self.state.clear_pending_requests();
         self.pending_permalink = None;
         self.pending_thread_focus = None;
         self.state.set_error_status(
@@ -282,6 +351,7 @@ impl App {
             Action::RefreshNavigation,
             Action::RefreshUnread,
             Action::RefreshThreads,
+            Action::LoadFavorites,
         ];
         if self.state.posts.latest_loaded
             && let Some(channel_id) = self.state.selected_channel.clone()
@@ -449,20 +519,23 @@ impl App {
                 }
             }
 
-            let custom_emoji_changed = matches!(
-                &event,
-                UiEvent::CustomEmojiLoaded { .. } | UiEvent::CustomEmojiAdded(_)
-            );
-            let recent_emoji_used = if let UiEvent::ReactionToggled {
-                emoji_name,
-                added: true,
-                result: Ok(()),
-                ..
-            } = &event
-            {
-                Some(emoji_name.clone())
-            } else {
-                None
+            let custom_emoji_changed = match &event {
+                UiEvent::CustomEmojiLoaded { generation, result } => {
+                    result.is_ok() && *generation == self.state.custom_emoji.load.generation
+                }
+                UiEvent::CustomEmojiAdded(_) => true,
+                _ => false,
+            };
+            let recent_emoji_used = match &event {
+                UiEvent::ReactionToggled {
+                    post_id,
+                    emoji_name,
+                    added: true,
+                    result: Ok(()),
+                } if self.state.is_reaction_pending(post_id, emoji_name) => {
+                    Some(emoji_name.clone())
+                }
+                _ => None,
             };
             let actions = self.state.apply_event(event);
             if custom_emoji_changed {
@@ -613,23 +686,20 @@ impl App {
             }
             AppEvent::FilesSelected {
                 composer_key,
-                result,
-            } => match result {
-                Ok(paths) => {
-                    if !paths.is_empty() {
-                        let selected = self.attachments.entry(composer_key).or_default();
-                        let (added, skipped) = chat::merge_attachments(selected, &paths);
-                        if skipped > 0 {
-                            self.state.set_status(format!(
-                                "Attached {added} file(s); {skipped} skipped \
-                                 (only files are accepted, at most {} per message)",
-                                chat::MAX_ATTACHMENTS
-                            ));
-                        }
+                paths,
+            } => {
+                if !paths.is_empty() {
+                    let selected = self.attachments.entry(composer_key).or_default();
+                    let (added, skipped) = chat::merge_attachments(selected, &paths);
+                    if skipped > 0 {
+                        self.state.set_status(format!(
+                            "Attached {added} file(s); {skipped} skipped \
+                             (only files are accepted, at most {} per message)",
+                            chat::MAX_ATTACHMENTS
+                        ));
                     }
                 }
-                Err(error) => self.state.set_error_status(error),
-            },
+            }
             AppEvent::AttachmentPickerClosed { composer_key } => {
                 if self
                     .attachments
@@ -834,5 +904,43 @@ mod tests {
         assert_eq!(TaskKind::Thread.operation(), Some(OperationKind::Thread));
         assert_eq!(TaskKind::Unread.operation(), None);
         assert_eq!(TaskKind::RefreshPosts.operation(), None);
+    }
+
+    #[test]
+    fn team_tasks_cover_the_forgotten_thread_follow() {
+        assert_eq!(TaskKind::ThreadFollow.scope(), TaskScope::Team);
+        assert_eq!(TaskKind::FavoriteToggle.scope(), TaskScope::Team);
+        assert_eq!(TaskKind::Channels.scope(), TaskScope::Team);
+        assert_eq!(TaskKind::Mentions.scope(), TaskScope::Team);
+
+        assert_eq!(TaskKind::SendPost.scope(), TaskScope::Session);
+        assert_eq!(TaskKind::EditPost.scope(), TaskScope::Session);
+        assert_eq!(TaskKind::Reaction.scope(), TaskScope::Session);
+        assert_eq!(TaskKind::Realtime.scope(), TaskScope::Session);
+    }
+
+    #[test]
+    fn taking_a_scope_removes_only_its_tasks() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut tasks = Tasks::default();
+        for kind in [
+            TaskKind::ThreadFollow,
+            TaskKind::Channels,
+            TaskKind::SendPost,
+        ] {
+            tasks.insert(
+                kind,
+                runtime.spawn(std::future::pending::<()>()).abort_handle(),
+            );
+        }
+
+        let taken = tasks.take_scope(TaskScope::Team);
+
+        assert_eq!(taken.len(), 2);
+        assert_eq!(tasks.take_kind(TaskKind::SendPost).len(), 1);
+        assert!(tasks.take_kind(TaskKind::ThreadFollow).is_empty());
+        assert!(tasks.take_kind(TaskKind::Channels).is_empty());
     }
 }

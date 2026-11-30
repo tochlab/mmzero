@@ -122,27 +122,7 @@ impl App {
         self.close_create_chat();
         self.overlays.navigation_menu = None;
         self.overlays.conversation_menu = None;
-        for kind in [
-            TaskKind::Channels,
-            TaskKind::Posts,
-            TaskKind::OlderPosts,
-            TaskKind::Thread,
-            TaskKind::RefreshPosts,
-            TaskKind::Threads,
-            TaskKind::TrayThreads,
-            TaskKind::Favorites,
-            TaskKind::FavoriteToggle,
-            TaskKind::Unread,
-            TaskKind::Navigation,
-            TaskKind::Pinned,
-            TaskKind::JumpPost,
-            TaskKind::ChannelRead,
-            TaskKind::ThreadRead,
-            TaskKind::Mute,
-            TaskKind::Pin,
-        ] {
-            self.cancel_task(kind);
-        }
+        self.cancel_team_tasks();
         self.prepare_mention_channel(None);
 
         self.images.cancel_queued();
@@ -233,7 +213,6 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
-        self.cancel_task(TaskKind::RefreshPosts);
         let (generation, refresh_generation) = self.state.begin_refresh_posts();
         let events = self.sender();
         self.spawn_task(TaskKind::RefreshPosts, async move {
@@ -377,7 +356,6 @@ impl App {
         let Some(generation) = self.state.begin_pinned_load(&channel_id) else {
             return;
         };
-        self.cancel_task(TaskKind::Pinned);
         let events = self.sender();
         self.spawn_task(TaskKind::Pinned, async move {
             let result = api.pinned_posts(&channel_id).await;
@@ -585,7 +563,6 @@ impl App {
             .iter()
             .map(|team| team.id.clone())
             .collect::<Vec<_>>();
-        self.cancel_task(TaskKind::Unread);
         let generation = self.state.begin_unread_refresh();
         let events = self.sender();
         self.spawn_task(TaskKind::Unread, async move {
@@ -607,7 +584,6 @@ impl App {
             .map(|team| team.id.clone())
             .collect::<Vec<_>>();
         let muted_channels = self.state.unread.muted.clone();
-        self.cancel_task(TaskKind::TrayThreads);
         let generation = self.state.begin_tray_threads_refresh();
         let events = self.sender();
         self.spawn_task(TaskKind::TrayThreads, async move {
@@ -623,7 +599,6 @@ impl App {
         let Some(team_id) = self.state.selected_team.clone() else {
             return;
         };
-        self.cancel_task(TaskKind::Navigation);
         let generation = self.state.begin_navigation_refresh();
         let events = self.sender();
         self.spawn_task(TaskKind::Navigation, async move {
@@ -647,7 +622,6 @@ impl App {
         let Some((generation, page)) = self.state.begin_threads_load(reset) else {
             return;
         };
-        self.cancel_task(TaskKind::Threads);
         let events = self.sender();
         self.spawn_task(TaskKind::Threads, async move {
             let result = api.user_threads(&team_id, THREADS_PAGE_SIZE, page).await;

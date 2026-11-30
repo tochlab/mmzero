@@ -368,6 +368,20 @@ fn direct_tab_count_includes_group_conversations() {
             ..ChannelUnread::default()
         },
     );
+    assert_eq!(
+        state.unread_counts(),
+        (0, 1, 0),
+        "thread replies in a direct message do not count for the Direct tab"
+    );
+
+    state.unread.unread.insert(
+        "dm".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            all_msg_count: 1,
+            ..ChannelUnread::default()
+        },
+    );
     assert_eq!(state.unread_counts(), (0, 2, 0));
 }
 
@@ -401,7 +415,7 @@ fn direct_thread_reply_counts_for_tray_but_not_for_channel_badge() {
     assert!(state.tray_has_unread());
 }
 #[test]
-fn group_thread_replies_count_as_unread_like_direct_messages() {
+fn group_thread_replies_count_for_the_tray_but_not_the_direct_tab() {
     let mut state = AppState::new(String::new(), String::new());
     state.set_direct_channels(vec![group_channel("gm", 5)]);
     let mut group_reply = reply("r", "root", 30);
@@ -412,7 +426,8 @@ fn group_thread_replies_count_as_unread_like_direct_messages() {
     let unread = state.unread_for("gm").unwrap();
     assert_eq!(unread.msg_count, 0);
     assert_eq!(unread.all_msg_count, 1);
-    assert_eq!(state.unread_counts().1, 1);
+    assert_eq!(state.unread_counts().1, 0);
+    assert_eq!(state.tray_unread_state(), (false, true));
 }
 
 #[test]
@@ -732,6 +747,7 @@ fn unpinning_updates_loaded_posts_and_refreshes_the_pinned_list() {
         is_pinned: true,
         ..post("pinned", "a", 10)
     }];
+    assert!(state.begin_post_pin("pinned"));
     let actions = state.apply_event(UiEvent::PostPinUpdated {
         channel_id: "a".to_owned(),
         post_id: "pinned".to_owned(),
@@ -780,11 +796,11 @@ fn reading_direct_thread_clears_only_that_threads_direct_unread_count() {
     state.apply_unread_snapshot(snapshot);
     assert_eq!(state.unread_for("dm").unwrap().all_msg_count, 3);
     assert_eq!(state.unread_for("dm").unwrap().mention_count, 0);
-    assert_eq!(
-        state.unread_counts().1,
-        1,
+    assert!(
+        state.tray_unread_state().0,
         "other DM messages remain unread"
     );
+    assert_eq!(state.unread_counts().1, 0);
 
     state.apply_event(UiEvent::ThreadMarkedRead {
         thread_id: "root".to_owned(),
@@ -3043,6 +3059,16 @@ fn favorites_count_unread_channels_and_direct_messages() {
     );
     assert_eq!(state.favorites_unread_count(), 2);
     assert_eq!(state.unread_counts().0, 1);
+
+    state.unread.unread.insert(
+        "dm".to_owned(),
+        ChannelUnread {
+            all_msg_count: 3,
+            mention_count: 0,
+            ..ChannelUnread::default()
+        },
+    );
+    assert_eq!(state.favorites_unread_count(), 1);
 }
 
 #[test]
@@ -3157,4 +3183,90 @@ fn a_complete_threads_load_keeps_a_pending_follow() {
     });
 
     assert!(state.is_thread_followed("new"));
+}
+
+#[test]
+fn a_stale_mute_result_is_ignored() {
+    let mut state = state_with_channels();
+    let actions = state.apply_event(UiEvent::ChannelMuteUpdated {
+        channel_id: "a".to_owned(),
+        muted: true,
+        result: Ok(()),
+    });
+    assert!(actions.is_empty());
+    assert!(!state.is_channel_muted("a"));
+}
+
+#[test]
+fn a_stale_pin_result_is_ignored() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![Post {
+        is_pinned: true,
+        ..post("pinned", "a", 10)
+    }];
+    let actions = state.apply_event(UiEvent::PostPinUpdated {
+        channel_id: "a".to_owned(),
+        post_id: "pinned".to_owned(),
+        pinned: false,
+        result: Ok(()),
+    });
+    assert!(actions.is_empty());
+    assert!(state.posts.posts[0].is_pinned);
+}
+
+#[test]
+fn a_stale_reaction_result_is_ignored() {
+    let mut state = state_with_channels();
+    let post_id = "post-1";
+    state.posts.posts = vec![post(post_id, "a", 10)];
+    state.apply_reaction(
+        &Reaction {
+            user_id: "user".to_owned().into(),
+            post_id: post_id.to_owned().into(),
+            emoji_name: "smile".to_owned(),
+            create_at: 1,
+        },
+        true,
+    );
+    let actions = state.apply_event(UiEvent::ReactionToggled {
+        post_id: post_id.to_owned(),
+        emoji_name: "smile".to_owned(),
+        added: true,
+        result: Err(ApiError::Internal("boom".to_owned())),
+    });
+    assert!(actions.is_empty());
+    assert_eq!(state.posts.posts[0].metadata.reactions.len(), 1);
+}
+
+#[test]
+fn clear_pending_requests_releases_stuck_controls() {
+    let mut state = state_with_channels();
+    state.favorites.pending.insert("a".to_owned());
+    state
+        .threads
+        .pending_follows
+        .insert("root".to_owned(), true);
+    state.unread.pending_mute.insert("a".to_owned());
+    state.pinned.pending.insert("post".to_owned());
+    state
+        .pending_reactions
+        .insert(("post".to_owned(), "smile".to_owned()));
+    state.unread.pending_read_channels.insert("a".to_owned());
+    state.threads.pending_thread_reads.insert("root".to_owned());
+    state.begin_operation(OperationKind::Channels);
+    state.begin_operation(OperationKind::Posts);
+
+    state.clear_pending_requests();
+
+    assert!(state.favorites.pending.is_empty());
+    assert!(state.threads.pending_follows.is_empty());
+    assert!(state.unread.pending_mute.is_empty());
+    assert!(state.pinned.pending.is_empty());
+    assert!(state.pending_reactions.is_empty());
+    assert!(state.unread.pending_read_channels.is_empty());
+    assert!(state.threads.pending_thread_reads.is_empty());
+    assert!(!state.channels_loading());
+    assert!(!state.posts_loading());
+    assert!(!state.is_busy());
 }

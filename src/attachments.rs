@@ -22,7 +22,10 @@ fn ensure_pasted_image_dir(dir: &Path) -> std::io::Result<()> {
             "pasted-image path exists and is not a directory",
         ));
     }
+    #[cfg(unix)]
     let mut builder = std::fs::DirBuilder::new();
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt as _;

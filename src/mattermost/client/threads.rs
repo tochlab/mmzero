@@ -18,31 +18,8 @@ impl ApiClient {
             .await?;
 
         let mut threads = response.threads;
-        for thread in &mut threads {
-            clamp_post_message(&mut thread.post.message);
-        }
-        let user_ids = threads
-            .iter()
-            .filter(|thread| !thread.post.user_id.is_empty())
-            .map(|thread| thread.post.user_id.to_string())
-            .collect::<HashSet<_>>();
-
-        if let Err(error) = self.resolve_message_authors(&user_ids).await
-            && error.is_unauthorized()
-        {
-            return Err(error);
-        }
-        {
-            let names = lock_unpoisoned(&self.user_names);
-            for thread in &mut threads {
-                thread.post.username = names
-                    .message
-                    .get(thread.post.user_id.as_ref())
-                    .map(|(name, _)| name.clone())
-                    .or_else(|| trimmed_name(&thread.post.username))
-                    .unwrap_or_else(|| SharedString::from(crate::mattermost::UNKNOWN_USER));
-            }
-        }
+        self.prepare_posts(threads.iter_mut().map(|thread| &mut thread.post))
+            .await?;
 
         intern_posts(threads.iter_mut().map(|thread| &mut thread.post));
 

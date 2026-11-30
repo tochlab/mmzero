@@ -567,7 +567,9 @@ impl AppState {
                 added,
                 result,
             } => {
-                self.finish_reaction_toggle(&post_id, &emoji_name);
+                if !self.finish_reaction_toggle(&post_id, &emoji_name) {
+                    return actions;
+                }
                 if let Err(error) = result {
                     let user_id = self.current_user_id().unwrap_or_default().to_owned();
                     self.apply_reaction(
@@ -669,7 +671,9 @@ impl AppState {
                 pinned,
                 result,
             } => {
-                self.pinned.pending.remove(&post_id);
+                if !self.pinned.pending.remove(&post_id) {
+                    return actions;
+                }
                 match result {
                     Ok(()) => {
                         self.set_post_pinned_local(&post_id, pinned);
@@ -723,7 +727,9 @@ impl AppState {
                 muted,
                 result,
             } => {
-                self.unread.pending_mute.remove(&channel_id);
+                if !self.unread.pending_mute.remove(&channel_id) {
+                    return actions;
+                }
                 match result {
                     Ok(()) => {
                         if muted {

@@ -513,9 +513,14 @@ impl AppState {
             .insert((post_id.to_owned(), emoji_name.to_owned()))
     }
 
-    pub fn finish_reaction_toggle(&mut self, post_id: &str, emoji_name: &str) {
+    pub fn is_reaction_pending(&self, post_id: &str, emoji_name: &str) -> bool {
         self.pending_reactions
-            .remove(&(post_id.to_owned(), emoji_name.to_owned()));
+            .contains(&(post_id.to_owned(), emoji_name.to_owned()))
+    }
+
+    pub fn finish_reaction_toggle(&mut self, post_id: &str, emoji_name: &str) -> bool {
+        self.pending_reactions
+            .remove(&(post_id.to_owned(), emoji_name.to_owned()))
     }
 
     pub fn reset_pinned(&mut self) {
@@ -685,6 +690,7 @@ impl AppState {
         self.posts.scroll_anchor_post_id = None;
         self.thread.thread_scroll_anchor_post_id = None;
         self.posts.pending_refresh_posts = None;
+        self.pending_reactions.clear();
         self.begin_operation(OperationKind::Channels);
         self.set_status("Loading channels…");
         self.data_generation
@@ -910,6 +916,18 @@ impl AppState {
 
     pub fn sending(&self) -> bool {
         self.pending(OperationKind::SendPost) > 0
+    }
+
+    pub(crate) fn clear_pending_requests(&mut self) {
+        self.pending_operations.clear();
+        self.pending_reactions.clear();
+        self.unread.pending_mute.clear();
+        self.unread.pending_read_channels.clear();
+        self.unread.pending_thread_read_adjustments.clear();
+        self.threads.pending_thread_reads.clear();
+        self.threads.pending_follows.clear();
+        self.favorites.pending.clear();
+        self.pinned.pending.clear();
     }
 
     pub(crate) fn clear_session_data(&mut self) {
