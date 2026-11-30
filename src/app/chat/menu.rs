@@ -11,6 +11,7 @@ pub(super) fn thread_context_menu(
     let add_reaction = std::cell::Cell::new(false);
     let copy_text = std::cell::Cell::new(false);
     let pin = std::cell::Cell::new(false);
+    let follow = std::cell::Cell::new(None);
     let mut copy_link = None;
     let mut copy_image = None;
     let area = egui::Area::new(egui::Id::unique("message-context-menu"))
@@ -24,6 +25,19 @@ pub(super) fn thread_context_menu(
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                     if current.can_open_thread && ui.button("Open thread").clicked() {
                         open_thread.set(true);
+                    }
+                    if current.can_open_thread {
+                        let label = if current.followed {
+                            "Unfollow thread"
+                        } else {
+                            "Follow thread"
+                        };
+                        if ui
+                            .add_enabled(!current.follow_pending, egui::Button::new(label))
+                            .clicked()
+                        {
+                            follow.set(Some(!current.followed));
+                        }
                     }
                     if current.can_edit && ui.button("Edit message").clicked() {
                         edit_message.set(true);
@@ -95,6 +109,12 @@ pub(super) fn thread_context_menu(
         return menu
             .take()
             .map(|menu| ThreadMenuAction::OpenThread(menu.post_id));
+    }
+    if let Some(following) = follow.get() {
+        return menu.take().map(|menu| ThreadMenuAction::SetFollowing {
+            thread_id: menu.post_id,
+            following,
+        });
     }
     if edit_message.get() {
         return menu.take().map(|menu| ThreadMenuAction::EditMessage {

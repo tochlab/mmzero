@@ -44,10 +44,20 @@ struct ConversationRow {
 }
 
 pub(super) struct ConversationMenu {
-    channel_id: String,
-    direct: bool,
+    target: ConversationMenuTarget,
     pos: egui::Pos2,
     fresh: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ConversationMenuTarget {
+    Channel { channel_id: String, direct: bool },
+    Thread { thread_id: String },
+}
+
+enum ConversationMenuChoice {
+    SetMuted { channel_id: String, muted: bool },
+    UnfollowThread { thread_id: String },
 }
 
 pub(super) struct NavigationMenu {
@@ -391,12 +401,24 @@ impl App {
                             if cursor && keys.moved {
                                 response.scroll_to_me(None);
                             }
-                            if let (ConversationTarget::Channel { direct }, true) =
-                                (&row.target, ui::keyboard_available(ui))
+                            if ui::keyboard_available(ui)
                                 && let Some(pos) = chat::context_secondary_click(ui.ctx())
                                 && response.rect.contains(pos)
                             {
-                                menu_request = Some((row.id.clone(), *direct, pos));
+                                let target = match &row.target {
+                                    ConversationTarget::Channel { direct } => {
+                                        ConversationMenuTarget::Channel {
+                                            channel_id: row.id.clone(),
+                                            direct: *direct,
+                                        }
+                                    }
+                                    ConversationTarget::Thread(thread_id) => {
+                                        ConversationMenuTarget::Thread {
+                                            thread_id: thread_id.clone(),
+                                        }
+                                    }
+                                };
+                                menu_request = Some((target, pos));
                             }
                             if response.clicked() && !row.selected && !menu_open {
                                 clicked_row = Some(index);
@@ -447,17 +469,26 @@ impl App {
                 fresh: true,
             });
         }
-        if let Some((channel_id, direct, pos)) = menu_request {
+        if let Some((target, pos)) = menu_request {
             self.overlays.navigation_menu = None;
             self.overlays.conversation_menu = Some(ConversationMenu {
-                channel_id,
-                direct,
+                target,
                 pos,
                 fresh: true,
             });
         }
-        if let Some((channel_id, muted)) = self.show_conversation_menu(&ctx) {
-            self.handle_action(Action::SetChannelMuted { channel_id, muted });
+        if let Some(choice) = self.show_conversation_menu(&ctx) {
+            match choice {
+                ConversationMenuChoice::SetMuted { channel_id, muted } => {
+                    self.handle_action(Action::SetChannelMuted { channel_id, muted });
+                }
+                ConversationMenuChoice::UnfollowThread { thread_id } => {
+                    self.handle_action(Action::SetThreadFollowing {
+                        thread_id,
+                        following: false,
+                    });
+                }
+            }
         }
         if let Some(choice) = self.show_navigation_menu(&ctx) {
             match choice {
@@ -484,18 +515,35 @@ impl App {
         }
     }
 
-    fn show_conversation_menu(&mut self, ctx: &egui::Context) -> Option<(String, bool)> {
+    fn show_conversation_menu(&mut self, ctx: &egui::Context) -> Option<ConversationMenuChoice> {
         let menu = self.overlays.conversation_menu.as_mut()?;
-        if !self.state.is_known_channel(&menu.channel_id) {
-            self.overlays.conversation_menu = None;
-            return None;
-        }
-        let channel_id = menu.channel_id.clone();
-        let direct = menu.direct;
+        let target = menu.target.clone();
         let pos = menu.pos;
         let fresh = std::mem::replace(&mut menu.fresh, false);
-        let muted = self.state.is_channel_muted(&channel_id);
-        let pending = self.state.unread.pending_mute.contains(&channel_id);
+        let muted = match &target {
+            ConversationMenuTarget::Channel { channel_id, .. } => {
+                if !self.state.is_known_channel(channel_id) {
+                    self.overlays.conversation_menu = None;
+                    return None;
+                }
+                self.state.is_channel_muted(channel_id)
+            }
+            ConversationMenuTarget::Thread { thread_id } => {
+                if !self.state.is_thread_followed(thread_id) {
+                    self.overlays.conversation_menu = None;
+                    return None;
+                }
+                false
+            }
+        };
+        let pending = match &target {
+            ConversationMenuTarget::Channel { channel_id, .. } => {
+                self.state.unread.pending_mute.contains(channel_id)
+            }
+            ConversationMenuTarget::Thread { thread_id } => {
+                self.state.is_thread_follow_pending(thread_id)
+            }
+        };
         let mut action = None;
         let area = egui::Area::new(egui::Id::unique("conversation-context-menu"))
             .kind(egui::UiKind::Menu)
@@ -507,14 +555,31 @@ impl App {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
                     ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                         ui.set_min_width(180.0);
-                        let label = match (direct, muted) {
-                            (true, false) => "Mute conversation",
-                            (true, true) => "Unmute conversation",
-                            (false, false) => "Mute channel",
-                            (false, true) => "Unmute channel",
-                        };
-                        if ui.add_enabled(!pending, egui::Button::new(label)).clicked() {
-                            action = Some(!muted);
+                        match &target {
+                            ConversationMenuTarget::Channel { channel_id, direct } => {
+                                let label = match (direct, muted) {
+                                    (true, false) => "Mute conversation",
+                                    (true, true) => "Unmute conversation",
+                                    (false, false) => "Mute channel",
+                                    (false, true) => "Unmute channel",
+                                };
+                                if ui.add_enabled(!pending, egui::Button::new(label)).clicked() {
+                                    action = Some(ConversationMenuChoice::SetMuted {
+                                        channel_id: channel_id.clone(),
+                                        muted: !muted,
+                                    });
+                                }
+                            }
+                            ConversationMenuTarget::Thread { thread_id } => {
+                                if ui
+                                    .add_enabled(!pending, egui::Button::new("Unfollow thread"))
+                                    .clicked()
+                                {
+                                    action = Some(ConversationMenuChoice::UnfollowThread {
+                                        thread_id: thread_id.clone(),
+                                    });
+                                }
+                            }
                         }
                     });
                 });
@@ -532,9 +597,9 @@ impl App {
             !fresh && click_pos.is_some_and(|pos| !area.response.rect.contains(pos));
         let escaped =
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        if let Some(muted) = action {
+        if action.is_some() {
             self.overlays.conversation_menu = None;
-            return Some((channel_id, muted));
+            return action;
         }
         if clicked_outside || escaped {
             self.overlays.conversation_menu = None;

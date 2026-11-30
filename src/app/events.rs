@@ -145,6 +145,7 @@ pub(super) enum TaskKind {
     ChannelRead,
     EditPost,
     Logout,
+    ThreadFollow,
     Realtime,
 }
 
@@ -756,6 +757,10 @@ impl App {
                 thread_id,
                 timestamp,
             } => self.mark_thread_read(thread_id, timestamp),
+            Action::SetThreadFollowing {
+                thread_id,
+                following,
+            } => self.set_thread_following(thread_id, following),
             Action::ExpireSession => self.end_session(SessionEnd::Expired),
         }
     }

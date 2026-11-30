@@ -2864,3 +2864,113 @@ fn channels_loading_tracks_the_channels_operation() {
     state.finish_operation(OperationKind::Channels);
     assert!(!state.channels_loading());
 }
+
+#[test]
+fn following_a_thread_adds_it_to_the_followed_list() {
+    let mut state = state_with_channels();
+    let mut root = post("root", "a", 100);
+    root.reply_count = 4;
+    state.posts.posts.push(root);
+
+    assert!(!state.is_thread_followed("root"));
+    assert!(state.begin_thread_follow("root", true));
+    assert!(!state.begin_thread_follow("root", false));
+    assert!(state.is_thread_follow_pending("root"));
+
+    state.apply_event(UiEvent::ThreadFollowUpdated {
+        thread_id: "root".to_owned(),
+        following: true,
+        result: Ok(()),
+    });
+
+    assert!(!state.is_thread_follow_pending("root"));
+    assert!(state.is_thread_followed("root"));
+    let thread = state
+        .threads
+        .threads
+        .iter()
+        .find(|thread| thread.id == "root")
+        .expect("followed thread is added to the list");
+    assert_eq!(thread.reply_count, 4);
+    assert_eq!(thread.post.id, "root");
+    assert_eq!(thread.unread_replies, 0);
+}
+
+#[test]
+fn unfollowing_a_thread_removes_it_from_the_followed_list() {
+    let mut state = state_with_channels();
+    state.threads.threads.push(user_thread("t1", "a", 10));
+    state.threads.followed_threads.insert("t1".to_owned());
+    assert!(state.is_thread_followed("t1"));
+
+    assert!(state.begin_thread_follow("t1", false));
+    state.apply_event(UiEvent::ThreadFollowUpdated {
+        thread_id: "t1".to_owned(),
+        following: false,
+        result: Ok(()),
+    });
+
+    assert!(!state.is_thread_followed("t1"));
+    assert!(!state.is_thread_follow_pending("t1"));
+    assert!(state.threads.threads.is_empty());
+}
+
+#[test]
+fn a_failed_follow_leaves_the_thread_unfollowed() {
+    let mut state = state_with_channels();
+    state.posts.posts.push(post("root", "a", 10));
+
+    assert!(state.begin_thread_follow("root", true));
+    state.apply_event(UiEvent::ThreadFollowUpdated {
+        thread_id: "root".to_owned(),
+        following: true,
+        result: Err(ApiError::Internal("boom".to_owned())),
+    });
+
+    assert!(!state.is_thread_followed("root"));
+    assert!(!state.is_thread_follow_pending("root"));
+    assert!(state.threads.threads.is_empty());
+}
+
+#[test]
+fn a_stale_follow_result_is_ignored() {
+    let mut state = state_with_channels();
+    state.posts.posts.push(post("root", "a", 10));
+
+    assert!(state.begin_thread_follow("root", true));
+    state.apply_event(UiEvent::ThreadFollowUpdated {
+        thread_id: "root".to_owned(),
+        following: true,
+        result: Ok(()),
+    });
+    assert!(state.is_thread_followed("root"));
+
+    assert!(state.begin_thread_follow("root", false));
+    let actions = state.apply_event(UiEvent::ThreadFollowUpdated {
+        thread_id: "root".to_owned(),
+        following: true,
+        result: Ok(()),
+    });
+
+    assert!(actions.is_empty());
+    assert!(state.is_thread_followed("root"));
+    assert!(state.is_thread_follow_pending("root"));
+}
+
+#[test]
+fn loaded_threads_are_known_as_followed() {
+    let mut state = state_with_channels();
+    let (generation, page) = state.begin_threads_load(true).unwrap();
+    state.apply_event(UiEvent::ThreadsLoaded {
+        generation,
+        reset: true,
+        page,
+        result: Ok(ThreadsPage {
+            threads: vec![user_thread("t1", "a", 10)],
+            total: 1,
+        }),
+    });
+
+    assert!(state.is_thread_followed("t1"));
+    assert_eq!(state.threads.threads.len(), 1);
+}

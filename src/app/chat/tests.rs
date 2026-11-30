@@ -1116,6 +1116,8 @@ fn sample_menu() -> Option<ThreadMenu> {
         can_open_thread: true,
         can_edit: true,
         pinned: false,
+        followed: false,
+        follow_pending: false,
         pos: egui::pos2(80.0, 80.0),
         fresh: true,
     })
@@ -1271,6 +1273,64 @@ fn the_message_menu_opens_the_thread() {
         Some(ThreadMenuAction::OpenThread(ref post_id)) if post_id == "post-1"
     ));
     assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
+fn the_message_menu_follows_the_thread() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Follow thread"), "{texts:?}");
+    assert!(menu.is_some());
+
+    let center = text_rect(&texts, "Follow thread").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, opened, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert_eq!(
+        opened,
+        Some(ThreadMenuAction::SetFollowing {
+            thread_id: "post-1".to_owned(),
+            following: true,
+        })
+    );
+    assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
+fn the_message_menu_unfollows_the_thread() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    menu.as_mut().expect("sample menu").followed = true;
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Unfollow thread"), "{texts:?}");
+
+    let center = text_rect(&texts, "Unfollow thread").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, opened, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert_eq!(
+        opened,
+        Some(ThreadMenuAction::SetFollowing {
+            thread_id: "post-1".to_owned(),
+            following: false,
+        })
+    );
+}
+
+#[test]
+fn the_message_menu_ignores_follow_clicks_while_a_request_is_pending() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    menu.as_mut().expect("sample menu").follow_pending = true;
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Follow thread"), "{texts:?}");
+
+    let center = text_rect(&texts, "Follow thread").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, opened, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert_eq!(opened, None);
 }
 
 #[test]

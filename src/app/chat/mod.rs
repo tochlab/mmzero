@@ -89,6 +89,8 @@ impl MessageActions {
         post_id: &str,
         channel_id: Option<&str>,
         view_thread_id: Option<&str>,
+        followed: bool,
+        follow_pending: bool,
     ) {
         match action {
             MessageAction::None => {}
@@ -117,6 +119,8 @@ impl MessageActions {
                         can_open_thread,
                         can_edit,
                         pinned,
+                        followed,
+                        follow_pending,
                         pos,
                         fresh: true,
                     });
@@ -164,6 +168,8 @@ pub(super) struct ThreadMenu {
     can_open_thread: bool,
     can_edit: bool,
     pinned: bool,
+    followed: bool,
+    follow_pending: bool,
     pos: egui::Pos2,
     fresh: bool,
 }
@@ -182,6 +188,10 @@ enum ThreadMenuAction {
         channel_id: String,
         post_id: String,
         pinned: bool,
+    },
+    SetFollowing {
+        thread_id: String,
+        following: bool,
     },
 }
 
@@ -731,10 +741,13 @@ impl App {
             .unwrap_or(self.state.thread.thread_posts.len() as i64);
         let can_load_older =
             self.state.thread.can_load_older_thread && !self.state.thread_loading();
+        let followed = self.state.is_thread_followed(&root_id);
+        let follow_pending = self.state.is_thread_follow_pending(&root_id);
         let stick =
             self.state.thread.thread_viewing_latest || self.state.thread.thread_jump_to_latest;
         let force_bottom = self.state.thread.thread_jump_to_latest;
         let mut close = false;
+        let mut follow = None;
         let mut load_older = false;
         let mut reached_latest = false;
         let mut jump_to_latest = false;
@@ -790,6 +803,18 @@ impl App {
                     ui.label(egui::RichText::new(label).weak());
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (label, hint) = if followed {
+                        ("Unfollow", "Stop following this thread")
+                    } else {
+                        ("Follow", "Follow this thread to keep it in Threads")
+                    };
+                    if ui
+                        .add_enabled(!follow_pending, egui::Button::new(label))
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
+                        follow = Some(!followed);
+                    }
                     ui.label(display::reply_count_label(reply_count));
                 });
             });
@@ -838,6 +863,8 @@ impl App {
                             &root.id,
                             reply_channel.as_deref(),
                             Some(&root_id),
+                            followed,
+                            follow_pending,
                         );
                         ui.add_space(6.0);
                     } else {
@@ -863,7 +890,14 @@ impl App {
                             focus_post_id.as_deref() == Some(post.id.as_str()),
                             scroll_anchor.as_deref() == Some(post.id.as_str()),
                         );
-                        actions.record(action, &post.id, reply_channel.as_deref(), Some(&root_id));
+                        actions.record(
+                            action,
+                            &post.id,
+                            reply_channel.as_deref(),
+                            Some(&root_id),
+                            followed,
+                            follow_pending,
+                        );
                     }
                     if force_bottom {
                         ui.scroll_to_cursor_animation(
@@ -901,6 +935,9 @@ impl App {
             return;
         }
         self.apply_message_actions(actions);
+        if let Some(following) = follow {
+            self.set_thread_following(root_id.clone(), following);
+        }
         if jump_to_latest {
             self.state.thread.thread_viewing_latest = true;
             self.state.thread.thread_jump_to_latest = true;
@@ -1151,7 +1188,14 @@ impl App {
                             focus_post_id.as_deref() == Some(post.id.as_str()),
                             scroll_anchor.as_deref() == Some(post.id.as_str()),
                         );
-                        actions.record(action, &post.id, Some(channel_id), None);
+                        actions.record(
+                            action,
+                            &post.id,
+                            Some(channel_id),
+                            None,
+                            self.state.is_thread_followed(&post.id),
+                            self.state.is_thread_follow_pending(&post.id),
+                        );
                     }
                     if force_bottom {
                         ui.scroll_to_cursor_animation(
@@ -1295,6 +1339,15 @@ impl App {
                     channel_id,
                     post_id,
                     pinned,
+                });
+            }
+            Some(ThreadMenuAction::SetFollowing {
+                thread_id,
+                following,
+            }) => {
+                self.handle_action(Action::SetThreadFollowing {
+                    thread_id,
+                    following,
                 });
             }
             None => {}

@@ -463,6 +463,10 @@ pub(crate) fn older_thread_query(
     ]
 }
 
+pub(crate) fn thread_following_path(user_id: &str, team_id: &str, thread_id: &str) -> String {
+    format!("users/{user_id}/teams/{team_id}/threads/{thread_id}/following")
+}
+
 pub(crate) fn thread_read_path(
     user_id: &str,
     team_id: &str,

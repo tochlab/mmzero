@@ -280,6 +280,13 @@ fn older_thread_query_includes_post_id_and_create_timestamp() {
     assert_eq!(query[3], ("perPage", (PAGE_SIZE + 2).to_string()));
 }
 #[test]
+fn thread_following_path_matches_the_documented_thread_route() {
+    assert_eq!(
+        thread_following_path("user-id", "team-id", "thread-id"),
+        "users/user-id/teams/team-id/threads/thread-id/following"
+    );
+}
+#[test]
 fn thread_read_path_advances_past_the_last_reply() {
     assert_eq!(
         thread_read_path("user-id", "team-id", "thread-id", 1_735_000_000_123),
@@ -2297,6 +2304,44 @@ mod test_server {
         let request = String::from_utf8_lossy(&requests[0]);
         assert!(
             request.starts_with("DELETE /api/v4/users/me/posts/post-1/reactions/thumbsup "),
+            "unexpected request: {request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn following_a_thread_uses_the_following_route() {
+        let (base, captured) =
+            serve_capturing([Response::ok(br#"{"status":"OK"}"#.to_vec())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        client
+            .set_thread_following("team-1", "thread-1", true)
+            .await
+            .unwrap();
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(
+            request.starts_with("PUT /api/v4/users/me/teams/team-1/threads/thread-1/following "),
+            "unexpected request: {request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unfollowing_a_thread_deletes_the_following_route() {
+        let (base, captured) =
+            serve_capturing([Response::ok(br#"{"status":"OK"}"#.to_vec())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        client
+            .set_thread_following("team-1", "thread-1", false)
+            .await
+            .unwrap();
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(
+            request.starts_with("DELETE /api/v4/users/me/teams/team-1/threads/thread-1/following "),
             "unexpected request: {request}"
         );
     }

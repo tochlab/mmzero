@@ -134,6 +134,11 @@ pub enum UiEvent {
         page: usize,
         result: Result<ThreadsPage, ApiError>,
     },
+    ThreadFollowUpdated {
+        thread_id: String,
+        following: bool,
+        result: Result<(), ApiError>,
+    },
     ThreadMarkedRead {
         thread_id: String,
         timestamp: i64,
@@ -212,6 +217,10 @@ pub enum Action {
     MarkThreadRead {
         thread_id: String,
         timestamp: i64,
+    },
+    SetThreadFollowing {
+        thread_id: String,
+        following: bool,
     },
     ExpireSession,
 }
@@ -763,6 +772,9 @@ impl AppState {
                                 thread.last_viewed_at = thread.last_viewed_at.max(*read_at);
                             }
                         }
+                        for thread in &incoming {
+                            self.threads.followed_threads.insert(thread.id.clone());
+                        }
                         if reset {
                             self.threads.threads = incoming;
                         } else {
@@ -792,6 +804,26 @@ impl AppState {
                         self.threads.threads_load_failed = true;
                         actions.extend(self.handle_api_error(&error));
                     }
+                }
+            }
+            UiEvent::ThreadFollowUpdated {
+                thread_id,
+                following,
+                result,
+            } => {
+                if !self.apply_thread_follow(&thread_id, following, result.is_ok()) {
+                    return actions;
+                }
+                match result {
+                    Ok(()) => {
+                        self.set_status(if following {
+                            "Following thread"
+                        } else {
+                            "Thread unfollowed"
+                        });
+                        actions.push(Action::RefreshThreads);
+                    }
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
                 }
             }
             UiEvent::ThreadMarkedRead {

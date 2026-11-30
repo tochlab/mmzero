@@ -273,6 +273,29 @@ impl App {
         });
     }
 
+    pub(super) fn set_thread_following(&mut self, thread_id: String, following: bool) {
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let Some(team_id) = self.state.selected_team.clone() else {
+            return;
+        };
+        if !self.state.begin_thread_follow(&thread_id, following) {
+            return;
+        }
+        let events = self.sender();
+        self.spawn_tracked_task(TaskKind::ThreadFollow, async move {
+            let result = api
+                .set_thread_following(&team_id, &thread_id, following)
+                .await;
+            events.send(UiEvent::ThreadFollowUpdated {
+                thread_id,
+                following,
+                result,
+            });
+        });
+    }
+
     pub(super) fn set_channel_muted(&mut self, channel_id: String, muted: bool) {
         if !self.state.begin_channel_mute(&channel_id) {
             return;

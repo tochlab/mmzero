@@ -53,6 +53,26 @@ impl ApiClient {
             total: response.total,
         })
     }
+    pub async fn set_thread_following(
+        &self,
+        team_id: &str,
+        thread_id: &str,
+        following: bool,
+    ) -> Result<(), ApiError> {
+        let user_id = self.current_user_id()?;
+        let path = thread_following_path(user_id, team_id, thread_id);
+        self.send_request(&|client| {
+            let request = if following {
+                client.http.put(client.endpoint(&path)?)
+            } else {
+                client.http.delete(client.endpoint(&path)?)
+            };
+            client.authorized_json(request)
+        })
+        .await?;
+        Ok(())
+    }
+
     pub async fn mark_thread_read(
         &self,
         team_id: &str,

@@ -22,8 +22,8 @@ pub use realtime::{RealtimeEvent, parse_realtime_event};
 #[cfg(test)]
 pub(crate) use client::{
     CreatePost, MAX_CACHED_USER_NAMES, MAX_CONCURRENT_REQUESTS, Timeouts, USER_NAME_TTL,
-    UploadResponse, UploadedFileId, lock_unpoisoned, older_thread_query, thread_query,
-    thread_read_path, threads_query, trim_user_names, upload_file_ids,
+    UploadResponse, UploadedFileId, lock_unpoisoned, older_thread_query, thread_following_path,
+    thread_query, thread_read_path, threads_query, trim_user_names, upload_file_ids,
 };
 #[cfg(test)]
 pub(crate) use error::JSON_BODY_LIMIT;

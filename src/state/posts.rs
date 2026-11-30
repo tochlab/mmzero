@@ -363,6 +363,28 @@ impl AppState {
                 .any(|thread| predicate(&thread.post))
     }
 
+    pub(crate) fn post_copy(&self, post_id: &str) -> Option<&Post> {
+        self.thread
+            .thread_root_post
+            .as_ref()
+            .filter(|post| post.id == post_id)
+            .or_else(|| self.posts.posts.iter().find(|post| post.id == post_id))
+            .or_else(|| {
+                self.thread
+                    .thread_posts
+                    .iter()
+                    .find(|post| post.id == post_id)
+            })
+            .or_else(|| self.pinned.posts.iter().find(|post| post.id == post_id))
+            .or_else(|| {
+                self.threads
+                    .threads
+                    .iter()
+                    .find(|thread| thread.post.id == post_id)
+                    .map(|thread| &thread.post)
+            })
+    }
+
     pub(crate) fn apply_post_edit(&mut self, post: &Post) {
         self.for_each_post_copy_mut(&post.id, |existing| {
             if post.edit_at >= existing.edit_at {

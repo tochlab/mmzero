@@ -149,6 +149,10 @@ pub struct ThreadsState {
     pub tray_generation: u64,
     pub pending_thread_reads: HashSet<String>,
     pub thread_last_read_at: HashMap<String, i64>,
+
+    pub pending_follows: HashMap<String, bool>,
+
+    pub followed_threads: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -356,6 +360,79 @@ impl AppState {
         thread.is_unread_for(&self.unread.muted)
     }
 
+    pub fn is_thread_followed(&self, thread_id: &str) -> bool {
+        self.threads.followed_threads.contains(thread_id)
+            || self
+                .threads
+                .threads
+                .iter()
+                .any(|thread| thread.id == thread_id)
+    }
+
+    pub fn is_thread_follow_pending(&self, thread_id: &str) -> bool {
+        self.threads.pending_follows.contains_key(thread_id)
+    }
+
+    pub(crate) fn begin_thread_follow(&mut self, thread_id: &str, following: bool) -> bool {
+        if self.threads.pending_follows.contains_key(thread_id) {
+            return false;
+        }
+        self.threads
+            .pending_follows
+            .insert(thread_id.to_owned(), following);
+        true
+    }
+
+    pub(crate) fn apply_thread_follow(
+        &mut self,
+        thread_id: &str,
+        following: bool,
+        succeeded: bool,
+    ) -> bool {
+        if self.threads.pending_follows.get(thread_id) != Some(&following) {
+            return false;
+        }
+        self.threads.pending_follows.remove(thread_id);
+        if !succeeded {
+            return true;
+        }
+        if following {
+            self.threads.followed_threads.insert(thread_id.to_owned());
+            if !self
+                .threads
+                .threads
+                .iter()
+                .any(|thread| thread.id == thread_id)
+                && let Some(thread) = self.thread_record(thread_id)
+            {
+                self.threads.threads.push(thread);
+            }
+        } else {
+            self.threads.followed_threads.remove(thread_id);
+            self.threads.threads.retain(|thread| thread.id != thread_id);
+        }
+        true
+    }
+
+    fn thread_record(&self, thread_id: &str) -> Option<UserThread> {
+        let post = self.post_copy(thread_id)?.clone();
+        let last_reply_at = if self.thread.selected_thread.as_deref() == Some(thread_id) {
+            self.thread.thread_last_reply_at
+        } else {
+            0
+        }
+        .max(post.create_at);
+        Some(UserThread {
+            id: thread_id.to_owned(),
+            reply_count: post.reply_count,
+            last_reply_at,
+            last_viewed_at: 0,
+            unread_replies: 0,
+            unread_mentions: 0,
+            post,
+        })
+    }
+
     pub fn begin_channel_mute(&mut self, channel_id: &str) -> bool {
         self.is_known_channel(channel_id) && self.unread.pending_mute.insert(channel_id.to_owned())
     }
@@ -525,6 +602,8 @@ impl AppState {
         self.threads.tray_signal = TraySignal::Unknown;
         self.threads.pending_thread_reads.clear();
         self.threads.thread_last_read_at.clear();
+        self.threads.pending_follows.clear();
+        self.threads.followed_threads.clear();
         self.posts.viewing_latest_messages = true;
         self.draft.clear();
         self.drafts.clear();
