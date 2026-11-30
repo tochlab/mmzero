@@ -1,7 +1,5 @@
 use std::time::{Duration, Instant};
 
-use eframe::egui;
-
 use crate::display;
 use crate::images::ImageCache;
 use crate::mattermost::{ApiError, Channel, MentionUser};

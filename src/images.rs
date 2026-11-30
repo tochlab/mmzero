@@ -1,8 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
-
 use crate::mattermost::{ApiError, FileVariant};
 
 pub const MAX_PREVIEW_TEXTURE_SIDE: u32 = 1024;

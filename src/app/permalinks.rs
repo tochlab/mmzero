@@ -1,5 +1,3 @@
-use eframe::egui;
-
 use crate::markdown::block_disallowed_open_urls;
 use crate::mattermost::{ApiError, MessagePermalink, Post};
 use crate::state::Action;

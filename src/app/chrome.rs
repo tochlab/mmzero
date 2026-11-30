@@ -1,5 +1,3 @@
-use eframe::egui;
-
 use crate::settings::{
     DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, SendShortcut, Theme, WindowGeometry,
 };

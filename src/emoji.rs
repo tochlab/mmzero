@@ -1,7 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 
-use eframe::egui;
 use serde::Deserialize;
 
 const INDEX_JSON: &str = include_str!("../assets/emoji/index.json");

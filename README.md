@@ -131,7 +131,7 @@ HTTP and WebSocket use the system root certificates. This allows connecting to a
 ## Limitations
 
 - Only one Mattermost server and one active session are supported at a time.
-- While the window is hidden to the tray, the unread indicator keeps updating: eframe 0.37 runs the app logic for invisible windows and repaints them directly instead of waiting for `RedrawRequested` (which Windows never delivers to a hidden window).
+- While the window is hidden to the tray, the unread indicator keeps updating: the window shell keeps running the app logic without an egui pass, and on Wayland the native window is destroyed while hidden and recreated when the tray icon is clicked.
 - Images are cached only in memory: previews are limited to roughly 48 MiB of textures and 32 images, the overlay original to a single image. After logging out the cache is cleared; images are not saved between launches.
 - Local history is limited to 2000 channel messages and 1000 thread replies; older messages are not cached between launches.
 - Group DMs are shown as an MVP extension and are not a separate priority.

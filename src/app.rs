@@ -2,8 +2,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use eframe::egui;
-
 use crate::images::ImageCache;
 use crate::markdown::{MarkdownCache, block_disallowed_open_urls};
 use crate::preview::PreviewCache;
@@ -131,7 +129,7 @@ pub struct App {
 
 impl App {
     pub fn new(
-        cc: &eframe::CreationContext<'_>,
+        ctx: &egui::Context,
         runtime: Arc<tokio::runtime::Runtime>,
         loaded: LoadedSettings,
     ) -> Self {
@@ -144,23 +142,23 @@ impl App {
         let events_overflow = Arc::new(AtomicBool::new(false));
         let events = EventSender {
             tx,
-            ctx: cc.egui_ctx.clone(),
+            ctx: ctx.clone(),
             generation: 0,
             overflow: events_overflow.clone(),
         };
         let (realtime_stop, _) = tokio::sync::watch::channel(false);
-        let tray = crate::tray::SystemTray::new(cc.egui_ctx.clone(), runtime.handle());
+        let tray = crate::tray::SystemTray::new(ctx.clone(), runtime.handle());
         let emoji_loader = std::sync::Arc::new(emoji_loader::EmojiImageLoader::new(
             runtime.handle().clone(),
         ));
-        cc.egui_ctx.add_texture_loader(emoji_loader.clone());
+        ctx.add_texture_loader(emoji_loader.clone());
 
         let settings_warning = warning;
-        install_navigation_fonts(&cc.egui_ctx);
-        install_ui_icon_font(&cc.egui_ctx);
-        apply_font_size(&cc.egui_ctx, values.font_size);
-        apply_theme(&cc.egui_ctx, values.theme);
-        cc.egui_ctx.add_plugin(chat::SelectionCapture::new());
+        install_navigation_fonts(ctx);
+        install_ui_icon_font(ctx);
+        apply_font_size(ctx, values.font_size);
+        apply_theme(ctx, values.theme);
+        ctx.add_plugin(chat::SelectionCapture::new());
 
         let mut state = AppState::new(values.url.clone(), values.username.clone());
         state.preferred_team_id = values.team_id.clone();
@@ -230,29 +228,16 @@ impl App {
     pub(super) fn request_quit(&mut self, ctx: &egui::Context) {
         self.shutting_down = true;
         self.window_hidden = false;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
-}
 
-fn running_on_wayland() -> bool {
-    if !cfg!(target_os = "linux") {
-        return false;
-    }
-    let set = |name: &str| std::env::var(name).is_ok_and(|value| !value.is_empty());
-    set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")
-}
-
-fn hide_to_tray_command(wayland: bool) -> egui::ViewportCommand {
-    if wayland {
-        egui::ViewportCommand::Minimized(true)
-    } else {
-        egui::ViewportCommand::Visible(false)
+    pub(crate) fn set_window_hidden(&mut self, hidden: bool) {
+        self.window_hidden = hidden;
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl App {
+    pub(crate) fn logic(&mut self, ctx: &egui::Context) {
         if self.tray.take_quit_request() {
             self.request_quit(ctx);
         }
@@ -265,7 +250,7 @@ impl eframe::App for App {
             && crate::tray::should_hide_on_close(self.shutting_down, self.tray.is_available())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(hide_to_tray_command(running_on_wayland()));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.window_hidden = true;
         }
         self.update_window_geometry(ctx);
@@ -291,7 +276,7 @@ impl eframe::App for App {
         self.run_due_recent_emoji_save();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if let Some(action) = self.pending_menu_action.take() {
             self.handle_menu_action(&ctx, action);
@@ -369,7 +354,7 @@ impl eframe::App for App {
         self.handle_message_links(&ctx);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    pub(crate) fn on_exit(&mut self) {
         self.persist_settings();
         self.logout_on_exit();
     }
@@ -380,21 +365,4 @@ fn new_file_dialog() -> egui_file_dialog::FileDialog {
         .default_size([760.0, 520.0])
         .show_pinned_folders(false)
         .max_selections(chat::MAX_ATTACHMENTS)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hiding_to_tray_hides_except_on_wayland_where_it_minimizes() {
-        assert!(matches!(
-            hide_to_tray_command(false),
-            egui::ViewportCommand::Visible(false)
-        ));
-        assert!(matches!(
-            hide_to_tray_command(true),
-            egui::ViewportCommand::Minimized(true)
-        ));
-    }
 }

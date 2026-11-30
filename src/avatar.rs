@@ -1,5 +1,3 @@
-use eframe::egui;
-
 use crate::images::{ImageCache, ImageKey, ImageSlot};
 
 pub const MESSAGE_SIZE: f32 = 32.0;

@@ -1,5 +1,3 @@
-use eframe::egui;
-
 use crate::ui;
 
 use super::App;

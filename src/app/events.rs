@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use eframe::egui;
 use tokio::task::AbortHandle;
 
 use crate::mattermost::{ApiError, Channel, MentionUser, Post, UserProfile};

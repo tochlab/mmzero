@@ -812,7 +812,7 @@ impl App {
         self.reactions.clear();
         crate::ui::clear_text_edit_state(
             &self.events.ctx,
-            eframe::egui::Id::unique(crate::ui::LOGIN_PASSWORD_ID),
+            egui::Id::unique(crate::ui::LOGIN_PASSWORD_ID),
         );
 
         for (_, handle) in self.downloads_in_flight.drain() {

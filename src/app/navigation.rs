@@ -1,5 +1,3 @@
-use eframe::egui;
-
 use crate::display;
 use crate::images::ImageCache;
 use crate::mattermost::{ChannelUnread, UserThread};

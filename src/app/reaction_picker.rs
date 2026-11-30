@@ -1,5 +1,3 @@
-use eframe::egui;
-
 use crate::emoji::{self, EmojiEntry, EmojiTextures};
 use crate::images::{ImageCache, ImageKey};
 use crate::settings::{MIN_REACTION_PICKER_HEIGHT, MIN_REACTION_PICKER_WIDTH};

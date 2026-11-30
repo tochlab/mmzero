@@ -1,5 +1,3 @@
-use eframe::egui;
-
 use crate::images::{
     DecodedImage, ImageKey, ImageSlot, MAX_CLIPBOARD_IMAGE_SIDE, MAX_ORIGINAL_TEXTURE_SIDE,
     avatar_decode_side, decode_image, emoji_decode_side, fit_attachment_size, preview_decode_side,

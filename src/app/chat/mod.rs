@@ -1,7 +1,5 @@
 use std::collections::HashMap;
 
-use eframe::egui;
-
 use crate::attachments::{delete_pasted_image, pasted_image_dir, save_pasted_image};
 use crate::avatar;
 use crate::display;

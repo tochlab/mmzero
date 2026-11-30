@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
 use egui::load::{LoadError, SizedTexture, TextureLoadResult, TextureLoader, TexturePoll};
 
 use crate::emoji;

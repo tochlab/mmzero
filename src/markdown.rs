@@ -5,7 +5,6 @@ use std::mem::size_of;
 use std::ops::Range;
 use std::rc::Rc;
 
-use eframe::egui;
 use egui_commonmark::{AlertBundle, CommonMarkCache, CommonMarkViewer};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 

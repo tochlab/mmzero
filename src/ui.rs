@@ -1,5 +1,3 @@
-use eframe::egui;
-
 use crate::settings::SendShortcut;
 
 const COMPOSER_INPUT_HEIGHT: f32 = 54.0;

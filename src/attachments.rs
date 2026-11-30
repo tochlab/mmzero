@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use eframe::egui;
-
 pub(crate) fn pasted_image_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {

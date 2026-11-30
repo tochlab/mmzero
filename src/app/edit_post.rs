@@ -1,5 +1,3 @@
-use eframe::egui;
-
 use crate::mattermost::{ApiError, Post};
 use crate::settings::SendShortcut;
 use crate::ui;
