@@ -217,6 +217,7 @@ impl App {
         let mut thread_to_open = None;
         let mut load_more_threads = false;
         let mut reload_favorites = false;
+        let mut unread_only_request = None;
         let mut menu_request = None;
         let mut create_menu_request = None;
         let window_width = ctx.content_rect().width();
@@ -280,9 +281,37 @@ impl App {
                     self.overlays.profile_card = None;
                 }
                 ui.horizontal(|ui| {
-                    let clear_width = ui.spacing().interact_size.x;
+                    let control_width = ui.spacing().interact_size.x;
+                    let spacing = ui.spacing().item_spacing.x;
                     let field_width =
-                        (ui.available_width() - clear_width - ui.spacing().item_spacing.x).max(1.0);
+                        (ui.available_width() - control_width * 2.0 - spacing * 2.0).max(1.0);
+                    let (unread_rect, unread_response) = ui.allocate_exact_size(
+                        egui::vec2(control_width, ui.spacing().interact_size.y),
+                        egui::Sense::click(),
+                    );
+                    let unread_response = unread_response
+                        .on_hover_text("Show only unread channels and direct messages");
+                    if ui.is_rect_visible(unread_rect) {
+                        let visuals = ui
+                            .style()
+                            .interact_selectable(&unread_response, self.unread_only);
+                        if self.unread_only || unread_response.hovered() {
+                            ui.painter().rect_filled(
+                                unread_rect,
+                                visuals.corner_radius,
+                                visuals.weak_bg_fill,
+                            );
+                        }
+                        paint_unread_filter_icon(
+                            ui.painter(),
+                            unread_rect,
+                            ui.spacing().icon_width,
+                            visuals.fg_stroke.color,
+                        );
+                    }
+                    if unread_response.clicked() {
+                        unread_only_request = Some(!self.unread_only);
+                    }
                     let search_response = ui.add(
                         egui::TextEdit::singleline(&mut self.navigation_search)
                             .id(egui::Id::unique("conversation-search"))
@@ -297,12 +326,12 @@ impl App {
                         search_response.request_focus();
                     }
                     if self.navigation_search.is_empty() {
-                        ui.add_space(clear_width);
+                        ui.add_space(control_width);
                     } else {
                         let control_height = ui.spacing().interact_size.y;
                         let clear = ui
                             .add_sized(
-                                [clear_width, control_height],
+                                [control_width, control_height],
                                 egui::Button::new("×").frame(false),
                             )
                             .on_hover_text("Clear search");
@@ -354,8 +383,27 @@ impl App {
                 });
                 ui.separator();
 
-                let favorites = &self.state.favorites.channels;
-                rows.retain(|row| row_matches_filter(row, filter, favorites));
+                rows.retain(|row| {
+                    if !row_matches_filter(row, filter, &self.state.favorites.channels) {
+                        return false;
+                    }
+                    if !self.unread_only {
+                        return true;
+                    }
+                    let channel_unread = match &row.target {
+                        ConversationTarget::Channel { .. } => self.state.unread_for(&row.id),
+                        ConversationTarget::Thread(_) => None,
+                    };
+                    let thread_unread = matches!(row.target, ConversationTarget::Thread(_))
+                        && self
+                            .state
+                            .threads
+                            .threads
+                            .iter()
+                            .find(|thread| thread.id == row.id)
+                            .is_some_and(|thread| self.state.is_thread_unread_visible(thread));
+                    unread_filter_matches(row, channel_unread, thread_unread)
+                });
                 let needle = self.navigation_search.trim().to_lowercase();
                 if !needle.is_empty() {
                     rows.retain(|row| {
@@ -394,13 +442,27 @@ impl App {
                         if rows.is_empty() {
                             ui.add_space(16.0);
                             ui.centered_and_justified(|ui| {
-                                ui.label(navigation_empty_label(
-                                    filter,
-                                    self.state.threads.threads_loaded,
-                                    self.state.favorites_loaded(),
-                                    self.state.is_busy(),
-                                    !self.navigation_search.trim().is_empty(),
-                                ));
+                                let searching = !self.navigation_search.trim().is_empty();
+                                let label = if self.unread_only {
+                                    if self.state.is_busy() {
+                                        "Loading…"
+                                    } else if searching {
+                                        "Nothing found"
+                                    } else if filter == NavigationFilter::Threads {
+                                        "No unread threads"
+                                    } else {
+                                        "No unread messages"
+                                    }
+                                } else {
+                                    navigation_empty_label(
+                                        filter,
+                                        self.state.threads.threads_loaded,
+                                        self.state.favorites_loaded(),
+                                        self.state.is_busy(),
+                                        searching,
+                                    )
+                                };
+                                ui.label(label);
                             });
                         }
                         for (index, row) in rows.iter().enumerate() {
@@ -527,6 +589,9 @@ impl App {
         if reload_favorites {
             self.handle_action(Action::LoadFavorites);
         }
+        if let Some(unread_only) = unread_only_request {
+            self.set_unread_only(unread_only);
+        }
         if let Some(channel_id) = channel_to_load {
             self.overlays.profile_card = None;
             self.focus_composer = true;
@@ -537,6 +602,15 @@ impl App {
             self.focus_composer = true;
             self.open_thread(thread);
         }
+    }
+
+    pub(super) fn set_unread_only(&mut self, unread_only: bool) {
+        if self.unread_only == unread_only {
+            return;
+        }
+        self.unread_only = unread_only;
+        self.settings.unread_only = unread_only;
+        self.persist_settings();
     }
 
     fn show_conversation_menu(&mut self, ctx: &egui::Context) -> Option<ConversationMenuChoice> {
@@ -1023,6 +1097,39 @@ fn direct_avatar_user_id(
     current_user_id
         .and_then(|current_user_id| channel.peer_id(current_user_id))
         .map(str::to_owned)
+}
+
+fn paint_unread_filter_icon(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    icon_width: f32,
+    color: egui::Color32,
+) {
+    let center = rect.center();
+    let bar_height = 2.0;
+    let gap = 3.0;
+    let widths = [icon_width, icon_width * 0.64, icon_width * 0.28];
+    let total_height = bar_height * widths.len() as f32 + gap * (widths.len() - 1) as f32;
+    let mut y = center.y - total_height / 2.0;
+    for width in widths {
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(center.x - width / 2.0, y),
+            egui::vec2(width, bar_height),
+        );
+        painter.rect_filled(bar, egui::CornerRadius::same(1), color);
+        y += bar_height + gap;
+    }
+}
+
+fn unread_filter_matches(
+    row: &ConversationRow,
+    channel_unread: Option<ChannelUnread>,
+    thread_unread: bool,
+) -> bool {
+    match row.target {
+        ConversationTarget::Channel { .. } => channel_unread.is_some_and(ChannelUnread::is_unread),
+        ConversationTarget::Thread(_) => thread_unread,
+    }
 }
 
 fn row_matches_filter(
@@ -1698,6 +1805,38 @@ mod tests {
             selected: false,
             target: ConversationTarget::Channel { direct: false },
         }
+    }
+
+    #[test]
+    fn the_unread_filter_matches_unread_channels_and_threads() {
+        let row = sample_row();
+        assert!(unread_filter_matches(
+            &row,
+            Some(ChannelUnread {
+                msg_count: 1,
+                ..ChannelUnread::default()
+            }),
+            false
+        ));
+        assert!(unread_filter_matches(
+            &row,
+            Some(ChannelUnread {
+                mention_count: 1,
+                ..ChannelUnread::default()
+            }),
+            false
+        ));
+        assert!(!unread_filter_matches(
+            &row,
+            Some(ChannelUnread::default()),
+            false
+        ));
+        assert!(!unread_filter_matches(&row, None, false));
+
+        let mut thread = sample_row();
+        thread.target = ConversationTarget::Thread("root".to_owned());
+        assert!(unread_filter_matches(&thread, None, true));
+        assert!(!unread_filter_matches(&thread, None, false));
     }
 
     #[test]

@@ -16,6 +16,7 @@ const FONT_SIZE_KEY: &str = "FontSize";
 const THEME_KEY: &str = "Theme";
 const NAV_WIDTH_KEY: &str = "NavWidthPercent";
 const SEND_SHORTCUT_KEY: &str = "SendShortcut";
+const UNREAD_ONLY_KEY: &str = "UnreadOnly";
 const REACTION_PICKER_WIDTH_KEY: &str = "ReactionPickerWidth";
 const REACTION_PICKER_HEIGHT_KEY: &str = "ReactionPickerHeight";
 const WINDOW_SECTION: &str = "Window";
@@ -177,6 +178,7 @@ pub struct SettingsValues {
     pub reaction_picker_width: f32,
     pub reaction_picker_height: f32,
     pub send_shortcut: SendShortcut,
+    pub unread_only: bool,
     pub window: Option<WindowGeometry>,
 }
 
@@ -192,6 +194,7 @@ impl Default for SettingsValues {
             reaction_picker_width: DEFAULT_REACTION_PICKER_WIDTH,
             reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::CtrlEnter,
+            unread_only: false,
             window: None,
         }
     }
@@ -366,6 +369,19 @@ impl SettingsStore {
             },
             None => SendShortcut::CtrlEnter,
         };
+        let unread_only = match ini.get(UI_SECTION, UNREAD_ONLY_KEY) {
+            Some(value) => match parse_bool(&value) {
+                Some(flag) => flag,
+                None => {
+                    push_warning(
+                        &mut warning,
+                        "Invalid [UI] UnreadOnly; using off".to_owned(),
+                    );
+                    false
+                }
+            },
+            None => false,
+        };
         let window = parse_window(&ini, &mut warning);
 
         let values = SettingsValues {
@@ -378,6 +394,7 @@ impl SettingsStore {
             reaction_picker_width,
             reaction_picker_height,
             send_shortcut,
+            unread_only,
             window,
         };
         LoadedSettings {
@@ -418,6 +435,7 @@ impl SettingsStore {
                 MIN_REACTION_PICKER_HEIGHT,
             ),
             send_shortcut: values.send_shortcut,
+            unread_only: values.unread_only,
             window: values.window.map(WindowGeometry::clamped),
         };
         if self.last_saved.as_ref() == Some(&normalized) {
@@ -456,6 +474,15 @@ impl SettingsStore {
             UI_SECTION,
             SEND_SHORTCUT_KEY,
             Some(normalized.send_shortcut.as_str()),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            UNREAD_ONLY_KEY,
+            Some(if normalized.unread_only {
+                "true"
+            } else {
+                "false"
+            }),
         );
         match normalized.window {
             Some(window) => {
@@ -521,6 +548,14 @@ fn push_warning(slot: &mut Option<String>, message: String) {
     }
 }
 
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
 fn parse_window(ini: &Ini, warning: &mut Option<String>) -> Option<WindowGeometry> {
     let width = ini.get(WINDOW_SECTION, WIDTH_KEY);
     let height = ini.get(WINDOW_SECTION, HEIGHT_KEY);
@@ -547,12 +582,10 @@ fn parse_window(ini: &Ini, warning: &mut Option<String>) -> Option<WindowGeometr
         height,
         x,
         y,
-        maximized: ini.get(WINDOW_SECTION, MAXIMIZED_KEY).is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "1" | "yes"
-            )
-        }),
+        maximized: ini
+            .get(WINDOW_SECTION, MAXIMIZED_KEY)
+            .and_then(|value| parse_bool(&value))
+            .unwrap_or(false),
     };
     if !geometry.is_valid() {
         push_warning(
@@ -880,6 +913,7 @@ mod tests {
             reaction_picker_width: DEFAULT_REACTION_PICKER_WIDTH,
             reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::Enter,
+            unread_only: true,
             window: Some(WindowGeometry {
                 width: 1280.0,
                 height: 800.0,
@@ -894,6 +928,7 @@ mod tests {
         assert_eq!(loaded.values.team_id, "team-42");
         assert_eq!(loaded.values.theme, Theme::Light);
         assert_eq!(loaded.values.send_shortcut, SendShortcut::Enter);
+        assert!(loaded.values.unread_only);
         let window = loaded.values.window.unwrap();
         assert_eq!(window.width, 1280.0);
         assert_eq!(window.height, 800.0);
@@ -1229,6 +1264,16 @@ mod tests {
     }
 
     #[test]
+    fn invalid_unread_only_falls_back_to_off() {
+        let path = test_path("invalid-unread-only.ini");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[UI]\nUnreadOnly = maybe\n").unwrap();
+        let loaded = SettingsStore::load_from_path(path);
+        assert!(!loaded.values.unread_only);
+        assert!(loaded.warning.unwrap_or_default().contains("UnreadOnly"));
+    }
+
+    #[test]
     fn saving_clamps_out_of_range_window_geometry() {
         let path = test_path("clamped.ini");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1243,6 +1288,7 @@ mod tests {
             reaction_picker_width: DEFAULT_REACTION_PICKER_WIDTH,
             reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::CtrlEnter,
+            unread_only: false,
             window: Some(WindowGeometry {
                 width: 100.0,
                 height: 100.0,
