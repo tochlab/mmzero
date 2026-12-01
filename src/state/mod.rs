@@ -6,13 +6,15 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::display;
 use crate::mattermost::{
-    ApiClient, ApiError, Channel, ChannelUnread, CustomEmoji, PAGE_SIZE, Post, PostsPage, Reaction,
-    RecentEmoji, THREADS_PAGE_SIZE, Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserThread,
+    ApiClient, ApiError, Channel, ChannelUnread, CustomEmoji, MentionUser, PAGE_SIZE, Post,
+    PostsPage, Reaction, RecentEmoji, THREADS_PAGE_SIZE, Team, ThreadPage, ThreadsPage,
+    UnreadSnapshot, UserThread,
 };
 
 mod custom_emoji;
 mod events;
 mod load;
+mod members;
 mod pinned;
 mod posts;
 mod recent_emoji;
@@ -20,6 +22,7 @@ mod unread;
 
 pub use custom_emoji::CustomEmojiState;
 pub use events::{Action, UiEvent};
+pub use members::MembersState;
 pub(crate) use posts::{enforce_text_budget, merge_loaded_posts};
 pub use recent_emoji::RecentEmojiState;
 
@@ -290,6 +293,8 @@ pub struct AppState {
 
     pub pinned: PinnedState,
 
+    pub members: MembersState,
+
     pub custom_emoji: CustomEmojiState,
 
     pub recent_emoji: RecentEmojiState,
@@ -332,6 +337,7 @@ impl AppState {
             threads: ThreadsState::default(),
             favorites: FavoritesState::default(),
             pinned: PinnedState::default(),
+            members: MembersState::default(),
             custom_emoji: CustomEmojiState::default(),
             recent_emoji: RecentEmojiState::default(),
             unread: UnreadState::default(),
@@ -641,6 +647,12 @@ impl AppState {
         })
     }
 
+    pub(crate) fn is_one_to_one_channel(&self, channel_id: &str) -> bool {
+        self.direct_channels
+            .iter()
+            .any(|channel| channel.id == channel_id && channel.channel_type == "D")
+    }
+
     pub fn begin_login(&mut self) -> u64 {
         self.login_generation = self.login_generation.wrapping_add(1);
         self.begin_operation(OperationKind::Login);
@@ -662,6 +674,7 @@ impl AppState {
         self.posts.focus_post_id = None;
         self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
         self.reset_pinned();
+        self.reset_members();
         self.channels.clear();
         self.unread.unread.clear();
         self.unread.last_read_post_by_channel.clear();
@@ -728,6 +741,17 @@ impl AppState {
             self.pinned.generation = self.pinned.generation.wrapping_add(1);
         }
         self.pinned.channel_id = Some(channel_id.clone());
+        if self.members.channel_id.as_deref() != Some(channel_id.as_str()) {
+            self.members.members.clear();
+            self.members.loaded = false;
+            self.members.loading = false;
+            self.members.failed = false;
+            self.members.generation = self.members.generation.wrapping_add(1);
+        }
+        self.members.channel_id = Some(channel_id.clone());
+        if self.is_one_to_one_channel(&channel_id) {
+            self.members.open = false;
+        }
         self.selected_channel = Some(channel_id);
         self.data_generation = self.data_generation.wrapping_add(1);
         self.posts.posts.clear();
@@ -946,6 +970,7 @@ impl AppState {
             ..PostsState::default()
         };
         self.pinned = PinnedState::default();
+        self.members = MembersState::default();
         self.custom_emoji = CustomEmojiState::default();
         self.recent_emoji = RecentEmojiState::default();
         self.thread = ThreadState {

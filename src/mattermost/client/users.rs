@@ -263,6 +263,7 @@ impl ApiClient {
         let users = self.fetch_users_by_ids(user_ids).await?;
         let mut users = users
             .into_iter()
+            .filter(|user| !user.is_deactivated())
             .map(User::into_mention_user)
             .collect::<Vec<_>>();
         users.sort_by_key(|user| user.display_name.to_lowercase());

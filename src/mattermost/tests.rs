@@ -92,6 +92,23 @@ fn every_system_post_type_is_recognized() {
     assert!(!test_post("other", 10, "me", "").is_system_post());
 }
 #[test]
+fn mention_user_author_name_prefers_full_name_then_username() {
+    let mut user = MentionUser {
+        id: "u1".to_owned(),
+        username: "username".to_owned(),
+        display_name: "Nick".to_owned(),
+        first_name: "First".to_owned(),
+        last_name: "Last".to_owned(),
+        nickname: "Nick".to_owned(),
+    };
+    assert_eq!(user.message_author_name(), "First Last");
+    user.first_name.clear();
+    user.last_name.clear();
+    assert_eq!(user.message_author_name(), "username");
+    user.username.clear();
+    assert_eq!(user.message_author_name(), "Nick");
+}
+#[test]
 fn appends_api_path_to_base_url() {
     let client = ApiClient::new("https://chat.example.org/").unwrap();
     assert_eq!(client.api_base.as_str(), "https://chat.example.org/api/v4/");
@@ -1797,6 +1814,35 @@ mod test_server {
         let requests = requests.lock().unwrap();
         assert!(String::from_utf8_lossy(&requests[0]).contains("page=0&per_page=200"));
         assert!(String::from_utf8_lossy(&requests[1]).starts_with("POST /api/v4/users/ids"));
+    }
+
+    #[tokio::test]
+    async fn mention_users_skip_deactivated_accounts() {
+        let members = serde_json::json!([
+            {"user_id":"u2"},
+            {"user_id":"u3"},
+            {"user_id":"me"}
+        ])
+        .to_string();
+        let profiles = serde_json::json!([
+            {"id":"me","username":"current","first_name":"Current","last_name":"User","delete_at":0},
+            {"id":"u2","username":"gone","first_name":"Gone","last_name":"User","delete_at":1700000000000i64},
+            {"id":"u3","username":"alice","first_name":"Alice","last_name":"Example","delete_at":0}
+        ])
+        .to_string();
+        let (base, _) = serve_capturing(
+            [
+                Response::ok(members.into_bytes()),
+                Response::ok(profiles.into_bytes()),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let users = client.mention_users("channel", None).await.unwrap();
+        assert_eq!(users.len(), 2);
+        assert!(users.iter().all(|user| user.username != "gone"));
+        assert!(users.iter().any(|user| user.username == "alice"));
     }
 
     #[test]

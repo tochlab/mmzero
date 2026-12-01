@@ -46,17 +46,7 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
-        let peer_id = self
-            .state
-            .direct_channels
-            .iter()
-            .find(|channel| channel.id == channel_id && channel.channel_type == "D")
-            .and_then(|channel| {
-                self.state
-                    .current_user_id()
-                    .and_then(|id| channel.peer_id(id))
-            })
-            .map(str::to_owned);
+        let peer_id = self.direct_peer_id(&channel_id);
         self.requests.mention = self.requests.mention.wrapping_add(1);
         let generation = self.requests.mention;
         self.mention_loading = true;
@@ -68,6 +58,19 @@ impl App {
             let result = api.mention_users(&channel_id, peer_id.as_deref()).await;
             events.send_app(AppEvent::MentionUsersLoaded { generation, result });
         });
+    }
+
+    fn direct_peer_id(&self, channel_id: &str) -> Option<String> {
+        self.state
+            .direct_channels
+            .iter()
+            .find(|channel| channel.id == channel_id && channel.channel_type == "D")
+            .and_then(|channel| {
+                self.state
+                    .current_user_id()
+                    .and_then(|id| channel.peer_id(id))
+            })
+            .map(str::to_owned)
     }
 
     pub(super) fn load_user_profile(&mut self, user_id: String) {
@@ -192,13 +195,17 @@ impl App {
         ] {
             self.cancel_task(kind);
         }
-        if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
+        let channel_changed = self.state.selected_channel.as_deref() != Some(channel_id.as_str());
+        if channel_changed {
             self.focus_composer = true;
         }
 
         self.images.cancel_queued();
         let generation = self.state.prepare_load_posts(channel_id.clone());
         self.load_pinned(channel_id.clone());
+        if channel_changed && self.state.members.open {
+            self.load_members(channel_id.clone());
+        }
         let events = self.sender();
         self.spawn_task(TaskKind::Posts, async move {
             let result = api.posts(&channel_id).await;
@@ -346,6 +353,7 @@ impl App {
         }
         let known = self.state.pinned.channel_id.as_deref() == Some(channel_id.as_str())
             && (self.state.pinned.loaded || self.state.pinned.loading);
+        self.state.hide_members();
         self.state.open_pinned();
         if !known {
             self.load_pinned(channel_id);
@@ -363,6 +371,47 @@ impl App {
         self.spawn_task(TaskKind::Pinned, async move {
             let result = api.pinned_posts(&channel_id).await;
             events.send(UiEvent::PinnedPostsLoaded {
+                generation,
+                channel_id,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn toggle_members(&mut self, channel_id: String) {
+        if self.state.is_one_to_one_channel(&channel_id) {
+            return;
+        }
+        if self.state.members.open
+            && self.state.members.channel_id.as_deref() == Some(channel_id.as_str())
+        {
+            self.state.hide_members();
+            return;
+        }
+        let known = self.state.members.channel_id.as_deref() == Some(channel_id.as_str())
+            && (self.state.members.loaded || self.state.members.loading);
+        self.state.hide_pinned();
+        self.state.open_members();
+        if !known {
+            self.load_members(channel_id);
+        }
+    }
+
+    pub(super) fn load_members(&mut self, channel_id: String) {
+        if self.state.is_one_to_one_channel(&channel_id) {
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        let Some(generation) = self.state.begin_members_load(&channel_id) else {
+            return;
+        };
+        let peer_id = self.direct_peer_id(&channel_id);
+        let events = self.sender();
+        self.spawn_task(TaskKind::Members, async move {
+            let result = api.mention_users(&channel_id, peer_id.as_deref()).await;
+            events.send(UiEvent::MembersLoaded {
                 generation,
                 channel_id,
                 result,

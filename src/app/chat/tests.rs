@@ -1951,3 +1951,78 @@ fn the_focused_message_border_is_thick_enough_to_see() {
         "the focus border must be drawn with a visible stroke"
     );
 }
+
+fn member_frame(
+    ctx: &egui::Context,
+    user: &crate::mattermost::MentionUser,
+    images: &mut ImageCache,
+    events: Vec<egui::Event>,
+) -> (Option<(String, egui::Rect, String)>, Vec<RenderedText>) {
+    let clicked = std::cell::RefCell::new(None);
+    let output = ctx.run_test_ui(raw_input(events), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            clicked.replace(super::members::member_row(ui, user, images, true, 40.0));
+        });
+    });
+    (clicked.into_inner(), rendered_texts(&output))
+}
+
+#[test]
+fn a_member_row_renders_the_chat_author_name() {
+    let ctx = egui::Context::default();
+    let user = crate::mattermost::MentionUser {
+        id: "u1".to_owned(),
+        username: "alice".to_owned(),
+        display_name: "Ali".to_owned(),
+        first_name: "Alice".to_owned(),
+        last_name: "Smith".to_owned(),
+        nickname: "Ali".to_owned(),
+    };
+    let mut images = ImageCache::default();
+    let output = ctx.run_test_ui(raw_input(Vec::new()), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            super::members::member_row(ui, &user, &mut images, true, 40.0);
+        });
+    });
+    let texts = rendered_texts(&output);
+    assert!(has_text(&texts, "Alice Smith"), "{texts:?}");
+}
+
+#[test]
+fn clicking_a_member_row_targets_the_profile_card() {
+    let ctx = egui::Context::default();
+    let user = crate::mattermost::MentionUser {
+        id: "u1".to_owned(),
+        username: "alice".to_owned(),
+        display_name: "Alice".to_owned(),
+        first_name: "Alice".to_owned(),
+        last_name: "Smith".to_owned(),
+        nickname: String::new(),
+    };
+    let mut images = ImageCache::default();
+    let pos = egui::pos2(60.0, 22.0);
+
+    assert!(
+        member_frame(&ctx, &user, &mut images, Vec::new())
+            .0
+            .is_none()
+    );
+    member_frame(
+        &ctx,
+        &user,
+        &mut images,
+        vec![egui::Event::PointerMoved(pos)],
+    );
+    member_frame(&ctx, &user, &mut images, vec![primary(pos, true)]);
+    let (clicked, texts) = member_frame(&ctx, &user, &mut images, vec![primary(pos, false)]);
+    let clicked = clicked.expect("the row click must open the profile card");
+
+    assert_eq!(clicked.0, "u1");
+    assert_eq!(clicked.2, "Alice Smith");
+    let name = text_rect(&texts, "Alice Smith");
+    assert!(
+        clicked.1.contains(name.min) && clicked.1.contains(name.max),
+        "the name must be laid out inside the row: {name:?} vs {:?}",
+        clicked.1
+    );
+}

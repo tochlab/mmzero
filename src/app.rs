@@ -329,6 +329,7 @@ impl App {
             self.show_thread_screen(ui);
         } else {
             self.show_pinned_panel(ui);
+            self.show_members_panel(ui);
             self.show_composer_panel(ui);
             self.show_channel(ui);
         }

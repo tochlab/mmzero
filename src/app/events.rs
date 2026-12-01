@@ -144,6 +144,7 @@ pub(super) enum TaskKind {
     CreateChannel,
     UserDirectory,
     Pinned,
+    Members,
     JumpPost,
     Permalink,
     CustomEmoji,
@@ -182,6 +183,7 @@ impl TaskKind {
             | Self::CreateChannel
             | Self::UserDirectory
             | Self::Pinned
+            | Self::Members
             | Self::JumpPost
             | Self::Mute
             | Self::Pin
@@ -370,6 +372,11 @@ impl App {
         }
         if let Some(channel_id) = self.state.pinned.channel_id.clone() {
             actions.push(Action::LoadPinned { channel_id });
+        }
+        if self.state.members.open
+            && let Some(channel_id) = self.state.members.channel_id.clone()
+        {
+            actions.push(Action::LoadMembers { channel_id });
         }
         self.handle_actions(actions);
     }
@@ -833,6 +840,8 @@ impl App {
             }
             Action::TogglePinned { channel_id } => self.toggle_pinned(channel_id),
             Action::LoadPinned { channel_id } => self.load_pinned(channel_id),
+            Action::ToggleMembers { channel_id } => self.toggle_members(channel_id),
+            Action::LoadMembers { channel_id } => self.load_members(channel_id),
             Action::JumpToPost {
                 channel_id,
                 post_id,

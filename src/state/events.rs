@@ -95,6 +95,11 @@ pub enum UiEvent {
         channel_id: String,
         result: Result<Vec<Post>, ApiError>,
     },
+    MembersLoaded {
+        generation: u64,
+        channel_id: String,
+        result: Result<Vec<MentionUser>, ApiError>,
+    },
     PostPinUpdated {
         channel_id: String,
         post_id: String,
@@ -214,6 +219,12 @@ pub enum Action {
         channel_id: String,
     },
     LoadPinned {
+        channel_id: String,
+    },
+    ToggleMembers {
+        channel_id: String,
+    },
+    LoadMembers {
         channel_id: String,
     },
     JumpToPost {
@@ -664,6 +675,13 @@ impl AppState {
                 result,
             } => {
                 actions.extend(self.apply_pinned_posts(generation, &channel_id, result));
+            }
+            UiEvent::MembersLoaded {
+                generation,
+                channel_id,
+                result,
+            } => {
+                actions.extend(self.apply_members(generation, &channel_id, result));
             }
             UiEvent::PostPinUpdated {
                 channel_id,

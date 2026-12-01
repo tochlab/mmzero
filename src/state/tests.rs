@@ -42,6 +42,16 @@ fn system_post(id: &str, channel_id: &str, create_at: i64, post_type: &str) -> P
     channel_post.post_type = post_type.to_owned();
     channel_post
 }
+fn mention_user(id: &str, name: &str) -> MentionUser {
+    MentionUser {
+        id: id.to_owned(),
+        username: name.to_lowercase(),
+        display_name: name.to_owned(),
+        first_name: String::new(),
+        last_name: String::new(),
+        nickname: String::new(),
+    }
+}
 fn direct_channel(id: &str, last_post_at: i64) -> Channel {
     Channel {
         channel_type: "D".to_owned(),
@@ -759,6 +769,101 @@ fn unpinning_updates_loaded_posts_and_refreshes_the_pinned_list() {
     assert!(actions.contains(&Action::LoadPinned {
         channel_id: "a".to_owned()
     }));
+}
+#[test]
+fn channel_members_are_sorted_and_deduplicated() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.members.open = true;
+    let generation = state.begin_members_load("a").unwrap();
+    let actions = state.apply_members(
+        generation,
+        "a",
+        Ok(vec![
+            mention_user("u2", "Zoe"),
+            mention_user("u1", "Alice"),
+            mention_user("u1", "Alice"),
+        ]),
+    );
+    assert!(actions.is_empty());
+    assert!(state.members.loaded);
+    assert!(!state.members.loading);
+    assert_eq!(
+        state
+            .members
+            .members
+            .iter()
+            .map(|member| member.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["u1", "u2"]
+    );
+}
+#[test]
+fn member_order_uses_the_chat_author_name_priority() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    let generation = state.begin_members_load("a").unwrap();
+    let alpha = MentionUser {
+        id: "u1".to_owned(),
+        username: "zed".to_owned(),
+        display_name: "Alpha".to_owned(),
+        first_name: String::new(),
+        last_name: String::new(),
+        nickname: "Alpha".to_owned(),
+    };
+    let beta = MentionUser {
+        id: "u2".to_owned(),
+        username: "beta".to_owned(),
+        display_name: "Zulu".to_owned(),
+        first_name: String::new(),
+        last_name: String::new(),
+        nickname: "Zulu".to_owned(),
+    };
+    state.apply_members(generation, "a", Ok(vec![alpha, beta]));
+    assert_eq!(
+        state
+            .members
+            .members
+            .iter()
+            .map(MentionUser::message_author_name)
+            .collect::<Vec<_>>(),
+        vec!["beta", "zed"]
+    );
+}
+#[test]
+fn members_for_a_channel_that_is_no_longer_selected_are_ignored() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.members.open = true;
+    let generation = state.begin_members_load("a").unwrap();
+    state.prepare_load_posts("b".to_owned());
+    let actions = state.apply_members(generation, "a", Ok(vec![mention_user("u1", "Alice")]));
+    assert!(actions.is_empty());
+    assert!(state.members.members.is_empty());
+    assert!(!state.members.loading);
+}
+#[test]
+fn switching_channels_clears_the_member_list() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.members.open = true;
+    state.members.channel_id = Some("a".to_owned());
+    state.members.loaded = true;
+    state.members.members = vec![mention_user("u1", "Alice")];
+    state.prepare_load_posts("b".to_owned());
+    assert!(state.members.open);
+    assert!(!state.members.loaded);
+    assert!(state.members.members.is_empty());
+    assert_eq!(state.members.channel_id.as_deref(), Some("b"));
+}
+#[test]
+fn switching_teams_closes_the_member_panel() {
+    let mut state = state_with_channels();
+    state.members.open = true;
+    state.members.members = vec![mention_user("u1", "Alice")];
+    state.prepare_load_channels("team".to_owned());
+    assert!(!state.members.open);
+    assert!(state.members.members.is_empty());
 }
 #[test]
 fn reading_direct_thread_clears_only_that_threads_direct_unread_count() {

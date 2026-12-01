@@ -22,6 +22,7 @@ use super::profiles::ProfileEntry;
 pub(super) const MAX_ATTACHMENTS: usize = 10;
 
 mod composer;
+mod members;
 mod menu;
 mod message;
 mod pinned;
@@ -764,6 +765,7 @@ impl App {
         let mut jump_to_latest = false;
         let mut reload_latest = false;
         let mut toggle_pinned = false;
+        let mut toggle_members = false;
         let mut reached_latest = false;
         let mut history_offset = None;
         let mut clear_focus = false;
@@ -807,6 +809,9 @@ impl App {
             0
         };
         let show_pinned = pinned_known && pinned_count > 0;
+        let show_members = channel_id
+            .as_deref()
+            .is_some_and(|id| !self.state.is_one_to_one_channel(id));
         let channel_favorite = channel_id
             .as_deref()
             .is_some_and(|id| self.state.is_favorite_channel(id));
@@ -873,13 +878,15 @@ impl App {
                     toggle_favorite = Some(!channel_favorite);
                 }
                 ui.label(egui::RichText::new(&label).size(title_size));
-                if show_pinned {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(format!("📌 Pinned ({pinned_count})")).clicked() {
-                            toggle_pinned = true;
-                        }
-                    });
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if show_pinned && ui.button(format!("📌 Pinned ({pinned_count})")).clicked() {
+                        toggle_pinned = true;
+                    }
+                    if show_members && ui.button("👥").on_hover_text("Channel members").clicked()
+                    {
+                        toggle_members = true;
+                    }
+                });
             });
             ui.separator();
 
@@ -1024,6 +1031,11 @@ impl App {
             && toggle_pinned
         {
             self.handle_action(Action::TogglePinned { channel_id });
+        }
+        if let Some(channel_id) = channel_id.clone()
+            && toggle_members
+        {
+            self.handle_action(Action::ToggleMembers { channel_id });
         }
         if let Some(favorite) = toggle_favorite
             && let Some(channel_id) = channel_id.clone()
@@ -1290,7 +1302,7 @@ fn remove_selected_files(
     attachments.get(key).is_none_or(Vec::is_empty)
 }
 
-fn pinned_panel_width(window_width: f32) -> f32 {
+fn side_panel_width(window_width: f32) -> f32 {
     let window_width = if window_width.is_finite() && window_width > 0.0 {
         window_width
     } else {

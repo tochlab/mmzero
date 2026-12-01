@@ -646,6 +646,23 @@ impl MentionUser {
             "Unknown user".to_owned()
         }
     }
+
+    pub fn message_author_name(&self) -> String {
+        let name = [self.first_name.trim(), self.last_name.trim()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !name.is_empty() {
+            name
+        } else if !self.username.trim().is_empty() {
+            self.username.trim().to_owned()
+        } else if !self.nickname.trim().is_empty() {
+            self.nickname.trim().to_owned()
+        } else {
+            "Unknown user".to_owned()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -689,6 +706,10 @@ pub struct CustomStatus {
 }
 
 impl User {
+    pub(crate) fn is_deactivated(&self) -> bool {
+        self.delete_at > 0
+    }
+
     pub(crate) fn message_author_name(&self) -> String {
         let full_name = [self.first_name.trim(), self.last_name.trim()]
             .into_iter()

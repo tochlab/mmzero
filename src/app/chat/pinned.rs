@@ -9,7 +9,7 @@ impl App {
             self.state.reset_pinned();
             return;
         };
-        let width = pinned_panel_width(ui.ctx().content_rect().width());
+        let width = side_panel_width(ui.ctx().content_rect().width());
         let focus_post_id = self.state.posts.focus_post_id.clone();
         let mut close = false;
         let mut retry = false;
