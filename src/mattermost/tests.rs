@@ -2481,4 +2481,20 @@ mod test_server {
         );
         assert!(request.contains("\"message\":\"edited text\""), "{request}");
     }
+
+    #[tokio::test]
+    async fn deleting_a_post_uses_the_posts_delete_route() {
+        let (base, captured) =
+            serve_capturing([Response::ok(br#"{"status":"OK"}"#.to_vec())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        client.delete_post("post-1").await.unwrap();
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(
+            request.starts_with("DELETE /api/v4/posts/post-1 "),
+            "unexpected request: {request}"
+        );
+    }
 }

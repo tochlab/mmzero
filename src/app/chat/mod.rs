@@ -184,6 +184,10 @@ enum ThreadMenuAction {
         channel_id: String,
         message: String,
     },
+    DeleteMessage {
+        post_id: String,
+        channel_id: String,
+    },
     AddReaction(String),
     CopyImage(FileAttachment),
     SetPinned {
@@ -1072,6 +1076,12 @@ impl App {
                 message,
             }) => {
                 self.open_edit_post(post_id, channel_id, message);
+            }
+            Some(ThreadMenuAction::DeleteMessage {
+                post_id,
+                channel_id,
+            }) => {
+                self.open_delete_post(post_id, channel_id);
             }
             Some(ThreadMenuAction::AddReaction(post_id)) => {
                 self.open_emoji_picker(post_id);

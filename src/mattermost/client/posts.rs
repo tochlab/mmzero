@@ -90,6 +90,17 @@ impl ApiClient {
             .await?;
         self.hydrate_post(post).await
     }
+    pub async fn delete_post(&self, post_id: &str) -> Result<(), ApiError> {
+        self.send_request(&|client| {
+            client.authorized(
+                client
+                    .http
+                    .delete(client.endpoint(&format!("posts/{post_id}"))?),
+            )
+        })
+        .await?;
+        Ok(())
+    }
     pub async fn set_post_pinned(&self, post_id: &str, pinned: bool) -> Result<(), ApiError> {
         let action = if pinned { "pin" } else { "unpin" };
         self.send_request(&|client| {

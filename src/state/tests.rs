@@ -1050,6 +1050,19 @@ fn editing_a_post_updates_every_loaded_copy_and_keeps_the_reply_count() {
     assert_eq!(state.thread.thread_posts[0].message, "reply");
 }
 #[test]
+fn the_root_of_a_reply_is_found_across_the_loaded_views() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![reply("reply", "root", 11)];
+
+    assert_eq!(state.post_root_id("reply"), Some("root".to_owned()));
+    assert_eq!(state.post_root_id("missing"), None);
+
+    state.posts.posts = vec![post("root", "a", 10)];
+
+    assert_eq!(state.post_root_id("root"), None);
+}
+#[test]
 fn an_older_edit_does_not_replace_newer_text() {
     let mut state = state_with_channels();
     state.posts.posts = vec![Post {

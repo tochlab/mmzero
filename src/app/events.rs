@@ -63,6 +63,13 @@ pub(super) enum AppEvent {
         post_id: String,
         result: Result<Post, ApiError>,
     },
+    PostDeleteFinished {
+        request_id: u64,
+        post_id: String,
+        channel_id: String,
+        root_id: Option<String>,
+        result: Result<(), ApiError>,
+    },
     PermalinkResolved {
         request_id: u64,
         target: crate::mattermost::MessagePermalink,
@@ -150,6 +157,7 @@ pub(super) enum TaskKind {
     ThreadRead,
     ChannelRead,
     EditPost,
+    DeletePost,
     Logout,
     ThreadFollow,
     Favorites,
@@ -193,6 +201,7 @@ impl TaskKind {
             | Self::Profile
             | Self::Reaction
             | Self::EditPost
+            | Self::DeletePost
             | Self::Logout
             | Self::Realtime => TaskScope::Session,
         }
@@ -340,6 +349,7 @@ impl App {
             return;
         }
         self.recover_edit_after_event_overflow();
+        self.recover_delete_after_event_overflow();
         self.images.abandon_pending();
         self.state.clear_pending_requests();
         self.pending_permalink = None;
@@ -724,6 +734,13 @@ impl App {
                 post_id,
                 result,
             } => self.finish_post_edit(request_id, post_id, result),
+            AppEvent::PostDeleteFinished {
+                request_id,
+                post_id,
+                channel_id,
+                root_id,
+                result,
+            } => self.finish_post_delete(request_id, post_id, channel_id, root_id, result),
             AppEvent::PermalinkResolved {
                 request_id,
                 target,

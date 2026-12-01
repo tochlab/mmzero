@@ -13,6 +13,7 @@ mod about;
 mod chat;
 mod chrome;
 mod create_chat;
+mod delete_post;
 mod download;
 mod edit_post;
 mod emoji_loader;
@@ -53,6 +54,7 @@ struct RequestIds {
     create_chat: u64,
     directory: u64,
     edit_post: u64,
+    delete_post: u64,
     permalink: u64,
 }
 
@@ -63,6 +65,7 @@ struct Overlays {
     conversation_menu: Option<ConversationMenu>,
     navigation_menu: Option<NavigationMenu>,
     create_chat: Option<CreateChat>,
+    delete_post: Option<delete_post::DeletePost>,
     emoji_picker: Option<reaction_picker::EmojiPicker>,
     settings_open: bool,
     about_open: bool,
@@ -290,6 +293,7 @@ impl App {
             self.overlays.conversation_menu = None;
             self.overlays.navigation_menu = None;
             self.overlays.create_chat = None;
+            self.overlays.delete_post = None;
             self.overlays.emoji_picker = None;
             self.show_login(ui);
             self.show_settings(&ctx);
@@ -305,6 +309,7 @@ impl App {
         }
 
         self.discard_stale_edit_post();
+        self.discard_stale_delete_post();
         self.show_navigation(ui);
         if self.state.thread.selected_thread.is_some() {
             self.show_thread_screen(ui);
@@ -315,6 +320,7 @@ impl App {
         }
 
         self.show_thread_context_menu(&ctx);
+        self.show_delete_post_modal(&ctx);
         chat::show_profile_card(self, &ctx);
         self.show_create_chat(&ctx);
         self.show_emoji_picker(&ctx);

@@ -8,6 +8,7 @@ pub(super) fn thread_context_menu(
     let fresh = std::mem::replace(&mut current.fresh, false);
     let open_thread = std::cell::Cell::new(false);
     let edit_message = std::cell::Cell::new(false);
+    let delete_message = std::cell::Cell::new(false);
     let add_reaction = std::cell::Cell::new(false);
     let copy_text = std::cell::Cell::new(false);
     let pin = std::cell::Cell::new(false);
@@ -38,6 +39,9 @@ pub(super) fn thread_context_menu(
             }
             if current.can_edit && ui.button("Edit message").clicked() {
                 edit_message.set(true);
+            }
+            if current.can_edit && ui.button("Delete message").clicked() {
+                delete_message.set(true);
             }
             if ui.button("Add reaction").clicked() {
                 add_reaction.set(true);
@@ -106,6 +110,12 @@ pub(super) fn thread_context_menu(
             post_id: menu.post_id,
             channel_id: menu.channel_id,
             message: menu.message,
+        });
+    }
+    if delete_message.get() {
+        return menu.take().map(|menu| ThreadMenuAction::DeleteMessage {
+            post_id: menu.post_id,
+            channel_id: menu.channel_id,
         });
     }
     if add_reaction.get() {

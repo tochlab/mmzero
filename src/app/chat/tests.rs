@@ -1367,6 +1367,38 @@ fn the_message_menu_hides_editing_for_other_messages() {
 }
 
 #[test]
+fn the_message_menu_offers_deletion_for_the_authors_message() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Delete message"), "{texts:?}");
+    assert!(menu.is_some());
+
+    let center = text_rect(&texts, "Delete message").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, opened, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert!(matches!(
+        opened,
+        Some(ThreadMenuAction::DeleteMessage {
+            ref post_id,
+            ref channel_id,
+        }) if post_id == "post-1" && channel_id == "channel-1"
+    ));
+    assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
+fn the_message_menu_hides_deletion_for_other_messages() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    menu.as_mut().unwrap().can_edit = false;
+    let texts = open_menu(&ctx, &mut menu);
+
+    assert!(!has_text(&texts, "Delete message"), "{texts:?}");
+}
+
+#[test]
 fn the_message_menu_copies_only_the_selected_text() {
     let ctx = egui::Context::default();
     let mut menu = sample_menu();

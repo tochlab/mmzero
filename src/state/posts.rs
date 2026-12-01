@@ -385,6 +385,12 @@ impl AppState {
             })
     }
 
+    pub(crate) fn post_root_id(&self, post_id: &str) -> Option<String> {
+        self.post_copy(post_id)
+            .map(|post| post.root_id.to_string())
+            .filter(|root_id| !root_id.is_empty() && root_id != post_id)
+    }
+
     pub(crate) fn apply_post_edit(&mut self, post: &Post) {
         self.for_each_post_copy_mut(&post.id, |existing| {
             if post.edit_at >= existing.edit_at {
