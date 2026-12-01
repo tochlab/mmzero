@@ -1,4 +1,6 @@
-use crate::mattermost::models::{CustomEmoji, MAX_POST_MESSAGE_CHARS, Post, Reaction};
+use crate::mattermost::models::{
+    CustomEmoji, MAX_POST_MESSAGE_CHARS, Post, Reaction, parse_nested,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RealtimeEvent {
@@ -81,18 +83,6 @@ pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
 
 pub(crate) fn clamp_post_message(message: &mut crate::mattermost::models::SharedString) {
     message.truncate_chars(MAX_POST_MESSAGE_CHARS);
-}
-
-fn parse_nested<T: serde::de::DeserializeOwned>(
-    data: Option<&serde_json::Value>,
-    key: &str,
-) -> Option<T> {
-    let value = data?.get(key)?;
-    if let Some(serialized) = value.as_str() {
-        serde_json::from_str(serialized).ok()
-    } else {
-        serde_json::from_value(value.clone()).ok()
-    }
 }
 
 fn parse_reaction_data(data: Option<&serde_json::Value>) -> Option<Reaction> {

@@ -265,21 +265,22 @@ impl<'de> Deserialize<'de> for PostProps {
         D: Deserializer<'de>,
     {
         let value = serde_json::Value::deserialize(deserializer)?;
-        let Some(attachments) = value.get("attachments") else {
-            return Ok(Self::default());
-        };
-        let mut attachments = match attachments {
-            serde_json::Value::String(serialized) => {
-                serde_json::from_str::<Vec<MessageAttachment>>(serialized).unwrap_or_default()
-            }
-            serde_json::Value::Array(_) => {
-                serde_json::from_value::<Vec<MessageAttachment>>(attachments.clone())
-                    .unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
+        let mut attachments =
+            parse_nested::<Vec<MessageAttachment>>(Some(&value), "attachments").unwrap_or_default();
         attachments.truncate(MAX_POST_ATTACHMENTS);
         Ok(Self { attachments })
+    }
+}
+
+pub(crate) fn parse_nested<T: serde::de::DeserializeOwned>(
+    data: Option<&serde_json::Value>,
+    key: &str,
+) -> Option<T> {
+    let value = data?.get(key)?;
+    if let Some(serialized) = value.as_str() {
+        serde_json::from_str(serialized).ok()
+    } else {
+        serde_json::from_value(value.clone()).ok()
     }
 }
 
@@ -315,8 +316,6 @@ pub struct MessageAttachmentField {
     pub title: SharedString,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub value: SharedString,
-    #[serde(default)]
-    pub short: bool,
 }
 
 const MAX_ATTACHMENT_FIELDS: usize = 20;
@@ -741,20 +740,34 @@ impl MentionUser {
     }
 
     pub fn message_author_name(&self) -> String {
-        let name = [self.first_name.trim(), self.last_name.trim()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !name.is_empty() {
-            name
-        } else if !self.username.trim().is_empty() {
-            self.username.trim().to_owned()
-        } else if !self.nickname.trim().is_empty() {
-            self.nickname.trim().to_owned()
-        } else {
-            "Unknown user".to_owned()
-        }
+        compose_message_author_name(
+            &self.first_name,
+            &self.last_name,
+            &self.username,
+            &self.nickname,
+        )
+    }
+}
+
+fn compose_message_author_name(
+    first_name: &str,
+    last_name: &str,
+    username: &str,
+    nickname: &str,
+) -> String {
+    let name = [first_name.trim(), last_name.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !name.is_empty() {
+        name
+    } else if !username.trim().is_empty() {
+        username.trim().to_owned()
+    } else if !nickname.trim().is_empty() {
+        nickname.trim().to_owned()
+    } else {
+        "Unknown user".to_owned()
     }
 }
 
@@ -804,20 +817,12 @@ impl User {
     }
 
     pub(crate) fn message_author_name(&self) -> String {
-        let full_name = [self.first_name.trim(), self.last_name.trim()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !full_name.is_empty() {
-            full_name
-        } else if !self.username.trim().is_empty() {
-            self.username.trim().to_owned()
-        } else if !self.nickname.trim().is_empty() {
-            self.nickname.trim().to_owned()
-        } else {
-            "Unknown user".to_owned()
-        }
+        compose_message_author_name(
+            &self.first_name,
+            &self.last_name,
+            &self.username,
+            &self.nickname,
+        )
     }
 
     pub(crate) fn display_name(&self) -> String {

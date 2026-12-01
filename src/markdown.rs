@@ -403,7 +403,7 @@ fn push_link(links: &mut Vec<String>, url: &str) {
     }
 }
 
-fn is_allowed_link(url: &str) -> bool {
+pub(crate) fn is_allowed_link(url: &str) -> bool {
     if url.len() > MAX_LINK_BYTES {
         return false;
     }

@@ -395,22 +395,22 @@ fn message_attachment_card(
                 ui.add(egui::Label::new(attachment.pretext.as_str()).wrap());
             }
             if !attachment.author_name.trim().is_empty() {
-                let author = attachment.author_name.as_str();
-                if let Some(link) = allowed_link(&attachment.author_link) {
-                    ui.hyperlink_to(author, link);
-                    links.push(link.to_owned());
-                } else {
-                    ui.label(egui::RichText::new(author).strong());
-                }
+                attachment_heading(
+                    ui,
+                    attachment.author_name.as_str(),
+                    &attachment.author_link,
+                    true,
+                    &mut links,
+                );
             }
             if !attachment.title.trim().is_empty() {
-                let title = attachment.title.as_str();
-                if let Some(link) = allowed_link(&attachment.title_link) {
-                    ui.hyperlink_to(egui::RichText::new(title).strong(), link);
-                    links.push(link.to_owned());
-                } else {
-                    ui.label(egui::RichText::new(title).strong());
-                }
+                attachment_heading(
+                    ui,
+                    attachment.title.as_str(),
+                    &attachment.title_link,
+                    true,
+                    &mut links,
+                );
             }
             if !attachment.text.trim().is_empty() {
                 links.extend(markdown.render(ui, &attachment.text, custom_emoji));
@@ -454,10 +454,29 @@ fn message_attachment_card(
     links
 }
 
+fn attachment_heading(
+    ui: &mut egui::Ui,
+    text: &str,
+    link: &str,
+    strong: bool,
+    links: &mut Vec<String>,
+) {
+    let label = if strong {
+        egui::RichText::new(text).strong()
+    } else {
+        egui::RichText::new(text)
+    };
+    if let Some(url) = allowed_link(link) {
+        ui.hyperlink_to(label, url);
+        links.push(url.to_owned());
+    } else {
+        ui.label(label);
+    }
+}
+
 fn allowed_link(url: &str) -> Option<&str> {
     let url = url.trim();
-    let lower = url.to_ascii_lowercase();
-    (lower.starts_with("http://") || lower.starts_with("https://")).then_some(url)
+    crate::markdown::is_allowed_link(url).then_some(url)
 }
 
 fn attachment_color(value: &str) -> Option<egui::Color32> {

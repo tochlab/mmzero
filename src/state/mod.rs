@@ -642,15 +642,19 @@ impl AppState {
     }
 
     pub(crate) fn is_direct_channel(&self, channel_id: &str) -> bool {
-        self.direct_channels.iter().any(|channel| {
-            channel.id == channel_id && matches!(channel.channel_type.as_str(), "D" | "G")
-        })
+        self.direct_channel(channel_id)
+            .is_some_and(|channel| matches!(channel.channel_type.as_str(), "D" | "G"))
     }
 
     pub(crate) fn is_one_to_one_channel(&self, channel_id: &str) -> bool {
+        self.direct_channel(channel_id)
+            .is_some_and(|channel| channel.channel_type == "D")
+    }
+
+    fn direct_channel(&self, channel_id: &str) -> Option<&Channel> {
         self.direct_channels
             .iter()
-            .any(|channel| channel.id == channel_id && channel.channel_type == "D")
+            .find(|channel| channel.id == channel_id)
     }
 
     pub fn begin_login(&mut self) -> u64 {

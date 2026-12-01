@@ -407,10 +407,9 @@ impl App {
         let Some(generation) = self.state.begin_members_load(&channel_id) else {
             return;
         };
-        let peer_id = self.direct_peer_id(&channel_id);
         let events = self.sender();
         self.spawn_task(TaskKind::Members, async move {
-            let result = api.mention_users(&channel_id, peer_id.as_deref()).await;
+            let result = api.mention_users(&channel_id, None).await;
             events.send(UiEvent::MembersLoaded {
                 generation,
                 channel_id,
