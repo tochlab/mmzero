@@ -1900,6 +1900,26 @@ fn has_visible_stroke(shape: &egui::epaint::Shape) -> bool {
 }
 
 #[test]
+fn a_secondary_click_outside_the_visible_history_is_ignored() {
+    let card = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(300.0, 400.0));
+    let clip = egui::Rect::from_min_size(egui::pos2(0.0, 200.0), egui::vec2(300.0, 300.0));
+
+    assert!(
+        !super::message::secondary_click_hits(card, clip, egui::pos2(10.0, 150.0)),
+        "a click above the scroll viewport must not hit a scrolled-out card"
+    );
+    assert!(super::message::secondary_click_hits(
+        card,
+        clip,
+        egui::pos2(10.0, 250.0)
+    ));
+    assert!(
+        !super::message::secondary_click_hits(card, clip, egui::pos2(-10.0, 250.0)),
+        "a click outside the card must not hit it"
+    );
+}
+
+#[test]
 fn the_favorite_star_alternates_outer_and_inner_points() {
     let center = egui::pos2(50.0, 50.0);
     let star = favorite_star_points(center, 10.0);

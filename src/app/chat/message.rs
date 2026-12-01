@@ -52,6 +52,7 @@ fn message_card_view(
     let secondary_click = ui::keyboard_available(ui)
         .then(|| context_secondary_click(ui.ctx()))
         .flatten();
+    let visible_clip = ui.clip_rect();
     let mut action = MessageAction::None;
     let mut profile_request = None;
     let mut context_links = Vec::new();
@@ -185,7 +186,8 @@ fn message_card_view(
                 });
             });
         if !compact
-            && let Some(pos) = secondary_click.filter(|pos| card.response.rect.contains(*pos))
+            && let Some(pos) = secondary_click
+                .filter(|pos| secondary_click_hits(card.response.rect, visible_clip, *pos))
         {
             let copy_text =
                 context_selection(ui.ctx()).filter(|text| post.message.contains(text.as_str()));
@@ -346,6 +348,10 @@ fn reaction_chip(
         response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
+}
+
+pub(super) fn secondary_click_hits(card: egui::Rect, clip: egui::Rect, pos: egui::Pos2) -> bool {
+    card.contains(pos) && clip.contains(pos)
 }
 
 pub(super) fn can_edit_post(post: &Post, is_own: bool) -> bool {
