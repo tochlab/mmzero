@@ -19,6 +19,7 @@ fn test_post(user_id: &str, create_at: i64, post_type: &str, root_id: &str) -> P
         is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
+        props: Default::default(),
         post_type: post_type.to_owned(),
         username: String::new().into(),
     }
@@ -107,6 +108,51 @@ fn mention_user_author_name_prefers_full_name_then_username() {
     assert_eq!(user.message_author_name(), "username");
     user.username.clear();
     assert_eq!(user.message_author_name(), "Nick");
+}
+#[test]
+fn post_attachments_deserialize_from_an_array_or_a_json_string() {
+    let attachment = serde_json::json!({
+        "fallback": "Summary",
+        "color": "",
+        "pretext": "",
+        "author_name": "",
+        "author_link": "",
+        "title": "",
+        "title_link": "",
+        "text": "**Title**\n\nBody\n[Link](https://example.org/page)",
+        "fields": null,
+        "image_url": "",
+        "thumb_url": "",
+        "footer": "",
+        "footer_icon": "",
+        "ts": null
+    });
+    let as_array = serde_json::json!({
+        "id": "p1",
+        "user_id": "u1",
+        "channel_id": "c1",
+        "message": "",
+        "create_at": 1,
+        "props": { "attachments": [attachment.clone()], "from_bot": "true" },
+        "metadata": { "embeds": [{ "type": "message_attachment" }] }
+    });
+    let post: Post = serde_json::from_value(as_array).unwrap();
+    assert_eq!(post.props.attachments.len(), 1);
+    assert_eq!(
+        post.props.attachments[0].text.as_str(),
+        "**Title**\n\nBody\n[Link](https://example.org/page)"
+    );
+
+    let as_string = serde_json::json!({
+        "id": "p2",
+        "user_id": "u1",
+        "channel_id": "c1",
+        "message": "",
+        "create_at": 1,
+        "props": { "attachments": serde_json::json!([attachment.clone()]).to_string() }
+    });
+    let post: Post = serde_json::from_value(as_string).unwrap();
+    assert_eq!(post.props.attachments.len(), 1);
 }
 #[test]
 fn appends_api_path_to_base_url() {
@@ -582,6 +628,7 @@ fn thread_page_excludes_root_and_reports_older_replies() {
         is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
+        props: Default::default(),
         post_type: String::new(),
         username: "User".to_owned().into(),
     }];
@@ -597,6 +644,7 @@ fn thread_page_excludes_root_and_reports_older_replies() {
         is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
+        props: Default::default(),
         post_type: String::new(),
         username: "User".to_owned().into(),
     }));
@@ -627,6 +675,7 @@ fn thread_page_sorts_replies_chronologically() {
         is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
+        props: Default::default(),
         post_type: String::new(),
         username: "User".to_owned().into(),
     };
@@ -656,6 +705,7 @@ fn short_thread_page_does_not_report_older_replies() {
         is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
+        props: Default::default(),
         post_type: String::new(),
         username: "User".to_owned().into(),
     }];
@@ -677,6 +727,7 @@ fn exactly_one_page_of_replies_has_no_older_page() {
         is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
+        props: Default::default(),
         post_type: String::new(),
         username: "User".to_owned().into(),
     }];
@@ -692,6 +743,7 @@ fn exactly_one_page_of_replies_has_no_older_page() {
         is_pinned: false,
         file_ids: Vec::new(),
         metadata: PostMetadata::default(),
+        props: Default::default(),
         post_type: String::new(),
         username: "User".to_owned().into(),
     }));

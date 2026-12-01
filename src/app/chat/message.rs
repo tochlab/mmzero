@@ -116,8 +116,8 @@ fn message_card_view(
                             }
                         });
                         if compact {
-                            let preview =
-                                crate::preview::truncate_with_ellipsis(&post.message, 2_000);
+                            let summary = crate::preview::summary(post);
+                            let preview = crate::preview::truncate_with_ellipsis(summary, 2_000);
                             if !preview.is_empty() {
                                 context_links = markdown.render(ui, &preview, custom_emoji);
                             }
@@ -140,6 +140,15 @@ fn message_card_view(
                             return;
                         }
                         context_links = markdown.render(ui, &post.message, custom_emoji);
+                        for attachment in &post.props.attachments {
+                            ui.add_space(4.0);
+                            context_links.extend(message_attachment_card(
+                                ui,
+                                attachment,
+                                markdown,
+                                custom_emoji,
+                            ));
+                        }
                         let displayable = post
                             .metadata
                             .files
@@ -358,6 +367,118 @@ pub(super) fn can_edit_post(post: &Post, is_own: bool) -> bool {
     is_own && !post.is_system_post()
 }
 
+fn message_attachment_card(
+    ui: &mut egui::Ui,
+    attachment: &crate::mattermost::MessageAttachment,
+    markdown: &mut MarkdownCache,
+    custom_emoji: &CustomEmojiState,
+) -> Vec<String> {
+    let mut links = Vec::new();
+    let has_body = !attachment.pretext.trim().is_empty()
+        || !attachment.author_name.trim().is_empty()
+        || !attachment.title.trim().is_empty()
+        || !attachment.text.trim().is_empty()
+        || attachment
+            .fields
+            .iter()
+            .any(|field| !field.title.trim().is_empty() || !field.value.trim().is_empty())
+        || !attachment.footer.trim().is_empty()
+        || attachment.ts.is_some();
+    let color = attachment_color(&attachment.color);
+    let inner = egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .show(ui, |ui| {
+            if !attachment.pretext.trim().is_empty() {
+                ui.add(egui::Label::new(attachment.pretext.as_str()).wrap());
+            }
+            if !attachment.author_name.trim().is_empty() {
+                let author = attachment.author_name.as_str();
+                if let Some(link) = allowed_link(&attachment.author_link) {
+                    ui.hyperlink_to(author, link);
+                    links.push(link.to_owned());
+                } else {
+                    ui.label(egui::RichText::new(author).strong());
+                }
+            }
+            if !attachment.title.trim().is_empty() {
+                let title = attachment.title.as_str();
+                if let Some(link) = allowed_link(&attachment.title_link) {
+                    ui.hyperlink_to(egui::RichText::new(title).strong(), link);
+                    links.push(link.to_owned());
+                } else {
+                    ui.label(egui::RichText::new(title).strong());
+                }
+            }
+            if !attachment.text.trim().is_empty() {
+                links.extend(markdown.render(ui, &attachment.text, custom_emoji));
+            }
+            for field in &attachment.fields {
+                if field.title.trim().is_empty() && field.value.trim().is_empty() {
+                    continue;
+                }
+                ui.add_space(2.0);
+                if !field.title.trim().is_empty() {
+                    ui.small(egui::RichText::new(field.title.as_str()).strong());
+                }
+                if !field.value.trim().is_empty() {
+                    links.extend(markdown.render(ui, &field.value, custom_emoji));
+                }
+            }
+            if !has_body && !attachment.fallback.trim().is_empty() {
+                links.extend(markdown.render(ui, &attachment.fallback, custom_emoji));
+            }
+            let mut footer = attachment.footer.trim().to_owned();
+            if let Some(ts) = attachment.ts {
+                let millis = (ts * 1000.0) as i64;
+                if millis > 0 {
+                    if !footer.is_empty() {
+                        footer.push_str(" · ");
+                    }
+                    footer.push_str(&display::format_timestamp_local(millis));
+                }
+            }
+            if !footer.is_empty() {
+                ui.add_space(2.0);
+                ui.small(footer);
+            }
+        });
+    if let Some(color) = color {
+        let rect = inner.response.rect;
+        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
+        ui.painter()
+            .rect_filled(bar, egui::CornerRadius::same(2), color);
+    }
+    links
+}
+
+fn allowed_link(url: &str) -> Option<&str> {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://")).then_some(url)
+}
+
+fn attachment_color(value: &str) -> Option<egui::Color32> {
+    let hex = value.trim().strip_prefix('#')?;
+    let channel = |part: &str| u8::from_str_radix(part, 16).ok();
+    let (red, green, blue) = match hex.len() {
+        6 => (
+            channel(hex.get(0..2)?)?,
+            channel(hex.get(2..4)?)?,
+            channel(hex.get(4..6)?)?,
+        ),
+        3 => (
+            channel(hex.get(0..1)?)? * 17,
+            channel(hex.get(1..2)?)? * 17,
+            channel(hex.get(2..3)?)? * 17,
+        ),
+        _ => return None,
+    };
+    Some(egui::Color32::from_rgb(red, green, blue))
+}
+
 fn reaction_hash(post: &Post) -> u128 {
     use std::hash::{Hash, Hasher};
 
@@ -391,6 +512,20 @@ fn layout_hash(post: &Post) -> u128 {
         file.size.hash(&mut hasher);
         file.width.hash(&mut hasher);
         file.height.hash(&mut hasher);
+    }
+    post.props.attachments.len().hash(&mut hasher);
+    for attachment in &post.props.attachments {
+        attachment.fallback.hash(&mut hasher);
+        attachment.pretext.hash(&mut hasher);
+        attachment.author_name.hash(&mut hasher);
+        attachment.title.hash(&mut hasher);
+        attachment.text.hash(&mut hasher);
+        attachment.footer.hash(&mut hasher);
+        attachment.fields.len().hash(&mut hasher);
+        for field in &attachment.fields {
+            field.title.hash(&mut hasher);
+            field.value.hash(&mut hasher);
+        }
     }
     u128::from(hasher.finish())
 }

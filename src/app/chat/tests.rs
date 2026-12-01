@@ -86,6 +86,7 @@ fn sample_post(reply_count: i64) -> Post {
         is_pinned: false,
         file_ids: Vec::new(),
         metadata: crate::mattermost::PostMetadata::default(),
+        props: Default::default(),
         post_type: String::new(),
         username: "Alice".to_owned().into(),
     }
@@ -1949,6 +1950,26 @@ fn the_focused_message_border_is_thick_enough_to_see() {
             .iter()
             .any(|clipped| has_visible_stroke(&clipped.shape)),
         "the focus border must be drawn with a visible stroke"
+    );
+}
+
+#[test]
+fn attachment_only_messages_render_their_text() {
+    let ctx = egui::Context::default();
+    let mut post = sample_post(0);
+    post.message = String::new().into();
+    post.props.attachments = vec![crate::mattermost::MessageAttachment {
+        text: "**Attachment title**\n\nAttachment body".to_owned().into(),
+        ..Default::default()
+    }];
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+    assert!(
+        texts.iter().any(|(text, _, _)| text == "Attachment title"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|(text, _, _)| text == "Attachment body"),
+        "{texts:?}"
     );
 }
 

@@ -252,6 +252,97 @@ pub struct PostMetadata {
     pub reactions: Vec<Reaction>,
 }
 
+const MAX_POST_ATTACHMENTS: usize = 20;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PostProps {
+    pub attachments: Vec<MessageAttachment>,
+}
+
+impl<'de> Deserialize<'de> for PostProps {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let Some(attachments) = value.get("attachments") else {
+            return Ok(Self::default());
+        };
+        let mut attachments = match attachments {
+            serde_json::Value::String(serialized) => {
+                serde_json::from_str::<Vec<MessageAttachment>>(serialized).unwrap_or_default()
+            }
+            serde_json::Value::Array(_) => {
+                serde_json::from_value::<Vec<MessageAttachment>>(attachments.clone())
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        attachments.truncate(MAX_POST_ATTACHMENTS);
+        Ok(Self { attachments })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct MessageAttachment {
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub fallback: SharedString,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub color: String,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub pretext: SharedString,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub author_name: SharedString,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub author_link: String,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub title: SharedString,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub title_link: String,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub text: SharedString,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub fields: Vec<MessageAttachmentField>,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub footer: SharedString,
+    #[serde(default)]
+    pub ts: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct MessageAttachmentField {
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub title: SharedString,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub value: SharedString,
+    #[serde(default)]
+    pub short: bool,
+}
+
+const MAX_ATTACHMENT_FIELDS: usize = 20;
+
+impl PostProps {
+    pub(crate) fn clamp(&mut self) {
+        for attachment in &mut self.attachments {
+            clamp_attachment_text(&mut attachment.fallback);
+            clamp_attachment_text(&mut attachment.pretext);
+            clamp_attachment_text(&mut attachment.author_name);
+            clamp_attachment_text(&mut attachment.title);
+            clamp_attachment_text(&mut attachment.text);
+            clamp_attachment_text(&mut attachment.footer);
+            attachment.fields.truncate(MAX_ATTACHMENT_FIELDS);
+            for field in &mut attachment.fields {
+                clamp_attachment_text(&mut field.title);
+                clamp_attachment_text(&mut field.value);
+            }
+        }
+    }
+}
+
+fn clamp_attachment_text(text: &mut SharedString) {
+    text.truncate_chars(MAX_POST_MESSAGE_CHARS);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Reaction {
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
@@ -287,7 +378,7 @@ pub struct RecentEmoji {
     pub usage_count: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Post {
     pub id: SharedString,
     pub user_id: SharedString,
@@ -308,6 +399,8 @@ pub struct Post {
     pub file_ids: Vec<SharedString>,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub metadata: PostMetadata,
+    #[serde(default)]
+    pub props: PostProps,
 
     #[serde(
         default,

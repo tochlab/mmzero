@@ -27,6 +27,7 @@ fn post(id: &str, channel_id: &str, create_at: i64) -> Post {
         is_pinned: false,
         file_ids: Vec::new(),
         metadata: crate::mattermost::PostMetadata::default(),
+        props: Default::default(),
         post_type: String::new(),
         username: "User".to_owned().into(),
     }

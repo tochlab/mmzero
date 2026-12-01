@@ -1,6 +1,6 @@
 use crate::mattermost::models::{CustomEmoji, MAX_POST_MESSAGE_CHARS, Post, Reaction};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RealtimeEvent {
     Posted(Post),
     PostEdited(Post),

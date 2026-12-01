@@ -99,6 +99,17 @@ pub(crate) fn summary(post: &Post) -> &str {
     if !post.message.trim().is_empty() {
         return &post.message;
     }
+    if let Some(attachment) = post.props.attachments.first() {
+        if !attachment.fallback.trim().is_empty() {
+            return &attachment.fallback;
+        }
+        if !attachment.title.trim().is_empty() {
+            return &attachment.title;
+        }
+        if !attachment.text.trim().is_empty() {
+            return &attachment.text;
+        }
+    }
     if post
         .metadata
         .files
@@ -140,6 +151,7 @@ mod tests {
             is_pinned: false,
             file_ids: Vec::new(),
             metadata: crate::mattermost::PostMetadata::default(),
+            props: Default::default(),
             post_type: String::new(),
             username: String::new().into(),
         };
@@ -160,6 +172,7 @@ mod tests {
             is_pinned: false,
             file_ids: Vec::new(),
             metadata: crate::mattermost::PostMetadata::default(),
+            props: Default::default(),
             post_type: String::new(),
             username: id.to_owned().into(),
         }
@@ -246,6 +259,23 @@ mod tests {
 
         cache.record("file", &attachment_only_post("file", "application/pdf"));
         assert_eq!(cache.get("file").unwrap().message, "Attachment");
+    }
+
+    #[test]
+    fn attachment_text_takes_precedence_over_the_file_placeholder() {
+        let mut post = regular_post("post", 10);
+        post.message = String::new().into();
+        post.props
+            .attachments
+            .push(crate::mattermost::MessageAttachment {
+                fallback: "Fallback summary".to_owned().into(),
+                ..Default::default()
+            });
+        assert_eq!(summary(&post), "Fallback summary");
+
+        post.props.attachments[0].fallback = String::new().into();
+        post.props.attachments[0].text = "Attachment text".to_owned().into();
+        assert_eq!(summary(&post), "Attachment text");
     }
 
     #[test]

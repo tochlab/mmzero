@@ -12,9 +12,9 @@ mod realtime;
 pub use client::{ApiClient, FileVariant, normalize_server_url};
 pub use error::ApiError;
 pub use models::{
-    Channel, ChannelUnread, CustomEmoji, CustomStatus, FileAttachment, MentionUser, Post,
-    PostsPage, Reaction, RecentEmoji, Team, ThreadPage, ThreadsPage, UnreadSnapshot, UserPresence,
-    UserProfile, UserThread,
+    Channel, ChannelUnread, CustomEmoji, CustomStatus, FileAttachment, MentionUser,
+    MessageAttachment, Post, PostsPage, Reaction, RecentEmoji, Team, ThreadPage, ThreadsPage,
+    UnreadSnapshot, UserPresence, UserProfile, UserThread,
 };
 pub use permalink::{MessagePermalink, parse_message_permalink};
 pub use realtime::{RealtimeEvent, parse_realtime_event};

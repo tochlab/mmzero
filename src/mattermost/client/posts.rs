@@ -189,6 +189,7 @@ impl ApiClient {
         let mut posts = posts.into_iter().collect::<Vec<_>>();
         for post in &mut posts {
             clamp_post_message(&mut post.message);
+            post.props.clamp();
         }
         let user_ids = posts
             .iter()
