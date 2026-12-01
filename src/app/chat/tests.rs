@@ -699,7 +699,13 @@ fn clicking_an_unloaded_image_placeholder_opens_the_viewer() {
     message_frame(&ctx, &post, true, vec![egui::Event::PointerMoved(pos)]);
     message_frame(&ctx, &post, true, vec![primary(pos, true)]);
     let (_, action, _) = message_frame(&ctx, &post, true, vec![primary(pos, false)]);
-    assert_eq!(action, MessageAction::OpenImage(file));
+    assert_eq!(
+        action,
+        MessageAction::OpenImage {
+            files: vec![file],
+            index: 0,
+        }
+    );
 }
 
 #[test]
@@ -735,7 +741,13 @@ fn clicking_a_loading_placeholder_opens_the_viewer() {
         &mut images,
         true,
     );
-    assert_eq!(action, MessageAction::OpenImage(file));
+    assert_eq!(
+        action,
+        MessageAction::OpenImage {
+            files: vec![file],
+            index: 0,
+        }
+    );
 }
 
 #[test]
@@ -772,10 +784,81 @@ fn clicking_a_failed_placeholder_opens_the_viewer_and_retries() {
         &mut images,
         true,
     );
-    assert_eq!(action, MessageAction::OpenImage(file));
+    assert_eq!(
+        action,
+        MessageAction::OpenImage {
+            files: vec![file],
+            index: 0,
+        }
+    );
     assert!(
         matches!(images.peek(&key), ImageSlot::Loading),
         "the failed preview was not retried"
+    );
+}
+
+#[test]
+fn opening_the_second_image_carries_the_whole_message_gallery() {
+    let ctx = egui::Context::default();
+    let mut post = sample_post(0);
+    let first = FileAttachment {
+        id: "file-1".to_owned(),
+        name: "first.jpg".to_owned(),
+        extension: "jpg".to_owned(),
+        mime_type: "image/jpeg".to_owned(),
+        size: 1024,
+        width: 800,
+        height: 100,
+    };
+    let second = FileAttachment {
+        id: "file-2".to_owned(),
+        name: "second.jpg".to_owned(),
+        extension: "jpg".to_owned(),
+        mime_type: "image/jpeg".to_owned(),
+        size: 2048,
+        width: 800,
+        height: 100,
+    };
+    post.metadata.files.push(first.clone());
+    post.metadata.files.push(second.clone());
+
+    let mut images = ImageCache::default();
+    let first_key = ImageKey::preview(&first.id);
+    assert!(images.request(first_key.clone()));
+    images.fail(first_key);
+
+    let (texts, _, _) = message_frame_with_images(&ctx, &post, true, Vec::new(), &mut images, true);
+    let pos = text_rect(&texts, "Image").center();
+    message_frame_with_images(
+        &ctx,
+        &post,
+        true,
+        vec![egui::Event::PointerMoved(pos)],
+        &mut images,
+        true,
+    );
+    message_frame_with_images(
+        &ctx,
+        &post,
+        true,
+        vec![primary(pos, true)],
+        &mut images,
+        true,
+    );
+    let (_, action, _) = message_frame_with_images(
+        &ctx,
+        &post,
+        true,
+        vec![primary(pos, false)],
+        &mut images,
+        true,
+    );
+    assert_eq!(
+        action,
+        MessageAction::OpenImage {
+            files: vec![first, second],
+            index: 1,
+        }
     );
 }
 

@@ -52,7 +52,10 @@ enum MessageAction {
         pinned: bool,
     },
 
-    OpenImage(FileAttachment),
+    OpenImage {
+        files: Vec<FileAttachment>,
+        index: usize,
+    },
 
     DownloadFile(FileAttachment),
 
@@ -76,7 +79,7 @@ enum MessageAction {
 #[derive(Default)]
 struct MessageActions {
     open_thread: Option<String>,
-    open_image: Option<FileAttachment>,
+    open_image: Option<(Vec<FileAttachment>, usize)>,
     download_file: Option<FileAttachment>,
     profile_request: Option<(String, egui::Rect, String)>,
     toggle_reaction: Option<(String, String, bool)>,
@@ -128,7 +131,9 @@ impl MessageActions {
                     });
                 }
             }
-            MessageAction::OpenImage(file) => self.open_image = Some(file),
+            MessageAction::OpenImage { files, index } => {
+                self.open_image = Some((files, index));
+            }
             MessageAction::DownloadFile(file) => self.download_file = Some(file),
             MessageAction::OpenUserProfile {
                 user_id,
@@ -1021,8 +1026,8 @@ impl App {
         if let Some(menu) = actions.menu {
             self.overlays.thread_menu = Some(menu);
         }
-        if let Some(file) = actions.open_image {
-            self.open_image_viewer(file);
+        if let Some((files, index)) = actions.open_image {
+            self.open_image_viewer(files, index);
         }
         if let Some((user_id, anchor, fallback_name)) = actions.profile_request {
             self.open_user_profile(user_id, anchor, fallback_name);

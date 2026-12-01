@@ -139,12 +139,24 @@ fn message_card_view(
                             return;
                         }
                         context_links = markdown.render(ui, &post.message, custom_emoji);
+                        let displayable = post
+                            .metadata
+                            .files
+                            .iter()
+                            .filter(|file| file.is_displayable_image())
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let mut image_index = 0usize;
                         for file in &post.metadata.files {
                             ui.add_space(4.0);
                             if file.is_displayable_image() {
                                 if image_attachment(ui, file, images, load_images) {
-                                    action = MessageAction::OpenImage(file.clone());
+                                    action = MessageAction::OpenImage {
+                                        files: displayable.clone(),
+                                        index: image_index,
+                                    };
                                 }
+                                image_index += 1;
                             } else if attachment_row(ui, file) {
                                 action = MessageAction::DownloadFile(file.clone());
                             }

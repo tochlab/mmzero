@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::images::{
     DecodedImage, ImageKey, ImageSlot, MAX_CLIPBOARD_IMAGE_SIDE, MAX_ORIGINAL_TEXTURE_SIDE,
     avatar_decode_side, decode_image, emoji_decode_side, fit_attachment_size, preview_decode_side,
@@ -13,22 +15,30 @@ const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 8.0;
 const WHEEL_ZOOM_RATE: f32 = 0.004;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum OriginalState {
+pub(super) enum OriginalEntry {
     Loading,
-    Ready,
+    Ready(egui::TextureHandle),
     Failed,
 }
 
 pub(super) struct ImageViewer {
-    pub(super) file: FileAttachment,
+    pub(super) files: Vec<FileAttachment>,
+    pub(super) index: usize,
     pub(super) preview: ImageKey,
     pub(super) original: ImageKey,
-    pub(super) original_texture: Option<egui::TextureHandle>,
-    pub(super) original_state: OriginalState,
+    pub(super) originals: HashMap<String, OriginalEntry>,
     pub(super) zoom: f32,
     pub(super) pan: egui::Vec2,
     pub(super) image_rect: Option<egui::Rect>,
+}
+
+impl ImageViewer {
+    fn original_texture(&self, file_id: &str) -> Option<egui::TextureHandle> {
+        match self.originals.get(file_id) {
+            Some(OriginalEntry::Ready(texture)) => Some(texture.clone()),
+            _ => None,
+        }
+    }
 }
 
 impl App {
@@ -71,19 +81,19 @@ impl App {
         match result {
             Ok(decoded) => {
                 if key.variant == FileVariant::Original {
-                    let viewing = self
-                        .image_viewer
-                        .as_ref()
-                        .is_some_and(|viewer| viewer.original == key);
-                    if viewing {
+                    let belongs = self.image_viewer.as_ref().is_some_and(|viewer| {
+                        viewer.files.iter().any(|file| file.id == key.file_id)
+                    });
+                    if belongs {
                         let texture = self.events.ctx.load_texture(
                             format!("image-original:{}", key.file_id),
                             decoded.into_color_image(),
                             egui::TextureOptions::LINEAR,
                         );
                         if let Some(viewer) = self.image_viewer.as_mut() {
-                            viewer.original_texture = Some(texture);
-                            viewer.original_state = OriginalState::Ready;
+                            viewer
+                                .originals
+                                .insert(key.file_id.clone(), OriginalEntry::Ready(texture));
                         }
                     }
                     self.images.forget(&key);
@@ -104,13 +114,12 @@ impl App {
                 let unauthorized = error.is_unauthorized();
                 if key.variant == FileVariant::Original {
                     self.images.forget(&key);
-                    if let Some(viewer) = self
-                        .image_viewer
-                        .as_mut()
-                        .filter(|viewer| viewer.original == key)
+                    if let Some(viewer) = self.image_viewer.as_mut()
+                        && viewer.files.iter().any(|file| file.id == key.file_id)
                     {
-                        viewer.original_state = OriginalState::Failed;
-                        viewer.original_texture = None;
+                        viewer
+                            .originals
+                            .insert(key.file_id.clone(), OriginalEntry::Failed);
                     }
                 } else if error.is_not_found() {
                     self.images.fail_permanently(key);
@@ -158,40 +167,72 @@ impl App {
         }
     }
 
-    pub(super) fn open_image_viewer(&mut self, file: FileAttachment) {
+    pub(super) fn open_image_viewer(&mut self, files: Vec<FileAttachment>, index: usize) {
         self.close_image_viewer();
+        if files.is_empty() {
+            return;
+        }
+        let index = index.min(files.len() - 1);
 
         self.images.cancel_queued();
 
         self.events
             .ctx
             .memory_mut(|memory| memory.stop_text_input());
-        let preview = ImageKey::preview(&file.id);
-        if matches!(
-            self.images.slot(&preview),
-            ImageSlot::Missing | ImageSlot::Failed
-        ) {
-            self.images.retry(&preview);
-            self.images.request(preview.clone());
-        }
-        let original = ImageKey::original(&file.id);
+        let preview = ImageKey::preview(&files[index].id);
+        let original = ImageKey::original(&files[index].id);
+        let mut originals = HashMap::new();
+        originals.insert(files[index].id.clone(), OriginalEntry::Loading);
+        self.images.retry(&preview);
+        self.images.request(preview.clone());
         self.images.retry(&original);
         self.images.request(original.clone());
         self.image_viewer = Some(ImageViewer {
-            file,
+            files,
+            index,
             preview,
             original,
-            original_texture: None,
-            original_state: OriginalState::Loading,
+            originals,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             image_rect: None,
         });
     }
 
+    pub(super) fn navigate_image_viewer(&mut self, direction: i64) {
+        let images = &mut self.images;
+        let Some(viewer) = self.image_viewer.as_mut() else {
+            return;
+        };
+        let Some(next) = wrapped_index(viewer.index, viewer.files.len(), direction) else {
+            return;
+        };
+        if next == viewer.index {
+            return;
+        }
+        viewer.index = next;
+        viewer.zoom = 1.0;
+        viewer.pan = egui::Vec2::ZERO;
+        viewer.image_rect = None;
+        viewer.preview = ImageKey::preview(&viewer.files[next].id);
+        viewer.original = ImageKey::original(&viewer.files[next].id);
+        images.retry(&viewer.preview);
+        images.request(viewer.preview.clone());
+        if !original_is_loaded_or_loading(viewer.originals.get(&viewer.files[next].id)) {
+            viewer
+                .originals
+                .insert(viewer.files[next].id.clone(), OriginalEntry::Loading);
+            images.retry(&viewer.original);
+            images.request(viewer.original.clone());
+        }
+        self.events.ctx.request_repaint();
+    }
+
     pub(super) fn close_image_viewer(&mut self) {
         if let Some(viewer) = self.image_viewer.take() {
-            self.images.forget(&viewer.original);
+            for file in &viewer.files {
+                self.images.forget(&ImageKey::original(&file.id));
+            }
         }
     }
 
@@ -200,13 +241,23 @@ impl App {
         let screen = ctx.content_rect();
         let mut close = false;
         let mut download = None;
+        let mut navigate = 0i64;
         {
             let images = &mut self.images;
             let Some(viewer) = self.image_viewer.as_mut() else {
                 return;
             };
 
-            if viewer.original_state == OriginalState::Loading {
+            let total = viewer.files.len();
+            let current = viewer.index;
+            let current_id = viewer.files[current].id.clone();
+
+            let original_needs_retry =
+                matches!(
+                    viewer.originals.get(&current_id),
+                    Some(OriginalEntry::Loading)
+                ) && matches!(images.peek(&viewer.original), ImageSlot::Missing);
+            if original_needs_retry {
                 images.request(viewer.original.clone());
             }
             if matches!(images.peek(&viewer.preview), ImageSlot::Missing) {
@@ -219,14 +270,8 @@ impl App {
                 ImageSlot::Loading | ImageSlot::Missing => (None, Some("Loading image…")),
             };
             let texture = viewer
-                .original_texture
-                .clone()
+                .original_texture(&current_id)
                 .or_else(|| preview_texture.cloned());
-            let original_status = match (viewer.original_texture.is_some(), viewer.original_state) {
-                (true, _) | (false, OriginalState::Ready) => None,
-                (false, OriginalState::Loading) => Some("Loading original…"),
-                (false, OriginalState::Failed) => Some("Original unavailable; showing preview"),
-            };
 
             let available = screen.size() - egui::vec2(160.0, 260.0);
             let available = egui::vec2(available.x.max(160.0), available.y.max(120.0));
@@ -245,19 +290,17 @@ impl App {
                                 .on_hover_text("Save the original to the downloads folder")
                                 .clicked()
                             {
-                                download = Some(viewer.file.clone());
+                                download = Some(viewer.files[current].clone());
                             }
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
+                                    let name = viewer.files[current].display_name();
                                     ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(viewer.file.display_name())
-                                                .heading(),
-                                        )
-                                        .truncate(),
+                                        egui::Label::new(egui::RichText::new(name).heading())
+                                            .truncate(),
                                     )
-                                    .on_hover_text(viewer.file.display_name());
+                                    .on_hover_text(name);
                                 },
                             );
                         });
@@ -319,6 +362,11 @@ impl App {
                         }
                     });
                     ui.add_space(4.0);
+                    if total > 1 {
+                        ui.vertical_centered(|ui| {
+                            ui.label(format!("{} / {}", current + 1, total));
+                        });
+                    }
                     if let Some(texture) = texture.as_ref() {
                         let natural = texture.size_vec2() / ctx.pixels_per_point().max(1.0);
                         let layout = image_layout(natural, available, viewer.zoom, viewer.pan);
@@ -353,12 +401,12 @@ impl App {
                             .corner_radius(egui::CornerRadius::same(6))
                             .paint_at(ui, image_rect);
                         ui.set_clip_rect(clip);
+                        if total > 1 {
+                            navigate = image_nav_buttons(ui, rect, side);
+                        }
                     } else if let Some(placeholder) = placeholder {
                         ui.add_space(24.0);
                         ui.weak(placeholder);
-                    }
-                    if let Some(status) = original_status {
-                        ui.weak(status);
                     }
                 });
             if response.backdrop_response.clicked() {
@@ -367,11 +415,71 @@ impl App {
         }
         if close {
             self.close_image_viewer();
+        } else if navigate != 0 {
+            self.navigate_image_viewer(navigate);
         }
         if let Some(file) = download {
             self.start_download(file);
         }
     }
+}
+
+fn image_nav_buttons(ui: &mut egui::Ui, viewport: egui::Rect, side: f32) -> i64 {
+    let (left, right) = image_nav_positions(viewport, side);
+    let mut direction = 0;
+    if ui
+        .put(left, egui::Button::new(egui::RichText::new("‹").size(24.0)))
+        .on_hover_text("Previous image")
+        .clicked()
+    {
+        direction = -1;
+    }
+    if ui
+        .put(
+            right,
+            egui::Button::new(egui::RichText::new("›").size(24.0)),
+        )
+        .on_hover_text("Next image")
+        .clicked()
+    {
+        direction = 1;
+    }
+    direction
+}
+
+fn image_nav_positions(viewport: egui::Rect, side: f32) -> (egui::Rect, egui::Rect) {
+    let size = egui::vec2(34.0, 52.0);
+    let gap = 8.0;
+    let center_y = viewport.center().y;
+    let (left_x, right_x) = if side >= size.x + gap {
+        (
+            viewport.left() - gap - size.x * 0.5,
+            viewport.right() + gap + size.x * 0.5,
+        )
+    } else {
+        (
+            viewport.left() + gap + size.x * 0.5,
+            viewport.right() - gap - size.x * 0.5,
+        )
+    };
+    (
+        egui::Rect::from_center_size(egui::pos2(left_x, center_y), size),
+        egui::Rect::from_center_size(egui::pos2(right_x, center_y), size),
+    )
+}
+
+fn original_is_loaded_or_loading(entry: Option<&OriginalEntry>) -> bool {
+    matches!(
+        entry,
+        Some(OriginalEntry::Loading | OriginalEntry::Ready(_))
+    )
+}
+
+fn wrapped_index(index: usize, count: usize, direction: i64) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    Some((index as i64 + direction).rem_euclid(count as i64) as usize)
 }
 
 fn fit_scale(natural: egui::Vec2, available: egui::Vec2) -> f32 {
@@ -600,6 +708,47 @@ mod tests {
         let natural = egui::vec2(10.0, 10.0);
         let scale = fit_scale(natural, egui::vec2(400.0, 400.0));
         assert!((scale - 3.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn loaded_and_loading_originals_are_not_requested_again() {
+        assert!(!original_is_loaded_or_loading(None));
+        assert!(original_is_loaded_or_loading(Some(&OriginalEntry::Loading)));
+        assert!(!original_is_loaded_or_loading(Some(&OriginalEntry::Failed)));
+    }
+
+    #[test]
+    fn navigation_buttons_sit_outside_the_image_when_there_is_room() {
+        let viewport = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(400.0, 300.0));
+        let (left, right) = image_nav_positions(viewport, 60.0);
+        assert!((left.max.x - (viewport.left() - 8.0)).abs() < 0.01);
+        assert!((right.min.x - (viewport.right() + 8.0)).abs() < 0.01);
+        assert!((left.center().y - viewport.center().y).abs() < 0.01);
+        assert!((right.center().y - viewport.center().y).abs() < 0.01);
+    }
+
+    #[test]
+    fn navigation_buttons_overlay_the_image_when_side_padding_is_small() {
+        let viewport = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(400.0, 300.0));
+        let (left, right) = image_nav_positions(viewport, 0.0);
+        assert!((left.min.x - (viewport.left() + 8.0)).abs() < 0.01);
+        assert!((right.max.x - (viewport.right() - 8.0)).abs() < 0.01);
+        assert!(viewport.contains(left.min) && viewport.contains(left.max));
+        assert!(viewport.contains(right.min) && viewport.contains(right.max));
+    }
+
+    #[test]
+    fn the_carousel_wraps_at_both_ends() {
+        assert_eq!(wrapped_index(0, 5, -1), Some(4));
+        assert_eq!(wrapped_index(4, 5, 1), Some(0));
+        assert_eq!(wrapped_index(2, 5, 1), Some(3));
+        assert_eq!(wrapped_index(2, 5, -1), Some(1));
+    }
+
+    #[test]
+    fn a_gallery_without_images_has_no_target() {
+        assert_eq!(wrapped_index(0, 0, 1), None);
+        assert_eq!(wrapped_index(3, 1, 1), Some(0));
     }
 
     #[test]

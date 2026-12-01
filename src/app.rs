@@ -307,6 +307,20 @@ impl App {
         {
             self.close_image_viewer();
         }
+        if self.image_viewer.is_some() {
+            let direction = ctx.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                    -1
+                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                    1
+                } else {
+                    0
+                }
+            });
+            if direction != 0 {
+                self.navigate_image_viewer(direction);
+            }
+        }
 
         self.discard_stale_edit_post();
         self.discard_stale_delete_post();
