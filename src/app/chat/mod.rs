@@ -352,6 +352,44 @@ fn focus_cleared_by_scroll(
     pointer_down && previous_offset.is_some_and(|previous| (previous - offset).abs() > 0.5)
 }
 
+fn favorite_star_points(center: egui::Pos2, radius: f32) -> [egui::Pos2; 10] {
+    let inner = radius * 0.42;
+    let mut points = [egui::Pos2::ZERO; 10];
+    for (index, point) in points.iter_mut().enumerate() {
+        let angle = -std::f32::consts::FRAC_PI_2 + index as f32 * std::f32::consts::PI / 5.0;
+        let distance = if index % 2 == 0 { radius } else { inner };
+        *point = center + egui::vec2(angle.cos(), angle.sin()) * distance;
+    }
+    points
+}
+
+fn paint_favorite_star(ui: &egui::Ui, rect: egui::Rect, filled: bool, hovered: bool) {
+    let center = rect.center();
+    let radius = rect.width().min(rect.height()) * 0.21375;
+    let star = favorite_star_points(center, radius);
+    let color = if hovered {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let painter = ui.painter();
+    if filled {
+        for index in 0..star.len() {
+            let next = (index + 1) % star.len();
+            painter.add(egui::Shape::convex_polygon(
+                vec![center, star[index], star[next]],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+    } else {
+        painter.add(egui::Shape::closed_line(
+            star.to_vec(),
+            egui::Stroke::new(1.5, color),
+        ));
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ReactionCache {
     entries: HashMap<String, (u128, Vec<ReactionGroup>)>,
@@ -807,17 +845,22 @@ impl App {
                     .get(&egui::TextStyle::Body)
                     .map(|font| font.size)
                     .unwrap_or(DEFAULT_FONT_SIZE);
-                ui.label(egui::RichText::new(&label).size(title_size));
-                let (mark, hint) = if channel_favorite {
-                    ("★", "Remove from Favorites")
+                let hint = if channel_favorite {
+                    "Remove from Favorites"
                 } else {
-                    ("☆", "Add to Favorites")
+                    "Add to Favorites"
                 };
                 let star_size = ui.spacing().interact_size.y;
-                let star = egui::Button::new(egui::RichText::new(mark).size(title_size + 3.0))
+                let star = egui::Button::new("")
                     .frame(false)
                     .min_size(egui::vec2(star_size, star_size));
                 let star_response = ui.add_enabled(!channel_favorite_pending, star);
+                paint_favorite_star(
+                    ui,
+                    star_response.rect,
+                    channel_favorite,
+                    star_response.hovered(),
+                );
                 star_response.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::Role::Button,
@@ -829,6 +872,7 @@ impl App {
                 if star_response.on_hover_text(hint).clicked() {
                     toggle_favorite = Some(!channel_favorite);
                 }
+                ui.label(egui::RichText::new(&label).size(title_size));
                 if show_pinned {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(format!("📌 Pinned ({pinned_count})")).clicked() {

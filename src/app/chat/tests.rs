@@ -1900,6 +1900,21 @@ fn has_visible_stroke(shape: &egui::epaint::Shape) -> bool {
 }
 
 #[test]
+fn the_favorite_star_alternates_outer_and_inner_points() {
+    let center = egui::pos2(50.0, 50.0);
+    let star = favorite_star_points(center, 10.0);
+    assert_eq!(star.len(), 10);
+    for index in (0..star.len()).step_by(2) {
+        assert!(((star[index] - center).length() - 10.0).abs() < 0.01);
+    }
+    for index in (1..star.len()).step_by(2) {
+        assert!((star[index] - center).length() < 10.0);
+    }
+    assert!((star[0].x - center.x).abs() < 0.01);
+    assert!(star[0].y < center.y);
+}
+
+#[test]
 fn the_focused_message_border_is_thick_enough_to_see() {
     let ctx = egui::Context::default();
     let output = ctx.run_test_ui(raw_input(Vec::new()), |ui| {
