@@ -531,7 +531,9 @@ impl App {
         let current_user_id = self.state.current_user_id().map(str::to_owned);
         let busy = self.state.thread_loading();
         let hide_join_leave = self.settings.hide_join_leave;
+        let unread_reply_target = self.state.last_unread_reply_id();
         let thread_posts = &self.state.thread.thread_posts;
+        let mut seen_unread_id: Option<String> = None;
         let custom_emoji = &self.state.custom_emoji;
         let load_images = self.image_viewer.is_none();
         let images = &mut self.images;
@@ -647,7 +649,7 @@ impl App {
                             continue;
                         }
                         let own = current_user_id.as_deref() == Some(post.user_id.as_str());
-                        let action = draw_or_cull_card(
+                        let (action, rect) = draw_or_cull_card(
                             ui,
                             post,
                             false,
@@ -656,6 +658,12 @@ impl App {
                             focus_post_id.as_deref() == Some(post.id.as_str()),
                             scroll_anchor.as_deref() == Some(post.id.as_str()),
                         );
+                        if let (Some(target), Some(rect)) = (unread_reply_target.as_deref(), rect)
+                            && post.id == target
+                            && rect.intersects(ui.clip_rect())
+                        {
+                            seen_unread_id = Some(post.id.to_string());
+                        }
                         actions.record(
                             action,
                             &post.id,
@@ -691,8 +699,12 @@ impl App {
         }
         if clear_focus {
             self.state.thread.thread_focus_post_id = None;
+            self.state.thread.thread_open_at_unread = false;
         }
         self.state.thread.thread_scroll_anchor_post_id = None;
+        if let Some(post_id) = seen_unread_id {
+            self.state.thread.thread_seen_unread_id = Some(post_id);
+        }
 
         if close || esc_pressed {
             self.overlays.profile_card = None;
@@ -829,6 +841,10 @@ impl App {
         let mut toggle_favorite = None;
         let current_user_id = self.state.current_user_id().map(str::to_owned);
         let hide_join_leave = self.settings.hide_join_leave;
+        let unread_root_target = channel_id
+            .as_deref()
+            .and_then(|channel_id| self.state.last_unread_root_id(channel_id));
+        let mut seen_unread_id: Option<String> = None;
         let posts = &self.state.posts.posts;
         let posts_empty = posts.is_empty();
         let visible_posts_empty = posts_empty
@@ -996,7 +1012,7 @@ impl App {
                             });
                         }
                         let own = current_user_id.as_deref() == Some(post.user_id.as_str());
-                        let action = draw_or_cull_card(
+                        let (action, rect) = draw_or_cull_card(
                             ui,
                             post,
                             true,
@@ -1005,6 +1021,12 @@ impl App {
                             focus_post_id.as_deref() == Some(post.id.as_str()),
                             scroll_anchor.as_deref() == Some(post.id.as_str()),
                         );
+                        if let (Some(target), Some(rect)) = (unread_root_target.as_deref(), rect)
+                            && post.id == target
+                            && rect.intersects(ui.clip_rect())
+                        {
+                            seen_unread_id = Some(post.id.to_string());
+                        }
                         actions.record(
                             action,
                             &post.id,
@@ -1040,8 +1062,16 @@ impl App {
         }
         if clear_focus {
             self.state.posts.focus_post_id = None;
+            if self.state.posts.open_at_unread || self.state.posts.unread_window_loading {
+                self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
+                self.cancel_task(TaskKind::UnreadWindow);
+                self.state.cancel_unread_window();
+            }
         }
         self.state.posts.scroll_anchor_post_id = None;
+        if let Some(post_id) = seen_unread_id {
+            self.state.posts.seen_unread_id = Some(post_id);
+        }
 
         if let Some(channel_id) = channel_id.clone()
             && toggle_pinned
@@ -1064,7 +1094,7 @@ impl App {
         if reload_latest {
             if let Some(channel_id) = channel_id.clone() {
                 self.state.posts.focus_post_id = None;
-                self.handle_action(Action::LoadPosts(channel_id));
+                self.handle_action(Action::LoadLatestPosts(channel_id));
             }
             return;
         }

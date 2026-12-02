@@ -86,8 +86,20 @@ impl AppState {
         let channel_id = self.selected_channel.clone()?;
         let latest = self.posts.posts.last()?;
         let now = Instant::now();
+        let has_unread_roots = self
+            .unread
+            .unread
+            .get(&channel_id)
+            .is_some_and(|unread| unread.msg_count > 0);
+        if has_unread_roots {
+            match self.last_unread_root_id(&channel_id) {
+                Some(target) if self.posts.seen_unread_id.as_deref() == Some(target.as_str()) => {}
+                _ => return None,
+            }
+        }
         if !self.posts.viewing_latest_messages
             || !self.posts.latest_loaded
+            || self.posts.open_at_unread
             || !self.window_active
             || self.thread.selected_thread.is_some()
             || self
@@ -117,13 +129,18 @@ impl AppState {
     }
 
     pub fn mark_current_thread_read(&mut self) -> Option<Action> {
-        if !self.window_active {
+        if !self.window_active || self.thread.thread_open_at_unread {
             return None;
         }
         let thread_id = self.thread.selected_thread.clone()?;
 
         self.thread.thread_channel_id.as_ref()?;
         if !self.thread.thread_viewing_latest {
+            return None;
+        }
+        if let Some(target) = self.last_unread_reply_id()
+            && self.thread.thread_seen_unread_id.as_deref() != Some(target.as_str())
+        {
             return None;
         }
 
@@ -285,6 +302,154 @@ impl AppState {
         let entry = self.unread.unread.entry(channel_id.to_owned()).or_default();
         entry.all_msg_count = entry.all_msg_count.saturating_add(1);
     }
+
+    pub fn last_unread_root_id(&self, channel_id: &str) -> Option<String> {
+        let unread = self.unread.unread.get(channel_id)?;
+        if unread.msg_count <= 0 {
+            return None;
+        }
+        let current_user_id = self.current_user_id().unwrap_or("");
+        self.posts
+            .posts
+            .iter()
+            .rev()
+            .find(|post| {
+                post.root_id.is_empty()
+                    && post.create_at > unread.last_viewed_at
+                    && post.user_id.as_str() != current_user_id
+                    && !post.is_membership_system_post()
+            })
+            .map(|post| post.id.to_string())
+    }
+
+    pub fn last_unread_reply_id(&self) -> Option<String> {
+        let marker = self.thread.thread_last_viewed_at;
+        let current_user_id = self.current_user_id().unwrap_or("");
+        self.thread
+            .thread_posts
+            .iter()
+            .rev()
+            .find(|post| {
+                post.create_at > marker
+                    && post.user_id.as_str() != current_user_id
+                    && !post.is_membership_system_post()
+            })
+            .map(|post| post.id.to_string())
+    }
+
+    pub fn channel_unread_target(&self, marker: i64, hide_join_leave: bool) -> UnreadScrollTarget {
+        let posts = &self.posts.posts;
+        let Some(first) = posts.first() else {
+            return UnreadScrollTarget::None;
+        };
+        if first.create_at > marker && self.posts.can_load_older {
+            return UnreadScrollTarget::OlderHistory;
+        }
+        posts
+            .iter()
+            .find(|post| {
+                post.root_id.is_empty()
+                    && post.create_at > marker
+                    && !(hide_join_leave && post.is_membership_system_post())
+            })
+            .map(|post| UnreadScrollTarget::Post(post.id.to_string()))
+            .unwrap_or(UnreadScrollTarget::None)
+    }
+
+    pub fn thread_unread_target(&self, marker: i64, hide_join_leave: bool) -> UnreadScrollTarget {
+        let posts = &self.thread.thread_posts;
+        let Some(first) = posts.first() else {
+            return UnreadScrollTarget::None;
+        };
+        if first.create_at > marker && self.thread.can_load_older_thread {
+            return UnreadScrollTarget::OlderHistory;
+        }
+        posts
+            .iter()
+            .find(|post| {
+                post.create_at > marker && !(hide_join_leave && post.is_membership_system_post())
+            })
+            .map(|post| UnreadScrollTarget::Post(post.id.to_string()))
+            .unwrap_or(UnreadScrollTarget::None)
+    }
+
+    pub(crate) fn open_posts_at_unread(&mut self, post_id: String) {
+        self.posts.open_at_unread = false;
+        self.posts.viewing_latest_messages = false;
+        self.posts.jump_to_latest = false;
+        self.posts.scroll_anchor_post_id = Some(post_id);
+    }
+
+    pub(crate) fn clear_posts_open_at_unread(&mut self) {
+        self.posts.open_at_unread = false;
+    }
+
+    pub(crate) fn begin_unread_window(&mut self) {
+        self.posts.unread_window_loading = true;
+        self.posts.unread_window_latest_at = self
+            .posts
+            .posts
+            .last()
+            .map(|post| post.create_at)
+            .unwrap_or(0);
+        self.posts.latest_loaded = false;
+    }
+
+    pub(crate) fn cancel_unread_window(&mut self) {
+        self.posts.open_at_unread = false;
+        if !self.posts.unread_window_loading {
+            return;
+        }
+        self.posts.unread_window_loading = false;
+        self.posts.latest_loaded = true;
+        self.posts.viewing_latest_messages = true;
+        self.posts.jump_to_latest = true;
+        self.posts.unread_window_latest_at = 0;
+    }
+
+    pub(crate) fn apply_unread_window(
+        &mut self,
+        posts: Vec<Post>,
+        marker: i64,
+        hide_join_leave: bool,
+    ) {
+        let latest_at = self.posts.unread_window_latest_at;
+        let target = posts
+            .iter()
+            .find(|post| {
+                post.root_id.is_empty()
+                    && post.create_at > marker
+                    && !(hide_join_leave && post.is_membership_system_post())
+            })
+            .map(|post| post.id.to_string())
+            .or_else(|| posts.first().map(|post| post.id.to_string()));
+        let latest = posts.last().is_some_and(|post| post.create_at >= latest_at);
+        self.posts.posts = posts;
+        enforce_text_budget(&mut self.posts.posts, MAX_HISTORY_TEXT_BYTES);
+        self.posts.can_load_older = true;
+        self.posts.latest_loaded = latest;
+        self.posts.unread_window_loading = false;
+        self.posts.open_at_unread = false;
+        self.posts.unread_window_latest_at = 0;
+        self.posts.viewing_latest_messages = false;
+        self.posts.jump_to_latest = false;
+        self.posts.focus_post_id = None;
+        self.posts.scroll_anchor_post_id = target;
+    }
+
+    pub(crate) fn open_thread_at_unread(&mut self, post_id: String) {
+        self.thread.thread_open_at_unread = false;
+        self.thread.thread_viewing_latest = false;
+        self.thread.thread_jump_to_latest = false;
+        self.thread.thread_scroll_anchor_post_id = Some(post_id);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnreadScrollTarget {
+    Post(String),
+    OlderHistory,
+    None,
 }
 
 fn snapshot_has_read_watermark(

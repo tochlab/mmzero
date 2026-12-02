@@ -589,7 +589,7 @@ pub(super) fn draw_or_cull_card(
     context: &mut CardContext<'_, '_>,
     focused: bool,
     scroll_anchor: bool,
-) -> MessageAction {
+) -> (MessageAction, Option<egui::Rect>) {
     let has_image = post
         .metadata
         .files
@@ -606,7 +606,7 @@ pub(super) fn draw_or_cull_card(
             #[cfg(test)]
             crate::app::chat::cull_stats::culled_add();
             ui.allocate_space(egui::vec2(ui.available_width(), height));
-            return MessageAction::None;
+            return (MessageAction::None, None);
         }
     }
     let rendered = ui.scope(|ui| message_card(ui, post, can_open_thread, own, context));
@@ -620,9 +620,11 @@ pub(super) fn draw_or_cull_card(
         .heights
         .insert(post.id.to_string(), hash, rendered.response.rect.height());
     if scroll_anchor {
-        rendered.response.scroll_to_me(Some(egui::Align::TOP));
+        rendered
+            .response
+            .scroll_to_me_animation(Some(egui::Align::TOP), egui::style::ScrollAnimation::none());
     }
-    rendered.inner
+    (rendered.inner, Some(rendered.response.rect))
 }
 
 fn image_attachment(

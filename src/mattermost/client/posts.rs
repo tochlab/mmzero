@@ -1,5 +1,8 @@
 use super::*;
 
+const UNREAD_WINDOW_BEFORE: usize = 60;
+const UNREAD_WINDOW_AFTER: usize = 200;
+
 impl ApiClient {
     pub(super) async fn channel_post_list(
         &self,
@@ -36,6 +39,24 @@ impl ApiClient {
             posts: self.hydrate_posts(Self::root_posts(posts)).await?,
             has_older,
         })
+    }
+    pub async fn unread_posts(&self, channel_id: &str) -> Result<Vec<Post>, ApiError> {
+        let user_id = self.current_user_id()?;
+        let before = UNREAD_WINDOW_BEFORE.to_string();
+        let after = UNREAD_WINDOW_AFTER.to_string();
+        let posts: PostList = self
+            .get_json(
+                &format!("users/{user_id}/channels/{channel_id}/posts/unread"),
+                &[
+                    ("limit_before", before.as_str()),
+                    ("limit_after", after.as_str()),
+                    ("collapsedThreads", "true"),
+                ],
+            )
+            .await?;
+        let mut posts = self.hydrate_posts(Self::root_posts(posts)).await?;
+        posts.sort_by_key(|post| post.create_at);
+        Ok(posts)
     }
     pub async fn pinned_posts(&self, channel_id: &str) -> Result<Vec<Post>, ApiError> {
         let posts: PostList = self

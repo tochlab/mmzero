@@ -75,6 +75,11 @@ pub(super) enum AppEvent {
         target: crate::mattermost::MessagePermalink,
         result: Result<Post, ApiError>,
     },
+    UnreadWindowLoaded {
+        request_id: u64,
+        channel_id: String,
+        result: Result<Vec<Post>, ApiError>,
+    },
 }
 
 pub(super) enum IncomingEvent {
@@ -147,6 +152,7 @@ pub(super) enum TaskKind {
     Members,
     JumpPost,
     Permalink,
+    UnreadWindow,
     CustomEmoji,
     CopyImage,
     RecentEmojiLoad,
@@ -185,6 +191,7 @@ impl TaskKind {
             | Self::Pinned
             | Self::Members
             | Self::JumpPost
+            | Self::UnreadWindow
             | Self::Mute
             | Self::Pin
             | Self::ThreadRead
@@ -753,6 +760,11 @@ impl App {
                 target,
                 result,
             } => self.complete_permalink(request_id, target, result),
+            AppEvent::UnreadWindowLoaded {
+                request_id,
+                channel_id,
+                result,
+            } => self.complete_unread_window(request_id, channel_id, result),
         }
     }
 
@@ -794,6 +806,7 @@ impl App {
         match action {
             Action::LoadChannels(team_id) => self.load_channels(team_id),
             Action::LoadPosts(channel_id) => self.load_posts(channel_id),
+            Action::LoadLatestPosts(channel_id) => self.load_latest_posts(channel_id),
             Action::LoadThread(root_id) => self.load_thread(root_id),
             Action::LoadOlderPosts => self.load_older_posts(),
             Action::LoadOlderThread => self.load_older_thread(),

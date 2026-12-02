@@ -28,7 +28,7 @@ pub use recent_emoji::RecentEmojiState;
 
 #[cfg(test)]
 pub(crate) use recent_emoji::MAX_STORED_RECENT_EMOJI;
-pub(crate) use unread::{merge_navigation_times, sort_channel_list};
+pub(crate) use unread::{UnreadScrollTarget, merge_navigation_times, sort_channel_list};
 
 pub const MAX_HISTORY_POSTS: usize = 2_000;
 pub const MAX_THREAD_POSTS: usize = 1_000;
@@ -69,6 +69,11 @@ pub struct PostsState {
 
     pub scroll_anchor_post_id: Option<String>,
 
+    pub open_at_unread: bool,
+    pub unread_window_loading: bool,
+    pub unread_window_latest_at: i64,
+    pub seen_unread_id: Option<String>,
+
     pub pending_refresh_posts: Option<String>,
 }
 
@@ -88,6 +93,10 @@ impl Default for PostsState {
             focus_post_id: None,
             jump_generation: 0,
             scroll_anchor_post_id: None,
+            open_at_unread: false,
+            unread_window_loading: false,
+            unread_window_latest_at: 0,
+            seen_unread_id: None,
             pending_refresh_posts: None,
         }
     }
@@ -107,6 +116,9 @@ pub struct ThreadState {
     pub thread_channel_id: Option<String>,
     pub thread_last_reply_at: i64,
     pub thread_draft: String,
+    pub thread_open_at_unread: bool,
+    pub thread_last_viewed_at: i64,
+    pub thread_seen_unread_id: Option<String>,
 }
 
 impl Default for ThreadState {
@@ -125,6 +137,9 @@ impl Default for ThreadState {
             thread_channel_id: None,
             thread_last_reply_at: 0,
             thread_draft: String::new(),
+            thread_open_at_unread: false,
+            thread_last_viewed_at: 0,
+            thread_seen_unread_id: None,
         }
     }
 }
@@ -706,6 +721,13 @@ impl AppState {
         self.drafts.clear();
         self.posts.scroll_anchor_post_id = None;
         self.thread.thread_scroll_anchor_post_id = None;
+        self.posts.open_at_unread = false;
+        self.posts.unread_window_loading = false;
+        self.posts.unread_window_latest_at = 0;
+        self.posts.seen_unread_id = None;
+        self.thread.thread_open_at_unread = false;
+        self.thread.thread_last_viewed_at = 0;
+        self.thread.thread_seen_unread_id = None;
         self.posts.pending_refresh_posts = None;
         self.pending_reactions.clear();
         self.begin_operation(OperationKind::Channels);
@@ -766,6 +788,10 @@ impl AppState {
         self.posts.focus_post_id = None;
         self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
         self.posts.scroll_anchor_post_id = None;
+        self.posts.open_at_unread = true;
+        self.posts.unread_window_loading = false;
+        self.posts.unread_window_latest_at = 0;
+        self.posts.seen_unread_id = None;
         self.posts.pending_refresh_posts = None;
         self.begin_operation(OperationKind::Posts);
         self.set_status("Loading messages…");
@@ -862,6 +888,9 @@ impl AppState {
         self.thread.thread_jump_to_latest = true;
         self.thread.thread_focus_post_id = None;
         self.thread.thread_draft.clear();
+        self.thread.thread_open_at_unread = false;
+        self.thread.thread_last_viewed_at = 0;
+        self.thread.thread_seen_unread_id = None;
     }
 
     pub fn select_thread(&mut self, thread: UserThread) {
@@ -869,6 +898,9 @@ impl AppState {
         self.thread.selected_thread = Some(thread.id.clone());
         self.thread.thread_channel_id = Some(thread.post.channel_id.to_string());
         self.thread.thread_last_reply_at = thread.last_reply_at.max(thread.post.create_at);
+        self.thread.thread_open_at_unread = thread.is_unread();
+        self.thread.thread_last_viewed_at = thread.last_viewed_at;
+        self.thread.thread_seen_unread_id = None;
         let mut root = thread.post;
 
         root.reply_count = root.reply_count.max(thread.reply_count);
@@ -905,6 +937,9 @@ impl AppState {
         self.thread.thread_jump_to_latest = true;
         self.thread.thread_focus_post_id = None;
         self.thread.thread_draft.clear();
+        self.thread.thread_open_at_unread = false;
+        self.thread.thread_last_viewed_at = 0;
+        self.thread.thread_seen_unread_id = None;
 
         self.threads.thread_last_read_at.remove(&root_id);
     }
@@ -949,6 +984,13 @@ impl AppState {
     pub(crate) fn clear_pending_requests(&mut self) {
         self.pending_operations.clear();
         self.pending_reactions.clear();
+        if self.posts.unread_window_loading {
+            self.posts.latest_loaded = true;
+            self.posts.viewing_latest_messages = true;
+            self.posts.jump_to_latest = true;
+        }
+        self.posts.open_at_unread = false;
+        self.posts.unread_window_loading = false;
         self.unread.pending_mute.clear();
         self.unread.pending_read_channels.clear();
         self.unread.pending_thread_read_adjustments.clear();

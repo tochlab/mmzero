@@ -56,6 +56,7 @@ struct RequestIds {
     edit_post: u64,
     delete_post: u64,
     permalink: u64,
+    unread_window: u64,
 }
 
 #[derive(Default)]
@@ -272,6 +273,7 @@ impl App {
         self.settle_tasks();
         self.run_pending_permalink();
         self.run_pending_thread_focus();
+        self.run_pending_unread_scroll();
         let (direct_unread, other_unread) = self.state.tray_unread_state();
         self.tray.set_unread(direct_unread, other_unread);
         if let Some(action) = self.state.take_pending_refresh_posts() {

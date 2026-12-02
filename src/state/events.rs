@@ -170,6 +170,7 @@ pub enum UiEvent {
 pub enum Action {
     LoadChannels(String),
     LoadPosts(String),
+    LoadLatestPosts(String),
     LoadThread(String),
     LoadOlderPosts,
     LoadOlderThread,
@@ -422,7 +423,7 @@ impl AppState {
                     let channel_id = post.channel_id.to_string();
                     self.apply_own_post(post);
                     if reload_latest {
-                        actions.push(Action::LoadPosts(channel_id));
+                        actions.push(Action::LoadLatestPosts(channel_id));
                     }
                 }
                 Err(error) => actions.extend(self.handle_api_error(&error)),
@@ -657,7 +658,9 @@ impl AppState {
                             Some(false) => TraySignal::Read,
                             None => self.threads.tray_signal,
                         };
-                        if let Some(action) = self.mark_current_channel_read() {
+                        if !self.posts.open_at_unread
+                            && let Some(action) = self.mark_current_channel_read()
+                        {
                             actions.push(action);
                         }
                         if failed_count > 0 {
@@ -771,6 +774,9 @@ impl AppState {
                 create_at,
             } => {
                 self.unread.pending_read_channels.remove(&channel_id);
+                if self.selected_channel.as_deref() == Some(channel_id.as_str()) {
+                    self.posts.seen_unread_id = None;
+                }
                 self.unread
                     .last_read_post_by_channel
                     .insert(channel_id.clone(), post_id.clone());
@@ -917,6 +923,9 @@ impl AppState {
                 timestamp,
             } => {
                 self.threads.pending_thread_reads.remove(&thread_id);
+                if self.thread.selected_thread.as_deref() == Some(thread_id.as_str()) {
+                    self.thread.thread_seen_unread_id = None;
+                }
                 self.threads
                     .thread_last_read_at
                     .insert(thread_id.clone(), timestamp);

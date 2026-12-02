@@ -443,6 +443,270 @@ fn group_thread_replies_count_for_the_tray_and_direct_tab() {
 }
 
 #[test]
+fn opening_a_channel_targets_the_first_unread_post() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![
+        post("p10", "a", 10),
+        post("p20", "a", 20),
+        post("p30", "a", 30),
+        post("p40", "a", 40),
+    ];
+    state.posts.can_load_older = true;
+    assert_eq!(
+        state.channel_unread_target(25, false),
+        UnreadScrollTarget::Post("p30".to_owned())
+    );
+    assert_eq!(
+        state.channel_unread_target(40, false),
+        UnreadScrollTarget::None
+    );
+}
+
+#[test]
+fn a_fully_unread_page_asks_for_older_history_once_more_is_available() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("p10", "a", 10), post("p20", "a", 20)];
+    state.posts.can_load_older = true;
+    assert_eq!(
+        state.channel_unread_target(5, false),
+        UnreadScrollTarget::OlderHistory
+    );
+
+    state.posts.can_load_older = false;
+    assert_eq!(
+        state.channel_unread_target(5, false),
+        UnreadScrollTarget::Post("p10".to_owned())
+    );
+}
+
+#[test]
+fn hidden_join_leave_posts_are_skipped_when_choosing_the_unread_target() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![
+        system_post("join", "a", 20, "system_join_channel"),
+        post("message", "a", 30),
+    ];
+    state.posts.can_load_older = false;
+
+    assert_eq!(
+        state.channel_unread_target(10, false),
+        UnreadScrollTarget::Post("join".to_owned())
+    );
+    assert_eq!(
+        state.channel_unread_target(10, true),
+        UnreadScrollTarget::Post("message".to_owned())
+    );
+}
+
+#[test]
+fn applying_an_unread_window_anchors_the_first_unread_post() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("latest", "a", 100)];
+    state.posts.open_at_unread = true;
+    state.begin_unread_window();
+    assert!(!state.posts.latest_loaded);
+
+    state.apply_unread_window(
+        vec![
+            post("p40", "a", 40),
+            post("p50", "a", 50),
+            post("p100", "a", 100),
+        ],
+        45,
+        false,
+    );
+
+    assert_eq!(state.posts.scroll_anchor_post_id.as_deref(), Some("p50"));
+    assert!(!state.posts.viewing_latest_messages);
+    assert!(!state.posts.jump_to_latest);
+    assert!(!state.posts.open_at_unread);
+    assert!(state.posts.latest_loaded);
+}
+
+#[test]
+fn an_unread_window_that_does_not_reach_the_latest_keeps_it_unloaded() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("latest", "a", 100)];
+    state.posts.open_at_unread = true;
+    state.begin_unread_window();
+
+    state.apply_unread_window(vec![post("p40", "a", 40), post("p50", "a", 50)], 45, false);
+
+    assert!(!state.posts.latest_loaded);
+    assert_eq!(state.posts.scroll_anchor_post_id.as_deref(), Some("p50"));
+}
+
+#[test]
+fn opening_a_thread_records_the_server_read_marker_and_unread_state() {
+    let mut state = state_with_channels();
+    let mut thread = user_thread("root", "a", 30);
+    thread.last_viewed_at = 20;
+    state.select_thread(thread);
+
+    assert_eq!(state.thread.thread_last_viewed_at, 20);
+    assert!(state.thread.thread_open_at_unread);
+
+    state.thread.thread_posts = vec![reply("r20", "root", 20), reply("r30", "root", 30)];
+    state.thread.can_load_older_thread = false;
+    assert_eq!(
+        state.thread_unread_target(20, false),
+        UnreadScrollTarget::Post("r30".to_owned())
+    );
+
+    state.thread.thread_open_at_unread = true;
+    state.thread.thread_posts = vec![reply("r30", "root", 30), reply("r40", "root", 40)];
+    state.thread.can_load_older_thread = true;
+    assert_eq!(
+        state.thread_unread_target(20, false),
+        UnreadScrollTarget::OlderHistory
+    );
+}
+
+#[test]
+fn closing_a_thread_clears_the_unread_scroll_state() {
+    let mut state = state_with_channels();
+    let mut thread = user_thread("root", "a", 30);
+    thread.last_viewed_at = 20;
+    state.select_thread(thread);
+    state.close_thread();
+
+    assert!(!state.thread.thread_open_at_unread);
+    assert_eq!(state.thread.thread_last_viewed_at, 0);
+}
+
+#[test]
+fn unread_refresh_does_not_mark_read_while_opening_at_unread() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("p10", "a", 10), post("p20", "a", 20)];
+    state.posts.latest_loaded = true;
+    state.posts.viewing_latest_messages = true;
+    state.window_active = true;
+    state.posts.open_at_unread = true;
+
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot.states.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            last_viewed_at: 5,
+            ..ChannelUnread::default()
+        },
+    );
+    let actions = state.apply_event(UiEvent::UnreadRefreshed {
+        generation: state.unread_generation,
+        result: Ok(snapshot),
+    });
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MarkChannelRead { .. })),
+        "the read marker must wait for the unread scroll to resolve"
+    );
+
+    state.posts.open_at_unread = false;
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot.states.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            last_viewed_at: 5,
+            ..ChannelUnread::default()
+        },
+    );
+    let actions = state.apply_event(UiEvent::UnreadRefreshed {
+        generation: state.unread_generation,
+        result: Ok(snapshot),
+    });
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::MarkChannelRead { .. }))
+    );
+}
+
+#[test]
+fn channel_read_waits_for_the_last_unread_root_to_be_seen() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![
+        post("p10", "a", 10),
+        post("p20", "a", 20),
+        post("p30", "a", 30),
+    ];
+    state.posts.latest_loaded = true;
+    state.posts.viewing_latest_messages = true;
+    state.window_active = true;
+    state.unread.unread.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 2,
+            last_viewed_at: 10,
+            ..ChannelUnread::default()
+        },
+    );
+
+    assert!(state.mark_current_channel_read().is_none());
+    state.posts.seen_unread_id = Some("p20".to_owned());
+    assert!(state.mark_current_channel_read().is_none());
+    state.posts.seen_unread_id = Some("p30".to_owned());
+    assert!(matches!(
+        state.mark_current_channel_read(),
+        Some(Action::MarkChannelRead { .. })
+    ));
+}
+
+#[test]
+fn a_new_unread_root_resets_the_seen_state() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("p10", "a", 10), post("p20", "a", 20)];
+    state.posts.latest_loaded = true;
+    state.posts.viewing_latest_messages = true;
+    state.window_active = true;
+    state.unread.unread.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            last_viewed_at: 10,
+            ..ChannelUnread::default()
+        },
+    );
+    state.posts.seen_unread_id = Some("p20".to_owned());
+    assert!(state.mark_current_channel_read().is_some());
+    state.unread.pending_read_channels.clear();
+    state.unread.last_read_request_at.clear();
+
+    state.posts.posts.push(post("p30", "a", 30));
+    state.unread.unread.get_mut("a").unwrap().msg_count = 2;
+    assert!(state.mark_current_channel_read().is_none());
+}
+
+#[test]
+fn thread_read_waits_for_the_last_unread_reply_to_be_seen() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.thread.selected_thread = Some("root".to_owned());
+    state.thread.thread_channel_id = Some("a".to_owned());
+    state.thread.thread_posts = vec![reply("r20", "root", 20), reply("r30", "root", 30)];
+    state.thread.thread_last_viewed_at = 20;
+    state.thread.thread_viewing_latest = true;
+    state.window_active = true;
+
+    assert!(state.mark_current_thread_read().is_none());
+    state.thread.thread_seen_unread_id = Some("r30".to_owned());
+    assert!(matches!(
+        state.mark_current_thread_read(),
+        Some(Action::MarkThreadRead { .. })
+    ));
+}
+
+#[test]
 fn group_thread_reply_moves_the_conversation_to_the_top() {
     let mut state = AppState::new(String::new(), String::new());
     state.set_direct_channels(vec![direct_channel("dm", 20), group_channel("gm", 5)]);
@@ -681,7 +945,7 @@ fn own_post_in_a_jump_window_reloads_the_latest_page() {
         Vec::new(),
     ));
     assert!(state.posts.posts.is_empty());
-    assert!(actions.contains(&Action::LoadPosts("a".to_owned())));
+    assert!(actions.contains(&Action::LoadLatestPosts("a".to_owned())));
 }
 #[test]
 fn pinned_posts_are_sorted_newest_first() {
@@ -885,6 +1149,7 @@ fn reading_direct_thread_clears_only_that_threads_direct_unread_count() {
     thread.unread_mentions = 1;
     state.threads.threads = vec![thread.clone()];
     state.select_thread(thread);
+    state.thread.thread_open_at_unread = false;
 
     state.mark_current_thread_read();
     assert_eq!(state.unread_for("dm").unwrap().all_msg_count, 3);
@@ -2015,6 +2280,7 @@ fn thread_read_is_attempted_while_the_followed_list_is_unknown() {
             has_older: false,
         }),
     });
+    state.thread.thread_seen_unread_id = Some("r".to_owned());
     assert!(state.mark_current_thread_read().is_some());
 }
 #[test]
@@ -2032,12 +2298,14 @@ fn thread_read_is_attempted_after_a_failed_threads_load() {
     assert!(state.threads.threads_loaded);
     assert!(state.threads.threads_load_failed);
     state.select_thread(user_thread("root", "a", 20));
+    state.thread.thread_open_at_unread = false;
     assert!(state.mark_current_thread_read().is_some());
 }
 #[test]
 fn opening_a_thread_marks_it_read_only_once() {
     let mut state = state_with_channels();
     state.select_thread(user_thread("t1", "a", 20));
+    state.thread.thread_open_at_unread = false;
     state.threads.threads = vec![user_thread("t1", "a", 20)];
     let action = state.mark_current_thread_read().unwrap();
     assert_eq!(
@@ -2061,6 +2329,7 @@ fn reopening_a_failed_thread_refreshes_the_read_attempt() {
     state.threads.threads = vec![user_thread("t1", "a", 20)];
 
     state.select_thread(user_thread("t1", "a", 20));
+    state.thread.thread_open_at_unread = false;
     let action = state.mark_current_thread_read().unwrap();
     assert_eq!(
         action,
@@ -2082,6 +2351,7 @@ fn reopening_a_failed_thread_refreshes_the_read_attempt() {
 
     state.close_thread();
     state.select_thread(user_thread("t1", "a", 20));
+    state.thread.thread_open_at_unread = false;
     let action = state.mark_current_thread_read();
     assert_eq!(
         action,
@@ -2104,6 +2374,7 @@ fn failed_thread_read_restores_direct_message_mentions() {
     state.thread.thread_channel_id = Some("dm".to_owned());
     state.thread.thread_posts = vec![reply("r", "root", 20)];
     state.thread.thread_viewing_latest = true;
+    state.thread.thread_seen_unread_id = Some("r".to_owned());
     state.threads.threads = vec![user_thread("root", "dm", 20)];
     state.threads.threads[0].unread_mentions = 1;
     state.unread.unread.insert(
@@ -2159,6 +2430,7 @@ fn marking_the_only_unread_thread_read_then_server_confirms_clears_the_tray() {
     state.threads.threads_has_more = false;
     state.threads.tray_signal = TraySignal::Unread;
     state.select_thread(user_thread("t1", "a", 20));
+    state.thread.thread_open_at_unread = false;
     let action = state.mark_current_thread_read().unwrap();
     assert_eq!(
         action,
@@ -2251,6 +2523,7 @@ fn stale_threads_snapshot_does_not_resurrect_a_read_thread() {
     state.threads.threads_has_more = false;
 
     state.select_thread(user_thread("t1", "a", 20));
+    state.thread.thread_open_at_unread = false;
     let action = state.mark_current_thread_read().unwrap();
     state.apply_event(UiEvent::ThreadMarkedRead {
         thread_id: "t1".to_owned(),
