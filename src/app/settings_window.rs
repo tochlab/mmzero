@@ -12,6 +12,7 @@ impl App {
         let mut theme = self.settings.theme;
         let mut font_size = self.settings.font_size;
         let mut send_shortcut = self.settings.send_shortcut;
+        let mut hide_join_leave = self.settings.hide_join_leave;
         let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 420.0);
         let modal = egui::Modal::new(egui::Id::unique("settings-modal")).show(ctx, |ui| {
             ui.set_min_width(width);
@@ -31,6 +32,11 @@ impl App {
                 ui.radio_value(&mut send_shortcut, SendShortcut::CtrlEnter, "Ctrl+Enter");
                 ui.radio_value(&mut send_shortcut, SendShortcut::ShiftEnter, "Shift+Enter");
             });
+            ui.add_space(10.0);
+            ui.checkbox(&mut hide_join_leave, "Hide join/leave messages")
+                .on_hover_text(
+                    "Hide system messages about members joining, leaving, or being added to or removed from channels and teams",
+                );
             ui.add_space(10.0);
             ui.label("Font size");
             ui.horizontal(|ui| {
@@ -63,6 +69,9 @@ impl App {
         }
         if send_shortcut != self.settings.send_shortcut {
             self.set_send_shortcut(send_shortcut);
+        }
+        if hide_join_leave != self.settings.hide_join_leave {
+            self.set_hide_join_leave(hide_join_leave);
         }
     }
 }

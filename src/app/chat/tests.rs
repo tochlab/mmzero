@@ -154,6 +154,23 @@ fn an_edited_message_shows_the_edited_marker() {
 }
 
 #[test]
+fn join_leave_messages_are_hidden_only_when_enabled() {
+    let regular = sample_post(0);
+    let mut join = sample_post(0);
+    join.post_type = "system_join_channel".to_owned();
+    let mut leave = sample_post(0);
+    leave.post_type = "system_leave_channel".to_owned();
+    let mut header = sample_post(0);
+    header.post_type = "system_header_change".to_owned();
+
+    assert!(!post_is_hidden(&regular, true));
+    assert!(post_is_hidden(&join, true));
+    assert!(post_is_hidden(&leave, true));
+    assert!(!post_is_hidden(&join, false));
+    assert!(!post_is_hidden(&header, true));
+}
+
+#[test]
 fn only_own_regular_posts_can_be_edited() {
     let post = sample_post(0);
     assert!(super::message::can_edit_post(&post, true));

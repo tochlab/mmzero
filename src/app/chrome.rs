@@ -293,6 +293,14 @@ impl App {
         self.persist_settings();
     }
 
+    pub(super) fn set_hide_join_leave(&mut self, hide: bool) {
+        if self.settings.hide_join_leave == hide {
+            return;
+        }
+        self.settings.hide_join_leave = hide;
+        self.persist_settings();
+    }
+
     pub(super) fn update_window_geometry(&mut self, ctx: &egui::Context) {
         let previous = self.settings.window;
         let geometry = ctx.input(|input| {

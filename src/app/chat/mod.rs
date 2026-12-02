@@ -530,6 +530,7 @@ impl App {
         self.show_composer_panel(ui);
         let current_user_id = self.state.current_user_id().map(str::to_owned);
         let busy = self.state.thread_loading();
+        let hide_join_leave = self.settings.hide_join_leave;
         let thread_posts = &self.state.thread.thread_posts;
         let custom_emoji = &self.state.custom_emoji;
         let load_images = self.image_viewer.is_none();
@@ -629,7 +630,11 @@ impl App {
                         ui.label("The original message is not in the loaded history");
                         ui.add_space(6.0);
                     }
-                    if thread_posts.is_empty() {
+                    if thread_posts.is_empty()
+                        || thread_posts
+                            .iter()
+                            .all(|post| post_is_hidden(post, hide_join_leave))
+                    {
                         if busy {
                             ui.add_space(12.0);
                             ui.add(egui::Spinner::new().size(18.0));
@@ -638,6 +643,9 @@ impl App {
                         }
                     }
                     for post in thread_posts {
+                        if post_is_hidden(post, hide_join_leave) {
+                            continue;
+                        }
                         let own = current_user_id.as_deref() == Some(post.user_id.as_str());
                         let action = draw_or_cull_card(
                             ui,
@@ -820,8 +828,13 @@ impl App {
             .is_some_and(|id| self.state.is_channel_favorite_pending(id));
         let mut toggle_favorite = None;
         let current_user_id = self.state.current_user_id().map(str::to_owned);
+        let hide_join_leave = self.settings.hide_join_leave;
         let posts = &self.state.posts.posts;
         let posts_empty = posts.is_empty();
+        let visible_posts_empty = posts_empty
+            || posts
+                .iter()
+                .all(|post| post_is_hidden(post, hide_join_leave));
         let scroll_anchor = self.state.posts.scroll_anchor_post_id.clone();
         let custom_emoji = &self.state.custom_emoji;
         let load_images = self.image_viewer.is_none();
@@ -917,7 +930,7 @@ impl App {
                 .stick_to_bottom(stick)
                 .animated(!force_bottom && !key_scrolled)
                 .show(ui, |ui| {
-                    if posts_empty {
+                    if visible_posts_empty {
                         if busy {
                             ui.add_space(12.0);
                             ui.add(egui::Spinner::new().size(18.0));
@@ -953,6 +966,9 @@ impl App {
                         load_images,
                     };
                     for post in posts {
+                        if post_is_hidden(post, hide_join_leave) {
+                            continue;
+                        }
                         let day = display::local_day(post.create_at);
                         if day != current_day {
                             current_day = day;
@@ -1227,6 +1243,10 @@ impl App {
 
 fn channel_composer_key(channel_id: &str) -> String {
     format!("channel:{channel_id}")
+}
+
+fn post_is_hidden(post: &Post, hide_join_leave: bool) -> bool {
+    hide_join_leave && post.is_membership_system_post()
 }
 
 fn thread_composer_key(channel_id: &str, root_id: &str) -> String {

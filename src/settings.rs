@@ -17,6 +17,7 @@ const THEME_KEY: &str = "Theme";
 const NAV_WIDTH_KEY: &str = "NavWidthPercent";
 const SEND_SHORTCUT_KEY: &str = "SendShortcut";
 const UNREAD_ONLY_KEY: &str = "UnreadOnly";
+const HIDE_JOIN_LEAVE_KEY: &str = "HideJoinLeave";
 const REACTION_PICKER_WIDTH_KEY: &str = "ReactionPickerWidth";
 const REACTION_PICKER_HEIGHT_KEY: &str = "ReactionPickerHeight";
 const WINDOW_SECTION: &str = "Window";
@@ -179,6 +180,7 @@ pub struct SettingsValues {
     pub reaction_picker_height: f32,
     pub send_shortcut: SendShortcut,
     pub unread_only: bool,
+    pub hide_join_leave: bool,
     pub window: Option<WindowGeometry>,
 }
 
@@ -195,6 +197,7 @@ impl Default for SettingsValues {
             reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::CtrlEnter,
             unread_only: false,
+            hide_join_leave: false,
             window: None,
         }
     }
@@ -382,6 +385,19 @@ impl SettingsStore {
             },
             None => false,
         };
+        let hide_join_leave = match ini.get(UI_SECTION, HIDE_JOIN_LEAVE_KEY) {
+            Some(value) => match parse_bool(&value) {
+                Some(flag) => flag,
+                None => {
+                    push_warning(
+                        &mut warning,
+                        "Invalid [UI] HideJoinLeave; using off".to_owned(),
+                    );
+                    false
+                }
+            },
+            None => false,
+        };
         let window = parse_window(&ini, &mut warning);
 
         let values = SettingsValues {
@@ -395,6 +411,7 @@ impl SettingsStore {
             reaction_picker_height,
             send_shortcut,
             unread_only,
+            hide_join_leave,
             window,
         };
         LoadedSettings {
@@ -436,6 +453,7 @@ impl SettingsStore {
             ),
             send_shortcut: values.send_shortcut,
             unread_only: values.unread_only,
+            hide_join_leave: values.hide_join_leave,
             window: values.window.map(WindowGeometry::clamped),
         };
         if self.last_saved.as_ref() == Some(&normalized) {
@@ -479,6 +497,15 @@ impl SettingsStore {
             UI_SECTION,
             UNREAD_ONLY_KEY,
             Some(if normalized.unread_only {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            HIDE_JOIN_LEAVE_KEY,
+            Some(if normalized.hide_join_leave {
                 "true"
             } else {
                 "false"
@@ -918,6 +945,7 @@ mod tests {
             reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::Enter,
             unread_only: true,
+            hide_join_leave: true,
             window: Some(WindowGeometry {
                 width: 1280.0,
                 height: 800.0,
@@ -933,6 +961,7 @@ mod tests {
         assert_eq!(loaded.values.theme, Theme::Light);
         assert_eq!(loaded.values.send_shortcut, SendShortcut::Enter);
         assert!(loaded.values.unread_only);
+        assert!(loaded.values.hide_join_leave);
         let window = loaded.values.window.unwrap();
         assert_eq!(window.width, 1280.0);
         assert_eq!(window.height, 800.0);
@@ -1278,6 +1307,38 @@ mod tests {
     }
 
     #[test]
+    fn hide_join_leave_defaults_to_off_and_round_trips() {
+        let default_path = test_path("hide-join-leave-default.ini");
+        let loaded = SettingsStore::load_from_path(default_path);
+        assert!(!loaded.values.hide_join_leave);
+
+        let path = test_path("hide-join-leave.ini");
+        let mut store = SettingsStore::at_path(path.clone());
+        let mut saved = values("https://example.org", "user", DEFAULT_FONT_SIZE);
+        saved.hide_join_leave = true;
+        assert!(store.save(&saved).unwrap());
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert!(loaded.values.hide_join_leave);
+        let mut parsed = Ini::new_cs();
+        parsed.read(fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            parsed.get(UI_SECTION, HIDE_JOIN_LEAVE_KEY).as_deref(),
+            Some("true")
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn invalid_hide_join_leave_falls_back_to_off() {
+        let path = test_path("invalid-hide-join-leave.ini");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[UI]\nHideJoinLeave = maybe\n").unwrap();
+        let loaded = SettingsStore::load_from_path(path);
+        assert!(!loaded.values.hide_join_leave);
+        assert!(loaded.warning.unwrap_or_default().contains("HideJoinLeave"));
+    }
+
+    #[test]
     fn saving_clamps_out_of_range_window_geometry() {
         let path = test_path("clamped.ini");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1293,6 +1354,7 @@ mod tests {
             reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::CtrlEnter,
             unread_only: false,
+            hide_join_leave: false,
             window: Some(WindowGeometry {
                 width: 100.0,
                 height: 100.0,
