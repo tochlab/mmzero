@@ -33,6 +33,12 @@ pub(super) enum NavigationFilter {
 }
 
 #[derive(Clone)]
+struct ConversationBadge {
+    text: String,
+    personal: bool,
+}
+
+#[derive(Clone)]
 struct ConversationRow {
     id: String,
     title: String,
@@ -40,7 +46,7 @@ struct ConversationRow {
     avatar_user_id: Option<String>,
     subtitle: ConversationSubtitle,
     timestamp: i64,
-    badge: Option<String>,
+    badge: Option<ConversationBadge>,
     muted: bool,
     selected: bool,
     target: ConversationTarget,
@@ -803,7 +809,9 @@ impl App {
                     } else {
                         channel.recent_activity_timestamp()
                     },
-                    badge: self.state.unread_for(&channel.id).and_then(unread_badge),
+                    badge: self.state.unread_for(&channel.id).and_then(|unread| {
+                        unread_badge(unread, direct, channel.channel_type == "D")
+                    }),
                     muted: self.state.is_channel_muted(&channel.id),
                     selected: self.state.thread.selected_thread.is_none()
                         && self.state.selected_channel.as_deref() == Some(channel.id.as_str()),
@@ -979,11 +987,11 @@ fn conversation_button(
                                         .weak()
                                         .size(meta_font_size),
                                     );
-                                    if let Some(badge) = row.badge.as_deref() {
+                                    if let Some(badge) = row.badge.as_ref() {
+                                        let color =
+                                            unread_badge_color(ui.visuals(), badge.personal);
                                         ui.label(
-                                            egui::RichText::new(badge)
-                                                .strong()
-                                                .color(ui.visuals().selection.stroke.color),
+                                            egui::RichText::new(&badge.text).strong().color(color),
                                         );
                                     }
 
@@ -1086,7 +1094,13 @@ fn unread_filter_matches(
     thread_unread: bool,
 ) -> bool {
     match row.target {
-        ConversationTarget::Channel { .. } => channel_unread.is_some_and(ChannelUnread::is_unread),
+        ConversationTarget::Channel { direct } => channel_unread.is_some_and(|unread| {
+            if direct {
+                unread.has_unread_all()
+            } else {
+                unread.is_unread()
+            }
+        }),
         ConversationTarget::Thread(_) => thread_unread,
     }
 }
@@ -1187,27 +1201,50 @@ fn navigation_empty_label(
     }
 }
 
-fn unread_badge_parts(mentions: i64, unread: bool) -> Option<String> {
+fn unread_badge_parts(mentions: i64, unread: bool, personal: bool) -> Option<ConversationBadge> {
     if !unread {
         return None;
     }
-    if mentions > 0 {
-        Some(format!("@{mentions}"))
+    Some(ConversationBadge {
+        text: if mentions > 0 {
+            format!("@{mentions}")
+        } else {
+            "●".to_owned()
+        },
+        personal: personal || mentions > 0,
+    })
+}
+
+fn unread_badge_color(visuals: &egui::Visuals, personal: bool) -> egui::Color32 {
+    if !personal {
+        return visuals.selection.stroke.color;
+    }
+    if visuals.dark_mode {
+        egui::Color32::from_rgb(92, 205, 125)
     } else {
-        Some("●".to_owned())
+        egui::Color32::from_rgb(22, 130, 62)
     }
 }
 
-fn thread_badge(thread: &UserThread, unread: bool) -> Option<String> {
-    unread_badge_parts(thread.unread_mentions, unread)
+fn thread_badge(thread: &UserThread, unread: bool) -> Option<ConversationBadge> {
+    unread_badge_parts(thread.unread_mentions, unread, false)
 }
 
 fn message_preview(message: &str) -> String {
     preview::first_line(message, 160)
 }
 
-fn unread_badge(unread: ChannelUnread) -> Option<String> {
-    unread_badge_parts(unread.mention_count, unread.is_unread())
+fn unread_badge(
+    unread: ChannelUnread,
+    include_replies: bool,
+    personal: bool,
+) -> Option<ConversationBadge> {
+    let is_unread = if include_replies {
+        unread.has_unread_all()
+    } else {
+        unread.is_unread()
+    };
+    unread_badge_parts(unread.mention_count, is_unread, personal)
 }
 
 fn panel_percent(width: f32, window_width: f32) -> Option<f32> {

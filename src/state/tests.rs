@@ -381,8 +381,8 @@ fn direct_tab_count_includes_group_conversations() {
     );
     assert_eq!(
         state.unread_counts(),
-        (0, 1, 0),
-        "thread replies in a direct message do not count for the Direct tab"
+        (0, 2, 0),
+        "thread replies in a direct message count for the Direct tab"
     );
 
     state.unread.unread.insert(
@@ -414,7 +414,7 @@ fn tray_counts_unread_followed_threads() {
     assert!(!state.tray_has_unread());
 }
 #[test]
-fn direct_thread_reply_counts_for_tray_but_not_for_channel_badge() {
+fn direct_thread_reply_counts_for_tray_and_direct_tab() {
     let mut state = state_with_channels();
     state.selected_channel = Some("a".to_owned());
     let mut direct_reply = reply("r", "root", 30);
@@ -424,9 +424,10 @@ fn direct_thread_reply_counts_for_tray_but_not_for_channel_badge() {
     assert_eq!(unread.msg_count, 0);
     assert_eq!(unread.all_msg_count, 1);
     assert!(state.tray_has_unread());
+    assert_eq!(state.unread_counts().1, 1);
 }
 #[test]
-fn group_thread_replies_count_for_the_tray_but_not_the_direct_tab() {
+fn group_thread_replies_count_for_the_tray_and_direct_tab() {
     let mut state = AppState::new(String::new(), String::new());
     state.set_direct_channels(vec![group_channel("gm", 5)]);
     let mut group_reply = reply("r", "root", 30);
@@ -437,7 +438,7 @@ fn group_thread_replies_count_for_the_tray_but_not_the_direct_tab() {
     let unread = state.unread_for("gm").unwrap();
     assert_eq!(unread.msg_count, 0);
     assert_eq!(unread.all_msg_count, 1);
-    assert_eq!(state.unread_counts().1, 0);
+    assert_eq!(state.unread_counts().1, 1);
     assert_eq!(state.tray_unread_state(), (false, true));
 }
 
@@ -906,7 +907,7 @@ fn reading_direct_thread_clears_only_that_threads_direct_unread_count() {
         state.tray_unread_state().0,
         "other DM messages remain unread"
     );
-    assert_eq!(state.unread_counts().1, 0);
+    assert_eq!(state.unread_counts().1, 1);
 
     state.apply_event(UiEvent::ThreadMarkedRead {
         thread_id: "root".to_owned(),
@@ -3187,7 +3188,7 @@ fn favorites_count_unread_channels_and_direct_messages() {
             ..ChannelUnread::default()
         },
     );
-    assert_eq!(state.favorites_unread_count(), 1);
+    assert_eq!(state.favorites_unread_count(), 2);
 }
 
 #[test]

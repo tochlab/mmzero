@@ -505,7 +505,10 @@ fn sample_row() -> ConversationRow {
             text: "последнее сообщение".to_owned(),
         },
         timestamp: 3_600_000,
-        badge: Some("●".to_owned()),
+        badge: Some(ConversationBadge {
+            text: "●".to_owned(),
+            personal: false,
+        }),
         muted: false,
         selected: false,
         target: ConversationTarget::Channel { direct: false },
@@ -537,6 +540,15 @@ fn the_unread_filter_matches_unread_channels_and_threads() {
         false
     ));
     assert!(!unread_filter_matches(&row, None, false));
+
+    let mut direct = sample_row();
+    direct.target = ConversationTarget::Channel { direct: true };
+    let reply_only = Some(ChannelUnread {
+        all_msg_count: 1,
+        ..ChannelUnread::default()
+    });
+    assert!(unread_filter_matches(&direct, reply_only, false));
+    assert!(!unread_filter_matches(&row, reply_only, false));
 
     let mut thread = sample_row();
     thread.target = ConversationTarget::Thread("root".to_owned());
@@ -772,25 +784,76 @@ fn preview_author_is_blue_and_the_dark_title_is_brighter() {
 
 #[test]
 fn unread_badges_prefer_mentions_over_generic_marker() {
-    assert_eq!(
-        unread_badge(ChannelUnread {
+    let mention = unread_badge(
+        ChannelUnread {
             msg_count: 3,
             mention_count: 2,
             last_viewed_at: 0,
             ..ChannelUnread::default()
-        })
-        .as_deref(),
-        Some("@2")
-    );
-    assert_eq!(
-        unread_badge(ChannelUnread {
+        },
+        false,
+        false,
+    )
+    .expect("@2 badge");
+    assert_eq!(mention.text, "@2");
+    assert!(mention.personal, "a mention is a personal message");
+
+    let general = unread_badge(
+        ChannelUnread {
             msg_count: 1,
             mention_count: 0,
             last_viewed_at: 0,
             ..ChannelUnread::default()
-        })
-        .as_deref(),
-        Some("●")
-    );
-    assert!(unread_badge(ChannelUnread::default()).is_none());
+        },
+        false,
+        false,
+    )
+    .expect("generic badge");
+    assert_eq!(general.text, "●");
+    assert!(!general.personal);
+
+    assert!(unread_badge(ChannelUnread::default(), false, false).is_none());
+}
+
+#[test]
+fn direct_message_badges_are_personal_and_count_thread_replies() {
+    let reply_only = ChannelUnread {
+        all_msg_count: 1,
+        ..ChannelUnread::default()
+    };
+    assert!(unread_badge(reply_only, false, true).is_none());
+    let direct = unread_badge(reply_only, true, true).expect("direct badge");
+    assert_eq!(direct.text, "●");
+    assert!(direct.personal);
+    let group = unread_badge(reply_only, true, false).expect("group badge");
+    assert!(!group.personal);
+
+    let mention = unread_badge(
+        ChannelUnread {
+            all_msg_count: 1,
+            mention_count: 2,
+            ..ChannelUnread::default()
+        },
+        true,
+        false,
+    )
+    .expect("mention badge");
+    assert_eq!(mention.text, "@2");
+    assert!(mention.personal);
+}
+
+#[test]
+fn personal_badges_are_green_and_other_badges_stay_blue() {
+    for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+        let personal = unread_badge_color(&visuals, true);
+        assert!(
+            personal.g() > personal.r() && personal.g() > personal.b(),
+            "personal badge is not green: {personal:?}"
+        );
+        let general = unread_badge_color(&visuals, false);
+        assert!(
+            general.b() > general.g() && general.b() > general.r(),
+            "general badge is not blue: {general:?}"
+        );
+    }
 }

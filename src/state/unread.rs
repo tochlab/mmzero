@@ -62,7 +62,7 @@ impl AppState {
 
     pub fn unread_counts(&self) -> (usize, usize, usize) {
         let channels = self.count_unread(self.channels.iter(), false, |_| true);
-        let direct = self.count_unread(self.direct_channels.iter(), false, is_direct_conversation);
+        let direct = self.count_unread(self.direct_channels.iter(), true, is_direct_conversation);
         let threads = self
             .threads
             .threads
@@ -76,7 +76,7 @@ impl AppState {
         let channels = self.count_unread(self.channels.iter(), false, |channel| {
             self.is_favorite_channel(&channel.id)
         });
-        let direct = self.count_unread(self.direct_channels.iter(), false, |channel| {
+        let direct = self.count_unread(self.direct_channels.iter(), true, |channel| {
             is_direct_conversation(channel) && self.is_favorite_channel(&channel.id)
         });
         channels + direct
