@@ -72,9 +72,7 @@ impl App {
         self.requests.permalink = self.requests.permalink.wrapping_add(1);
         let request_id = self.requests.permalink;
         self.cancel_task(TaskKind::Permalink);
-        self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
-        self.cancel_task(TaskKind::UnreadWindow);
-        self.state.cancel_unread_window();
+        self.cancel_unread_window(false);
         self.pending_permalink = None;
         self.pending_thread_focus = None;
         if let Some(channel_id) = self.state.selected_channel.clone()
@@ -220,9 +218,7 @@ impl App {
         if channel_changed {
             self.load_posts(channel_id.clone());
         }
-        self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
-        self.cancel_task(TaskKind::UnreadWindow);
-        self.state.cancel_unread_window();
+        self.cancel_unread_window(false);
         match root_id {
             Some(root_id) => {
                 self.pending_thread_focus = Some(PendingThreadFocus {

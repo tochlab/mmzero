@@ -844,7 +844,11 @@ impl App {
                 title,
                 subtitle,
                 timestamp: thread.last_reply_at.max(thread.post.create_at),
-                badge: thread_badge(thread, self.state.is_thread_unread_visible(thread)),
+                badge: thread_badge(
+                    thread,
+                    self.state.is_thread_unread_visible(thread),
+                    self.state.is_one_to_one_channel(&thread.post.channel_id),
+                ),
                 muted: false,
                 selected: self.state.thread.selected_thread.as_deref() == Some(thread.id.as_str()),
                 target: ConversationTarget::Thread(thread.id.clone()),
@@ -1094,13 +1098,9 @@ fn unread_filter_matches(
     thread_unread: bool,
 ) -> bool {
     match row.target {
-        ConversationTarget::Channel { direct } => channel_unread.is_some_and(|unread| {
-            if direct {
-                unread.has_unread_all()
-            } else {
-                unread.is_unread()
-            }
-        }),
+        ConversationTarget::Channel { direct } => {
+            channel_unread.is_some_and(|unread| unread.is_unread_for(direct))
+        }
         ConversationTarget::Thread(_) => thread_unread,
     }
 }
@@ -1226,8 +1226,8 @@ fn unread_badge_color(visuals: &egui::Visuals, personal: bool) -> egui::Color32 
     }
 }
 
-fn thread_badge(thread: &UserThread, unread: bool) -> Option<ConversationBadge> {
-    unread_badge_parts(thread.unread_mentions, unread, false)
+fn thread_badge(thread: &UserThread, unread: bool, personal: bool) -> Option<ConversationBadge> {
+    unread_badge_parts(thread.unread_mentions, unread, personal)
 }
 
 fn message_preview(message: &str) -> String {
@@ -1239,12 +1239,11 @@ fn unread_badge(
     include_replies: bool,
     personal: bool,
 ) -> Option<ConversationBadge> {
-    let is_unread = if include_replies {
-        unread.has_unread_all()
-    } else {
-        unread.is_unread()
-    };
-    unread_badge_parts(unread.mention_count, is_unread, personal)
+    unread_badge_parts(
+        unread.mention_count,
+        unread.is_unread_for(include_replies),
+        personal,
+    )
 }
 
 fn panel_percent(width: f32, window_width: f32) -> Option<f32> {

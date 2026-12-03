@@ -129,6 +129,7 @@ impl App {
         self.overlays.navigation_menu = None;
         self.close_create_chat();
         self.overlays.emoji_picker = None;
+        self.close_delete_post();
     }
 
     fn open_settings(&mut self) {

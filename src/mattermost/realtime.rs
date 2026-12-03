@@ -106,6 +106,7 @@ fn parse_post_data(data: Option<&serde_json::Value>) -> Option<Post> {
             .unwrap_or_default();
     }
     clamp_post_message(&mut post.message);
+    post.props.clamp();
     Some(post)
 }
 

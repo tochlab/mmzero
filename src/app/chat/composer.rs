@@ -46,11 +46,7 @@ impl App {
             self.state.selected_channel.clone()
         };
         self.prepare_mention_channel(mention_channel.as_deref());
-        let modal_open = self.overlays.create_chat.is_some()
-            || self.overlays.emoji_picker.is_some()
-            || self.overlays.settings_open
-            || self.overlays.about_open
-            || self.image_viewer.is_some();
+        let modal_open = self.has_modal();
         let mut send = false;
         let mut attach = false;
         let mut mention_active = false;

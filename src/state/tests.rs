@@ -610,6 +610,7 @@ fn unread_refresh_does_not_mark_read_while_opening_at_unread() {
     );
 
     state.posts.open_at_unread = false;
+    state.posts.seen_unread_id = Some("p20".to_owned());
     let mut snapshot = UnreadSnapshot::default();
     snapshot.states.insert(
         "a".to_owned(),
@@ -704,6 +705,132 @@ fn thread_read_waits_for_the_last_unread_reply_to_be_seen() {
         state.mark_current_thread_read(),
         Some(Action::MarkThreadRead { .. })
     ));
+}
+
+#[test]
+fn tray_is_personal_for_mentions_in_channels_and_threads() {
+    let mut state = state_with_channels();
+    state.unread.unread.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            mention_count: 1,
+            ..ChannelUnread::default()
+        },
+    );
+    assert!(state.tray_unread_state().0);
+
+    state.unread.unread.clear();
+    state.threads.threads = vec![user_thread("t1", "a", 20)];
+    state.threads.threads[0].unread_mentions = 1;
+    state.threads.tray_signal = TraySignal::Unknown;
+    assert!(state.tray_unread_state().0);
+}
+
+#[test]
+fn cancelling_the_unread_window_can_keep_the_current_scroll_position() {
+    let mut state = state_with_channels();
+    state.posts.posts = vec![post("p10", "a", 10)];
+    state.posts.latest_loaded = true;
+    state.posts.open_at_unread = true;
+    state.begin_unread_window();
+
+    state.cancel_unread_window(false);
+
+    assert!(state.posts.latest_loaded);
+    assert!(!state.posts.viewing_latest_messages);
+    assert!(!state.posts.jump_to_latest);
+}
+
+#[test]
+fn thread_marked_read_advances_the_viewed_marker() {
+    let mut state = state_with_channels();
+    state.thread.selected_thread = Some("root".to_owned());
+    state.thread.thread_last_viewed_at = 10;
+    state.apply_event(UiEvent::ThreadMarkedRead {
+        thread_id: "root".to_owned(),
+        timestamp: 20,
+    });
+    assert_eq!(state.thread.thread_last_viewed_at, 20);
+}
+
+#[test]
+fn unread_snapshot_keeps_unread_until_the_last_root_is_seen() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("p10", "a", 10), post("p20", "a", 20)];
+    state.posts.latest_loaded = true;
+    state.posts.viewing_latest_messages = true;
+    state.window_active = true;
+    state.unread.unread.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            last_viewed_at: 10,
+            ..ChannelUnread::default()
+        },
+    );
+
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot.states.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            last_viewed_at: 10,
+            ..ChannelUnread::default()
+        },
+    );
+    state.apply_unread_snapshot(snapshot);
+    assert!(state.unread_for("a").is_some());
+
+    state.posts.seen_unread_id = Some("p20".to_owned());
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot.states.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            last_viewed_at: 10,
+            ..ChannelUnread::default()
+        },
+    );
+    state.apply_unread_snapshot(snapshot);
+    assert!(state.unread_for("a").is_none());
+}
+
+#[test]
+fn realtime_posts_count_while_the_unread_scroll_is_pending() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("p10", "a", 10)];
+    state.posts.latest_loaded = true;
+    state.posts.viewing_latest_messages = true;
+    state.posts.open_at_unread = true;
+    state.window_active = true;
+
+    state.apply_realtime_post(post("p20", "a", 20), false);
+
+    let unread = state.unread_for("a").unwrap();
+    assert_eq!(unread.msg_count, 1);
+}
+
+#[test]
+fn post_edit_updates_attachment_props() {
+    let mut state = state_with_channels();
+    state.posts.posts = vec![post("p", "a", 10)];
+    let mut edited = post("p", "a", 10);
+    edited.edit_at = 5;
+    edited
+        .props
+        .attachments
+        .push(crate::mattermost::MessageAttachment {
+            text: "new attachment text".to_owned().into(),
+            ..Default::default()
+        });
+    state.apply_post_edit(&edited);
+    assert_eq!(state.posts.posts[0].props.attachments.len(), 1);
+    assert_eq!(
+        state.posts.posts[0].props.attachments[0].text.as_str(),
+        "new attachment text"
+    );
 }
 
 #[test]

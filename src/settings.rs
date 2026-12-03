@@ -372,32 +372,8 @@ impl SettingsStore {
             },
             None => SendShortcut::CtrlEnter,
         };
-        let unread_only = match ini.get(UI_SECTION, UNREAD_ONLY_KEY) {
-            Some(value) => match parse_bool(&value) {
-                Some(flag) => flag,
-                None => {
-                    push_warning(
-                        &mut warning,
-                        "Invalid [UI] UnreadOnly; using off".to_owned(),
-                    );
-                    false
-                }
-            },
-            None => false,
-        };
-        let hide_join_leave = match ini.get(UI_SECTION, HIDE_JOIN_LEAVE_KEY) {
-            Some(value) => match parse_bool(&value) {
-                Some(flag) => flag,
-                None => {
-                    push_warning(
-                        &mut warning,
-                        "Invalid [UI] HideJoinLeave; using off".to_owned(),
-                    );
-                    false
-                }
-            },
-            None => false,
-        };
+        let unread_only = parse_ui_bool(&ini, UNREAD_ONLY_KEY, &mut warning);
+        let hide_join_leave = parse_ui_bool(&ini, HIDE_JOIN_LEAVE_KEY, &mut warning);
         let window = parse_window(&ini, &mut warning);
 
         let values = SettingsValues {
@@ -580,6 +556,19 @@ fn parse_bool(value: &str) -> Option<bool> {
         "true" | "1" | "yes" | "on" => Some(true),
         "false" | "0" | "no" | "off" => Some(false),
         _ => None,
+    }
+}
+
+fn parse_ui_bool(ini: &Ini, key: &str, warning: &mut Option<String>) -> bool {
+    match ini.get(UI_SECTION, key) {
+        Some(value) => match parse_bool(&value) {
+            Some(flag) => flag,
+            None => {
+                push_warning(warning, format!("Invalid [UI] {key}; using off"));
+                false
+            }
+        },
+        None => false,
     }
 }
 

@@ -407,6 +407,16 @@ impl App {
                     } else if let Some(placeholder) = placeholder {
                         ui.add_space(24.0);
                         ui.weak(placeholder);
+                        if total > 1 {
+                            ui.horizontal(|ui| {
+                                if ui.button("‹").on_hover_text("Previous image").clicked() {
+                                    navigate = -1;
+                                }
+                                if ui.button("›").on_hover_text("Next image").clicked() {
+                                    navigate = 1;
+                                }
+                            });
+                        }
                     }
                 });
             if response.backdrop_response.clicked() {

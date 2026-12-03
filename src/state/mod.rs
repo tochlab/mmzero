@@ -119,6 +119,7 @@ pub struct ThreadState {
     pub thread_open_at_unread: bool,
     pub thread_last_viewed_at: i64,
     pub thread_seen_unread_id: Option<String>,
+    pub thread_unread_pages: usize,
 }
 
 impl Default for ThreadState {
@@ -140,6 +141,7 @@ impl Default for ThreadState {
             thread_open_at_unread: false,
             thread_last_viewed_at: 0,
             thread_seen_unread_id: None,
+            thread_unread_pages: 0,
         }
     }
 }
@@ -545,7 +547,10 @@ impl AppState {
     }
 
     pub fn reset_pinned(&mut self) {
-        self.pinned = PinnedState::default();
+        self.pinned = PinnedState {
+            generation: self.pinned.generation.wrapping_add(1),
+            ..PinnedState::default()
+        };
     }
 
     pub fn hide_pinned(&mut self) {
@@ -891,6 +896,7 @@ impl AppState {
         self.thread.thread_open_at_unread = false;
         self.thread.thread_last_viewed_at = 0;
         self.thread.thread_seen_unread_id = None;
+        self.thread.thread_unread_pages = 0;
     }
 
     pub fn select_thread(&mut self, thread: UserThread) {
@@ -901,6 +907,7 @@ impl AppState {
         self.thread.thread_open_at_unread = thread.is_unread();
         self.thread.thread_last_viewed_at = thread.last_viewed_at;
         self.thread.thread_seen_unread_id = None;
+        self.thread.thread_unread_pages = 0;
         let mut root = thread.post;
 
         root.reply_count = root.reply_count.max(thread.reply_count);
@@ -940,6 +947,7 @@ impl AppState {
         self.thread.thread_open_at_unread = false;
         self.thread.thread_last_viewed_at = 0;
         self.thread.thread_seen_unread_id = None;
+        self.thread.thread_unread_pages = 0;
 
         self.threads.thread_last_read_at.remove(&root_id);
     }

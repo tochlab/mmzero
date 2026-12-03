@@ -132,8 +132,7 @@ pub(super) fn member_row(
     );
     child.add_space(2.0);
     child.vertical(|ui| {
-        ui.add(egui::Label::new(name.clone()).truncate())
-            .on_hover_text(name.clone());
+        ui.add(egui::Label::new(name.clone()).truncate());
         if name != user.username {
             ui.small(format!("@{}", user.username));
         }
@@ -144,7 +143,8 @@ pub(super) fn member_row(
             ui.scope_id().with(("member-row", &user.id)),
             egui::Sense::click(),
         )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(name.clone());
     response
         .clicked()
         .then(|| (user.id.clone(), response.rect, name))

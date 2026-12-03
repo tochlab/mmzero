@@ -658,9 +658,7 @@ impl AppState {
                             Some(false) => TraySignal::Read,
                             None => self.threads.tray_signal,
                         };
-                        if !self.posts.open_at_unread
-                            && let Some(action) = self.mark_current_channel_read()
-                        {
+                        if let Some(action) = self.mark_current_channel_read() {
                             actions.push(action);
                         }
                         if failed_count > 0 {
@@ -925,6 +923,8 @@ impl AppState {
                 self.threads.pending_thread_reads.remove(&thread_id);
                 if self.thread.selected_thread.as_deref() == Some(thread_id.as_str()) {
                     self.thread.thread_seen_unread_id = None;
+                    self.thread.thread_last_viewed_at =
+                        self.thread.thread_last_viewed_at.max(timestamp);
                 }
                 self.threads
                     .thread_last_read_at

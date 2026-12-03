@@ -57,6 +57,7 @@ impl AppState {
                 existing.reply_count = post.reply_count;
                 existing.is_pinned = post.is_pinned;
                 existing.username = post.username;
+                existing.props = post.props;
                 if !post.metadata.files.is_empty() {
                     existing.metadata.files = post.metadata.files;
                 }
@@ -397,6 +398,7 @@ impl AppState {
                 existing.message = post.message.clone();
                 existing.is_pinned = post.is_pinned;
                 existing.edit_at = post.edit_at;
+                existing.props = post.props.clone();
             }
         });
     }

@@ -6,13 +6,10 @@ fn is_direct_conversation(channel: &Channel) -> bool {
 
 impl AppState {
     fn has_unread(&self, channel_id: &str, include_replies: bool) -> bool {
-        self.unread.unread.get(channel_id).is_some_and(|unread| {
-            if include_replies {
-                unread.has_unread_all()
-            } else {
-                unread.is_unread()
-            }
-        })
+        self.unread
+            .unread
+            .get(channel_id)
+            .is_some_and(|unread| unread.is_unread_for(include_replies))
     }
 
     fn count_unread<'a>(
@@ -48,8 +45,24 @@ impl AppState {
                 .iter()
                 .any(|thread| self.is_thread_unread_visible(thread)),
         };
+        let personal_unread = direct_unread
+            || self
+                .channels
+                .iter()
+                .chain(self.direct_channels.iter())
+                .any(|channel| {
+                    self.unread
+                        .unread
+                        .get(&channel.id)
+                        .is_some_and(|unread| unread.mention_count > 0)
+                })
+            || self
+                .threads
+                .threads
+                .iter()
+                .any(|thread| thread.unread_mentions > 0);
         (
-            direct_unread,
+            personal_unread,
             channel_unread || group_unread || thread_unread,
         )
     }
@@ -84,18 +97,23 @@ impl AppState {
 
     pub fn mark_current_channel_read(&mut self) -> Option<Action> {
         let channel_id = self.selected_channel.clone()?;
-        let latest = self.posts.posts.last()?;
-        let now = Instant::now();
-        let has_unread_roots = self
+        let marker = self
             .unread
             .unread
             .get(&channel_id)
-            .is_some_and(|unread| unread.msg_count > 0);
-        if has_unread_roots {
-            match self.last_unread_root_id(&channel_id) {
-                Some(target) if self.posts.seen_unread_id.as_deref() == Some(target.as_str()) => {}
-                _ => return None,
-            }
+            .map(|unread| unread.last_viewed_at)
+            .unwrap_or(0);
+        self.mark_current_channel_read_at(marker)
+    }
+
+    pub fn mark_current_channel_read_at(&mut self, marker: i64) -> Option<Action> {
+        let channel_id = self.selected_channel.clone()?;
+        let latest = self.posts.posts.last()?;
+        let now = Instant::now();
+        if let Some(target) = self.last_unread_root_id(&channel_id, marker)
+            && self.posts.seen_unread_id.as_deref() != Some(target.as_str())
+        {
+            return None;
         }
         if !self.posts.viewing_latest_messages
             || !self.posts.latest_loaded
@@ -256,10 +274,24 @@ impl AppState {
         }
         if self.window_active
             && self.posts.viewing_latest_messages
+            && self.posts.latest_loaded
+            && !self.posts.open_at_unread
             && self.thread.selected_thread.is_none()
-            && let Some(channel_id) = self.selected_channel.as_deref()
+            && let Some(channel_id) = self.selected_channel.clone()
         {
-            self.unread.unread.remove(channel_id);
+            let marker = self
+                .unread
+                .unread
+                .get(&channel_id)
+                .map(|unread| unread.last_viewed_at)
+                .unwrap_or(0);
+            let seen = match self.last_unread_root_id(&channel_id, marker) {
+                Some(target) => self.posts.seen_unread_id.as_deref() == Some(target.as_str()),
+                None => true,
+            };
+            if seen {
+                self.unread.unread.remove(&channel_id);
+            }
         }
     }
 
@@ -273,6 +305,8 @@ impl AppState {
             && self.window_active
             && self.thread.selected_thread.is_none()
             && self.posts.viewing_latest_messages
+            && self.posts.latest_loaded
+            && !self.posts.open_at_unread
         {
             return;
         }
@@ -303,9 +337,9 @@ impl AppState {
         entry.all_msg_count = entry.all_msg_count.saturating_add(1);
     }
 
-    pub fn last_unread_root_id(&self, channel_id: &str) -> Option<String> {
+    pub fn last_unread_root_id(&self, channel_id: &str, marker: i64) -> Option<String> {
         let unread = self.unread.unread.get(channel_id)?;
-        if unread.msg_count <= 0 {
+        if !unread.is_unread() {
             return None;
         }
         let current_user_id = self.current_user_id().unwrap_or("");
@@ -315,7 +349,7 @@ impl AppState {
             .rev()
             .find(|post| {
                 post.root_id.is_empty()
-                    && post.create_at > unread.last_viewed_at
+                    && post.create_at > marker
                     && post.user_id.as_str() != current_user_id
                     && !post.is_membership_system_post()
             })
@@ -345,14 +379,8 @@ impl AppState {
         if first.create_at > marker && self.posts.can_load_older {
             return UnreadScrollTarget::OlderHistory;
         }
-        posts
-            .iter()
-            .find(|post| {
-                post.root_id.is_empty()
-                    && post.create_at > marker
-                    && !(hide_join_leave && post.is_membership_system_post())
-            })
-            .map(|post| UnreadScrollTarget::Post(post.id.to_string()))
+        first_unread_post_id(posts, marker, true, hide_join_leave)
+            .map(UnreadScrollTarget::Post)
             .unwrap_or(UnreadScrollTarget::None)
     }
 
@@ -364,12 +392,8 @@ impl AppState {
         if first.create_at > marker && self.thread.can_load_older_thread {
             return UnreadScrollTarget::OlderHistory;
         }
-        posts
-            .iter()
-            .find(|post| {
-                post.create_at > marker && !(hide_join_leave && post.is_membership_system_post())
-            })
-            .map(|post| UnreadScrollTarget::Post(post.id.to_string()))
+        first_unread_post_id(posts, marker, false, hide_join_leave)
+            .map(UnreadScrollTarget::Post)
             .unwrap_or(UnreadScrollTarget::None)
     }
 
@@ -393,17 +417,20 @@ impl AppState {
             .map(|post| post.create_at)
             .unwrap_or(0);
         self.posts.latest_loaded = false;
+        self.posts.viewing_latest_messages = false;
+        self.posts.jump_to_latest = false;
+        self.posts.seen_unread_id = None;
     }
 
-    pub(crate) fn cancel_unread_window(&mut self) {
+    pub(crate) fn cancel_unread_window(&mut self, jump_to_latest: bool) {
         self.posts.open_at_unread = false;
         if !self.posts.unread_window_loading {
             return;
         }
         self.posts.unread_window_loading = false;
         self.posts.latest_loaded = true;
-        self.posts.viewing_latest_messages = true;
-        self.posts.jump_to_latest = true;
+        self.posts.viewing_latest_messages = jump_to_latest;
+        self.posts.jump_to_latest = jump_to_latest;
         self.posts.unread_window_latest_at = 0;
     }
 
@@ -414,23 +441,21 @@ impl AppState {
         hide_join_leave: bool,
     ) {
         let latest_at = self.posts.unread_window_latest_at;
-        let target = posts
-            .iter()
-            .find(|post| {
-                post.root_id.is_empty()
-                    && post.create_at > marker
-                    && !(hide_join_leave && post.is_membership_system_post())
-            })
-            .map(|post| post.id.to_string())
-            .or_else(|| posts.first().map(|post| post.id.to_string()));
-        let latest = posts.last().is_some_and(|post| post.create_at >= latest_at);
         self.posts.posts = posts;
         enforce_text_budget(&mut self.posts.posts, MAX_HISTORY_TEXT_BYTES);
+        let target = first_unread_post_id(&self.posts.posts, marker, true, hide_join_leave)
+            .or_else(|| self.posts.posts.first().map(|post| post.id.to_string()));
+        let latest = self
+            .posts
+            .posts
+            .last()
+            .is_some_and(|post| post.create_at >= latest_at);
         self.posts.can_load_older = true;
         self.posts.latest_loaded = latest;
         self.posts.unread_window_loading = false;
         self.posts.open_at_unread = false;
         self.posts.unread_window_latest_at = 0;
+        self.posts.seen_unread_id = None;
         self.posts.viewing_latest_messages = false;
         self.posts.jump_to_latest = false;
         self.posts.focus_post_id = None;
@@ -450,6 +475,22 @@ pub enum UnreadScrollTarget {
     Post(String),
     OlderHistory,
     None,
+}
+
+fn first_unread_post_id(
+    posts: &[Post],
+    marker: i64,
+    root_only: bool,
+    hide_join_leave: bool,
+) -> Option<String> {
+    posts
+        .iter()
+        .find(|post| {
+            (!root_only || post.root_id.is_empty())
+                && post.create_at > marker
+                && !(hide_join_leave && post.is_membership_system_post())
+        })
+        .map(|post| post.id.to_string())
 }
 
 fn snapshot_has_read_watermark(

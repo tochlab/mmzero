@@ -149,20 +149,20 @@ fn message_card_view(
                                 custom_emoji,
                             ));
                         }
-                        let displayable = post
-                            .metadata
-                            .files
-                            .iter()
-                            .filter(|file| file.is_displayable_image())
-                            .cloned()
-                            .collect::<Vec<_>>();
                         let mut image_index = 0usize;
                         for file in &post.metadata.files {
                             ui.add_space(4.0);
                             if file.is_displayable_image() {
                                 if image_attachment(ui, file, images, load_images) {
+                                    let files = post
+                                        .metadata
+                                        .files
+                                        .iter()
+                                        .filter(|file| file.is_displayable_image())
+                                        .cloned()
+                                        .collect();
                                     action = MessageAction::OpenImage {
-                                        files: displayable.clone(),
+                                        files,
                                         index: image_index,
                                     };
                                 }
@@ -198,8 +198,19 @@ fn message_card_view(
             && let Some(pos) = secondary_click
                 .filter(|pos| secondary_click_hits(card.response.rect, visible_clip, *pos))
         {
+            let attachments_text = attachment_copy_text(post);
+            let copy_source = if post.message.trim().is_empty() {
+                attachments_text.clone()
+            } else {
+                format!("{}\n{}", post.message.as_str(), attachments_text)
+            };
             let copy_text =
-                context_selection(ui.ctx()).filter(|text| post.message.contains(text.as_str()));
+                context_selection(ui.ctx()).filter(|text| copy_source.contains(text.as_str()));
+            let message = if post.message.trim().is_empty() {
+                attachments_text
+            } else {
+                post.message.to_string()
+            };
             action = MessageAction::ShowThreadMenu {
                 pos,
                 copy_text,
@@ -211,7 +222,7 @@ fn message_card_view(
                     .filter(|file| file.is_displayable_image())
                     .cloned()
                     .collect(),
-                message: post.message.to_string(),
+                message,
                 can_open_thread: opens_thread,
                 can_edit,
                 pinned: post.is_pinned,
@@ -384,6 +395,9 @@ fn message_attachment_card(
             .any(|field| !field.title.trim().is_empty() || !field.value.trim().is_empty())
         || !attachment.footer.trim().is_empty()
         || attachment.ts.is_some();
+    if !has_body && attachment.fallback.trim().is_empty() {
+        return Vec::new();
+    }
     let color = attachment_color(&attachment.color);
     let inner = egui::Frame::new()
         .fill(ui.visuals().faint_bg_color)
@@ -399,7 +413,6 @@ fn message_attachment_card(
                     ui,
                     attachment.author_name.as_str(),
                     &attachment.author_link,
-                    true,
                     &mut links,
                 );
             }
@@ -408,7 +421,6 @@ fn message_attachment_card(
                     ui,
                     attachment.title.as_str(),
                     &attachment.title_link,
-                    true,
                     &mut links,
                 );
             }
@@ -431,7 +443,7 @@ fn message_attachment_card(
                 links.extend(markdown.render(ui, &attachment.fallback, custom_emoji));
             }
             let mut footer = attachment.footer.trim().to_owned();
-            if let Some(ts) = attachment.ts {
+            if let Some(ts) = attachment.ts.filter(|ts| ts.is_finite() && *ts > 0.0) {
                 let millis = (ts * 1000.0) as i64;
                 if millis > 0 {
                     if !footer.is_empty() {
@@ -454,24 +466,42 @@ fn message_attachment_card(
     links
 }
 
-fn attachment_heading(
-    ui: &mut egui::Ui,
-    text: &str,
-    link: &str,
-    strong: bool,
-    links: &mut Vec<String>,
-) {
-    let label = if strong {
-        egui::RichText::new(text).strong()
-    } else {
-        egui::RichText::new(text)
-    };
+fn attachment_heading(ui: &mut egui::Ui, text: &str, link: &str, links: &mut Vec<String>) {
+    let label = egui::RichText::new(text).strong();
     if let Some(url) = allowed_link(link) {
         ui.hyperlink_to(label, url);
         links.push(url.to_owned());
     } else {
         ui.label(label);
     }
+}
+
+fn attachment_copy_text(post: &Post) -> String {
+    let mut parts = Vec::new();
+    for attachment in &post.props.attachments {
+        for text in [
+            attachment.pretext.as_str(),
+            attachment.author_name.as_str(),
+            attachment.title.as_str(),
+            attachment.text.as_str(),
+            attachment.footer.as_str(),
+        ] {
+            if !text.trim().is_empty() {
+                parts.push(text.trim());
+            }
+        }
+        for field in &attachment.fields {
+            if !field.title.trim().is_empty() && !field.value.trim().is_empty() {
+                parts.push(&field.title);
+                parts.push(&field.value);
+            } else if !field.title.trim().is_empty() {
+                parts.push(&field.title);
+            } else if !field.value.trim().is_empty() {
+                parts.push(&field.value);
+            }
+        }
+    }
+    parts.join("\n")
 }
 
 fn allowed_link(url: &str) -> Option<&str> {
@@ -540,6 +570,7 @@ fn layout_hash(post: &Post) -> u128 {
         attachment.title.hash(&mut hasher);
         attachment.text.hash(&mut hasher);
         attachment.footer.hash(&mut hasher);
+        attachment.ts.is_some().hash(&mut hasher);
         attachment.fields.len().hash(&mut hasher);
         for field in &attachment.fields {
             field.title.hash(&mut hasher);

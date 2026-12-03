@@ -81,6 +81,14 @@ impl ChannelUnread {
     pub fn has_unread_all(self) -> bool {
         self.all_msg_count > 0 || self.mention_count > 0
     }
+
+    pub fn is_unread_for(self, include_replies: bool) -> bool {
+        if include_replies {
+            self.has_unread_all()
+        } else {
+            self.is_unread()
+        }
+    }
 }
 
 pub(crate) fn count_unread_root_posts(posts: &[Post], since: i64, current_user_id: &str) -> i64 {
@@ -306,8 +314,29 @@ pub struct MessageAttachment {
     pub fields: Vec<MessageAttachmentField>,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub footer: SharedString,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_attachment_ts")]
     pub ts: Option<f64>,
+}
+
+fn deserialize_attachment_ts<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Ts {
+        Number(f64),
+        String(String),
+    }
+    Ok(match Option::<Ts>::deserialize(deserializer)? {
+        Some(Ts::Number(value)) => value.is_finite().then_some(value),
+        Some(Ts::String(value)) => value
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite()),
+        None => None,
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

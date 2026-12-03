@@ -5,11 +5,7 @@ pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
     if app.overlays.profile_card.is_none() {
         return;
     }
-    let esc = app.overlays.create_chat.is_none()
-        && app.overlays.emoji_picker.is_none()
-        && !app.overlays.settings_open
-        && !app.overlays.about_open
-        && app.image_viewer.is_none()
+    let esc = !app.has_modal()
         && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     if esc {
         app.overlays.profile_card = None;

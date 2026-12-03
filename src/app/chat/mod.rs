@@ -519,11 +519,7 @@ impl App {
         let esc_pressed = !self.overlays.profile_card.is_some()
             && self.edit_post.is_none()
             && self.overlays.thread_menu.is_none()
-            && self.overlays.create_chat.is_none()
-            && self.overlays.emoji_picker.is_none()
-            && !self.overlays.settings_open
-            && !self.overlays.about_open
-            && self.image_viewer.is_none()
+            && !self.has_modal()
             && ui::keyboard_available(ui)
             && !text_input_has_focus(&ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -598,7 +594,7 @@ impl App {
                 .id_salt(("thread-history", root_id.as_str()))
                 .auto_shrink([false, false])
                 .stick_to_bottom(stick)
-                .animated(!force_bottom && !key_scrolled)
+                .animated(!force_bottom && !key_scrolled && scroll_anchor.is_none())
                 .show(ui, |ui| {
                     ui.set_max_width(ui.available_width());
                     let font_size = ui
@@ -659,6 +655,8 @@ impl App {
                             scroll_anchor.as_deref() == Some(post.id.as_str()),
                         );
                         if let (Some(target), Some(rect)) = (unread_reply_target.as_deref(), rect)
+                            && self.state.window_active
+                            && scroll_anchor.is_none()
                             && post.id == target
                             && rect.intersects(ui.clip_rect())
                         {
@@ -724,12 +722,18 @@ impl App {
             self.state.thread.thread_jump_to_latest = true;
         } else if load_older {
             self.handle_action(Action::LoadOlderThread);
-        } else {
+        } else if scroll_anchor.is_none() {
             self.state.thread.thread_viewing_latest = reached_latest;
             self.state.thread.thread_jump_to_latest = false;
         }
-        if !load_older && let Some(action) = self.state.mark_current_thread_read() {
+        if scroll_anchor.is_none()
+            && !load_older
+            && let Some(action) = self.state.mark_current_thread_read()
+        {
             self.handle_action(action);
+        }
+        if scroll_anchor.is_some() {
+            ui.ctx().request_repaint();
         }
     }
 
@@ -809,13 +813,12 @@ impl App {
             if !unread.is_unread() {
                 return None;
             }
-            Some(
-                self.read_markers
-                    .get(channel_id)
-                    .copied()
-                    .unwrap_or(unread.last_viewed_at),
-            )
+            Some(self.unread_marker(channel_id))
         });
+        let unread_flag = channel_id
+            .as_deref()
+            .map(|channel_id| self.unread_marker(channel_id))
+            .unwrap_or(0);
         let busy = self.state.posts_loading();
         let can_load_older = self.state.posts.can_load_older;
         let latest_loaded = self.state.posts.latest_loaded;
@@ -843,7 +846,7 @@ impl App {
         let hide_join_leave = self.settings.hide_join_leave;
         let unread_root_target = channel_id
             .as_deref()
-            .and_then(|channel_id| self.state.last_unread_root_id(channel_id));
+            .and_then(|channel_id| self.state.last_unread_root_id(channel_id, unread_flag));
         let mut seen_unread_id: Option<String> = None;
         let posts = &self.state.posts.posts;
         let posts_empty = posts.is_empty();
@@ -944,7 +947,7 @@ impl App {
                 .id_salt(("channel-message-history", channel_id))
                 .auto_shrink([false, false])
                 .stick_to_bottom(stick)
-                .animated(!force_bottom && !key_scrolled)
+                .animated(!force_bottom && !key_scrolled && scroll_anchor.is_none())
                 .show(ui, |ui| {
                     if visible_posts_empty {
                         if busy {
@@ -1022,6 +1025,8 @@ impl App {
                             scroll_anchor.as_deref() == Some(post.id.as_str()),
                         );
                         if let (Some(target), Some(rect)) = (unread_root_target.as_deref(), rect)
+                            && self.state.window_active
+                            && scroll_anchor.is_none()
                             && post.id == target
                             && rect.intersects(ui.clip_rect())
                         {
@@ -1063,9 +1068,7 @@ impl App {
         if clear_focus {
             self.state.posts.focus_post_id = None;
             if self.state.posts.open_at_unread || self.state.posts.unread_window_loading {
-                self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
-                self.cancel_task(TaskKind::UnreadWindow);
-                self.state.cancel_unread_window();
+                self.cancel_unread_window(false);
             }
         }
         self.state.posts.scroll_anchor_post_id = None;
@@ -1113,14 +1116,19 @@ impl App {
         }
 
         if channel_id.is_some() && !load_older {
-            self.state.posts.viewing_latest_messages = latest_loaded && reached_latest;
-            if latest_loaded && reached_latest {
-                if let Some(action) = self.state.mark_current_channel_read() {
+            if scroll_anchor.is_none() {
+                self.state.posts.viewing_latest_messages = latest_loaded && reached_latest;
+            }
+            if scroll_anchor.is_none() && latest_loaded && reached_latest {
+                if let Some(action) = self.state.mark_current_channel_read_at(unread_flag) {
                     self.handle_action(action);
                 } else if let Some(delay) = self.state.channel_read_retry_delay() {
                     self.events.request_repaint_after(delay);
                 }
             }
+        }
+        if scroll_anchor.is_some() {
+            ui.ctx().request_repaint();
         }
     }
 

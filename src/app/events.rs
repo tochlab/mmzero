@@ -514,6 +514,15 @@ impl App {
                 } => {
                     self.previews.remove_post(channel_id, post_id);
                     if self
+                        .overlays
+                        .delete_post
+                        .as_ref()
+                        .is_some_and(|delete| delete.post_id() == post_id)
+                    {
+                        self.cancel_delete_post();
+                        self.state.set_status("The message was already deleted");
+                    }
+                    if self
                         .edit_post
                         .as_ref()
                         .is_some_and(|edit| edit.post_id() == post_id)
@@ -600,6 +609,7 @@ impl App {
             }
             if thread_page_failed {
                 self.pending_thread_focus = None;
+                self.state.thread.thread_open_at_unread = false;
             }
         }
         if processed > 0 {

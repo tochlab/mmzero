@@ -176,6 +176,10 @@ impl ApiClient {
         .collect::<Vec<_>>()
         .await;
         for (channel_id, result, member) in results {
+            let last_viewed_at = member
+                .as_ref()
+                .map(|member| member.last_viewed_at)
+                .unwrap_or(0);
             match result {
                 Ok(unread) => {
                     let msg_count = unread.msg_count_root.unwrap_or(unread.msg_count);
@@ -184,7 +188,7 @@ impl ApiClient {
                         ChannelUnread {
                             msg_count: msg_count.max(0),
                             mention_count: unread.channel_mention_count(),
-                            last_viewed_at: 0,
+                            last_viewed_at,
                             all_msg_count: unread.msg_count.max(0),
                             membership_filtered: false,
                         },

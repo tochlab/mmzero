@@ -13,7 +13,10 @@ pub struct MembersState {
 
 impl AppState {
     pub fn reset_members(&mut self) {
-        self.members = MembersState::default();
+        self.members = MembersState {
+            generation: self.members.generation.wrapping_add(1),
+            ..MembersState::default()
+        };
     }
 
     pub fn hide_members(&mut self) {

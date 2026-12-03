@@ -155,6 +155,44 @@ fn post_attachments_deserialize_from_an_array_or_a_json_string() {
     assert_eq!(post.props.attachments.len(), 1);
 }
 #[test]
+fn attachment_ts_accepts_numbers_and_strings_and_ignores_non_finite_values() {
+    let with_ts = |value: serde_json::Value| {
+        serde_json::from_value::<Post>(serde_json::json!({
+            "id": "p1",
+            "user_id": "u1",
+            "channel_id": "c1",
+            "message": "",
+            "create_at": 1,
+            "props": {
+                "attachments": [{
+                    "fallback": "",
+                    "color": "",
+                    "pretext": "",
+                    "author_name": "",
+                    "author_link": "",
+                    "title": "",
+                    "title_link": "",
+                    "text": "Body",
+                    "fields": null,
+                    "footer": "",
+                    "ts": value
+                }]
+            }
+        }))
+        .unwrap()
+        .props
+        .attachments[0]
+            .ts
+    };
+    assert_eq!(with_ts(serde_json::json!(1700000000.5)), Some(1700000000.5));
+    assert_eq!(
+        with_ts(serde_json::json!("1700000000.5")),
+        Some(1700000000.5)
+    );
+    assert_eq!(with_ts(serde_json::json!(null)), None);
+    assert_eq!(with_ts(serde_json::json!("not-a-number")), None);
+}
+#[test]
 fn appends_api_path_to_base_url() {
     let client = ApiClient::new("https://chat.example.org/").unwrap();
     assert_eq!(client.api_base.as_str(), "https://chat.example.org/api/v4/");

@@ -14,6 +14,12 @@ pub(super) struct DeletePost {
     error: Option<String>,
 }
 
+impl DeletePost {
+    pub(super) fn post_id(&self) -> &str {
+        &self.post_id
+    }
+}
+
 impl App {
     pub(super) fn open_delete_post(&mut self, post_id: String, channel_id: String) {
         if self.state.current_user_id().is_none() {
@@ -131,23 +137,37 @@ impl App {
         if !matches {
             return;
         }
-        self.overlays.delete_post = None;
         match result {
             Ok(()) => {
+                self.overlays.delete_post = None;
+                self.previews.remove_post(&channel_id, &post_id);
+                if self
+                    .edit_post
+                    .as_ref()
+                    .is_some_and(|edit| edit.post_id() == post_id)
+                {
+                    self.cancel_edit_post();
+                    self.state
+                        .set_status("The message was deleted before the edit was saved");
+                }
                 self.state.set_status("Message deleted");
-                self.sender().send(UiEvent::PostDeleted {
+                let actions = self.state.apply_event(UiEvent::PostDeleted {
                     post_id,
                     channel_id,
                     root_id,
                 });
+                self.handle_actions(actions);
             }
             Err(error) if error.is_unauthorized() => {
+                self.overlays.delete_post = None;
                 let actions = self.state.expire_session();
                 self.handle_actions(actions);
             }
             Err(error) => {
-                self.state
-                    .set_error_status(format!("Could not delete the message: {error}"));
+                if let Some(delete) = self.overlays.delete_post.as_mut() {
+                    delete.pending = false;
+                    delete.error = Some(error.to_string());
+                }
             }
         }
         self.events.ctx.request_repaint();
@@ -171,6 +191,18 @@ impl App {
         if stale {
             self.overlays.delete_post = None;
         }
+    }
+
+    pub(super) fn close_delete_post(&mut self) {
+        if self
+            .overlays
+            .delete_post
+            .as_ref()
+            .is_some_and(|delete| delete.pending)
+        {
+            return;
+        }
+        self.cancel_delete_post();
     }
 
     pub(super) fn cancel_delete_post(&mut self) {

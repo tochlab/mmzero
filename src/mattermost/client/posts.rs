@@ -1,6 +1,5 @@
 use super::*;
 
-const UNREAD_WINDOW_BEFORE: usize = 60;
 const UNREAD_WINDOW_AFTER: usize = 200;
 
 impl ApiClient {
@@ -40,9 +39,13 @@ impl ApiClient {
             has_older,
         })
     }
-    pub async fn unread_posts(&self, channel_id: &str) -> Result<Vec<Post>, ApiError> {
+    pub async fn unread_posts(
+        &self,
+        channel_id: &str,
+        limit_before: usize,
+    ) -> Result<Vec<Post>, ApiError> {
         let user_id = self.current_user_id()?;
-        let before = UNREAD_WINDOW_BEFORE.to_string();
+        let before = limit_before.to_string();
         let after = UNREAD_WINDOW_AFTER.to_string();
         let posts: PostList = self
             .get_json(

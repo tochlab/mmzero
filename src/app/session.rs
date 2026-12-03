@@ -14,6 +14,10 @@ const MENTION_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
 
 const RECENT_EMOJI_SAVE_DELAY: Duration = Duration::from_millis(1500);
 
+const UNREAD_WINDOW_BEFORE: usize = 60;
+
+const MAX_THREAD_UNREAD_PAGES: usize = 20;
+
 pub(super) const RECENT_EMOJI_RETRY_DELAY: Duration = Duration::from_secs(10);
 
 impl App {
@@ -186,6 +190,7 @@ impl App {
         };
         self.cancel_edit_post();
         self.cancel_delete_post();
+        self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
         for kind in [
             TaskKind::Posts,
             TaskKind::OlderPosts,
@@ -193,6 +198,7 @@ impl App {
             TaskKind::JumpPost,
             TaskKind::RefreshPosts,
             TaskKind::UnreadWindow,
+            TaskKind::Members,
         ] {
             self.cancel_task(kind);
         }
@@ -216,8 +222,13 @@ impl App {
 
     pub(super) fn load_latest_posts(&mut self, channel_id: String) {
         self.load_posts(channel_id);
+        self.cancel_unread_window(true);
+    }
+
+    pub(super) fn cancel_unread_window(&mut self, jump_to_latest: bool) {
         self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
-        self.state.cancel_unread_window();
+        self.cancel_task(TaskKind::UnreadWindow);
+        self.state.cancel_unread_window(jump_to_latest);
     }
 
     pub(super) fn run_pending_unread_scroll(&mut self) {
@@ -225,7 +236,7 @@ impl App {
         self.resolve_thread_unread_scroll();
     }
 
-    fn unread_marker(&self, channel_id: &str) -> i64 {
+    pub(super) fn unread_marker(&self, channel_id: &str) -> i64 {
         let snapshot = self
             .state
             .unread_for(channel_id)
@@ -251,9 +262,10 @@ impl App {
             return;
         };
         let Some(unread) = self.state.unread_for(&channel_id) else {
+            self.state.clear_posts_open_at_unread();
             return;
         };
-        if unread.msg_count <= 0 {
+        if !unread.is_unread() {
             self.state.clear_posts_open_at_unread();
             return;
         }
@@ -263,12 +275,12 @@ impl App {
             .channel_unread_target(marker, self.settings.hide_join_leave)
         {
             UnreadScrollTarget::Post(post_id) => self.state.open_posts_at_unread(post_id),
-            UnreadScrollTarget::OlderHistory => self.start_unread_window(channel_id),
+            UnreadScrollTarget::OlderHistory => self.start_unread_window(channel_id, marker),
             UnreadScrollTarget::None => self.state.clear_posts_open_at_unread(),
         }
     }
 
-    fn start_unread_window(&mut self, channel_id: String) {
+    fn start_unread_window(&mut self, channel_id: String, marker: i64) {
         let Some(api) = self.state.api.clone() else {
             self.state.clear_posts_open_at_unread();
             return;
@@ -277,9 +289,10 @@ impl App {
         let request_id = self.requests.unread_window;
         self.cancel_task(TaskKind::UnreadWindow);
         self.state.begin_unread_window();
+        let before = if marker > 0 { UNREAD_WINDOW_BEFORE } else { 0 };
         let events = self.sender();
         self.spawn_task(TaskKind::UnreadWindow, async move {
-            let result = api.unread_posts(&channel_id).await;
+            let result = api.unread_posts(&channel_id, before).await;
             events.send_app(AppEvent::UnreadWindowLoaded {
                 request_id,
                 channel_id,
@@ -299,17 +312,17 @@ impl App {
         }
         if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
             if self.state.posts.unread_window_loading {
-                self.state.cancel_unread_window();
+                self.state.cancel_unread_window(false);
             }
             return;
         }
         if !self.state.posts.open_at_unread {
-            self.state.cancel_unread_window();
+            self.state.cancel_unread_window(false);
             return;
         }
         match result {
             Ok(posts) if posts.is_empty() => {
-                self.state.cancel_unread_window();
+                self.state.cancel_unread_window(true);
             }
             Ok(posts) => {
                 let marker = self.unread_marker(&channel_id);
@@ -317,12 +330,12 @@ impl App {
                     .apply_unread_window(posts, marker, self.settings.hide_join_leave);
             }
             Err(error) if error.is_unauthorized() => {
-                self.state.cancel_unread_window();
+                self.state.cancel_unread_window(true);
                 let actions = self.state.expire_session();
                 self.handle_actions(actions);
             }
             Err(error) => {
-                self.state.cancel_unread_window();
+                self.state.cancel_unread_window(true);
                 self.state
                     .set_error_status(format!("Could not open the first unread message: {error}"));
             }
@@ -347,10 +360,13 @@ impl App {
         {
             UnreadScrollTarget::Post(post_id) => self.state.open_thread_at_unread(post_id),
             UnreadScrollTarget::OlderHistory => {
-                if self.state.older_thread_available() {
-                    self.load_older_thread();
-                } else {
+                if self.state.thread.thread_unread_pages >= MAX_THREAD_UNREAD_PAGES
+                    || !self.state.older_thread_available()
+                {
                     self.finish_thread_unread_scroll(marker);
+                } else {
+                    self.state.thread.thread_unread_pages += 1;
+                    self.load_older_thread();
                 }
             }
             UnreadScrollTarget::None => self.state.thread.thread_open_at_unread = false,
@@ -727,9 +743,7 @@ impl App {
     }
 
     pub(super) fn jump_to_post(&mut self, channel_id: String, post_id: String) {
-        self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
-        self.cancel_task(TaskKind::UnreadWindow);
-        self.state.cancel_unread_window();
+        self.cancel_unread_window(false);
         if self.state.focus_loaded_post(&channel_id, &post_id) {
             return;
         }
@@ -745,7 +759,6 @@ impl App {
             TaskKind::Posts,
             TaskKind::OlderPosts,
             TaskKind::RefreshPosts,
-            TaskKind::UnreadWindow,
         ] {
             self.cancel_task(kind);
         }
@@ -1093,6 +1106,8 @@ impl App {
         self.focus_composer = false;
         self.edit_post = None;
         self.requests.edit_post = self.requests.edit_post.wrapping_add(1);
+        self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
+        self.cancel_task(TaskKind::UnreadWindow);
         self.overlays.delete_post = None;
         self.requests.delete_post = self.requests.delete_post.wrapping_add(1);
         self.pending_menu_action = None;

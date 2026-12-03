@@ -243,6 +243,15 @@ impl App {
 }
 
 impl App {
+    pub(super) fn has_modal(&self) -> bool {
+        self.overlays.create_chat.is_some()
+            || self.overlays.delete_post.is_some()
+            || self.overlays.emoji_picker.is_some()
+            || self.overlays.settings_open
+            || self.overlays.about_open
+            || self.image_viewer.is_some()
+    }
+
     pub(crate) fn logic(&mut self, ctx: &egui::Context) {
         if self.tray.take_quit_request() {
             self.request_quit(ctx);
