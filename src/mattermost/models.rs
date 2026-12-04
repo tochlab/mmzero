@@ -44,9 +44,13 @@ pub struct Channel {
     pub channel_type: String,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub last_post_at: i64,
+    #[serde(default)]
+    pub last_root_post_at: Option<i64>,
 
     #[serde(skip)]
-    pub latest_post_at: i64,
+    pub latest_root_post_at: i64,
+    #[serde(skip)]
+    pub root_post_time_confirmed: bool,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub total_msg_count: i64,
     #[serde(default)]
@@ -67,27 +71,12 @@ pub struct ChannelUnread {
     pub last_viewed_at: i64,
 
     #[serde(default)]
-    pub all_msg_count: i64,
-
-    #[serde(default)]
     pub membership_filtered: bool,
 }
 
 impl ChannelUnread {
     pub fn is_unread(self) -> bool {
         self.msg_count > 0 || self.mention_count > 0
-    }
-
-    pub fn has_unread_all(self) -> bool {
-        self.all_msg_count > 0 || self.mention_count > 0
-    }
-
-    pub fn is_unread_for(self, include_replies: bool) -> bool {
-        if include_replies {
-            self.has_unread_all()
-        } else {
-            self.is_unread()
-        }
     }
 }
 
@@ -167,12 +156,22 @@ impl ChannelUnreadResponse {
 }
 
 impl Channel {
-    pub fn sort_timestamp(&self) -> i64 {
-        self.last_post_at
+    pub(crate) fn server_root_post_at(&self) -> Option<i64> {
+        match self.last_root_post_at {
+            Some(timestamp) if timestamp > 0 => Some(timestamp),
+            Some(0) if self.total_msg_count_root == Some(0) => Some(0),
+            _ => None,
+        }
     }
 
-    pub fn recent_activity_timestamp(&self) -> i64 {
-        self.last_post_at.max(self.latest_post_at)
+    pub fn root_activity_timestamp(&self) -> i64 {
+        if let Some(server_root) = self.server_root_post_at() {
+            server_root.max(self.latest_root_post_at)
+        } else if self.root_post_time_confirmed {
+            self.latest_root_post_at
+        } else {
+            self.last_post_at.max(self.latest_root_post_at)
+        }
     }
 
     pub(crate) fn is_team_channel(&self) -> bool {

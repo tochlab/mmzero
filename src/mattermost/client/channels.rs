@@ -132,18 +132,12 @@ impl ApiClient {
                     };
                     let msg_count = unread_count(total, viewed, &member.notify_props.mark_unread);
 
-                    let all_msg_count = unread_count(
-                        total_all,
-                        member.msg_count,
-                        &member.notify_props.mark_unread,
-                    );
                     snapshot.states.insert(
                         member.channel_id,
                         ChannelUnread {
                             msg_count,
                             mention_count,
                             last_viewed_at: member.last_viewed_at,
-                            all_msg_count,
                             membership_filtered: false,
                         },
                     );
@@ -189,7 +183,6 @@ impl ApiClient {
                             msg_count: msg_count.max(0),
                             mention_count: unread.channel_mention_count(),
                             last_viewed_at,
-                            all_msg_count: unread.msg_count.max(0),
                             membership_filtered: false,
                         },
                     );
@@ -203,7 +196,6 @@ impl ApiClient {
                 Ok(member) if member.notify_props.is_muted() => {
                     if let Some(unread) = snapshot.states.get_mut(&channel_id) {
                         unread.msg_count = 0;
-                        unread.all_msg_count = 0;
                     }
                     snapshot.muted.insert(channel_id);
                 }

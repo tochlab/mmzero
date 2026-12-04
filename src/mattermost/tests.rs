@@ -803,16 +803,10 @@ fn unread_state_checks_message_and_mention_counts() {
         last_viewed_at: 10,
         ..ChannelUnread::default()
     };
-    let unread_reply = ChannelUnread {
-        all_msg_count: 1,
-        ..ChannelUnread::default()
-    };
     let read = ChannelUnread::default();
     assert!(unread_message.is_unread());
     assert!(unread_mention.is_unread());
     assert!(!read.is_unread());
-    assert!(!unread_reply.is_unread());
-    assert!(unread_reply.has_unread_all());
 }
 #[test]
 fn team_channel_filter_excludes_direct_messages() {
@@ -834,7 +828,7 @@ fn team_channel_filter_excludes_direct_messages() {
     );
 }
 #[test]
-fn deserializes_last_post_timestamp_from_mattermost_channel() {
+fn deserializes_last_post_and_last_root_post_timestamps_from_mattermost_channel() {
     let channel: Channel = serde_json::from_value(serde_json::json!({
         "id": "channel-id",
         "name": "town-square",
@@ -844,8 +838,61 @@ fn deserializes_last_post_timestamp_from_mattermost_channel() {
     }))
     .unwrap();
     assert_eq!(channel.last_post_at, 1_735_000_000_000);
-    assert_eq!(channel.latest_post_at, 0);
-    assert_eq!(channel.sort_timestamp(), 1_735_000_000_000);
+    assert_eq!(channel.last_root_post_at, None);
+    assert_eq!(channel.latest_root_post_at, 0);
+    assert_eq!(channel.root_activity_timestamp(), 1_735_000_000_000);
+
+    let with_root: Channel = serde_json::from_value(serde_json::json!({
+        "id": "channel-id",
+        "name": "town-square",
+        "display_name": "Town Square",
+        "type": "O",
+        "last_post_at": 1_735_000_999_000_i64,
+        "last_root_post_at": 1_735_000_000_000_i64
+    }))
+    .unwrap();
+    assert_eq!(with_root.last_post_at, 1_735_000_999_000);
+    assert_eq!(with_root.last_root_post_at, Some(1_735_000_000_000));
+    assert_eq!(with_root.root_activity_timestamp(), 1_735_000_000_000);
+
+    let null_root: Channel = serde_json::from_value(serde_json::json!({
+        "id": "channel-id",
+        "name": "town-square",
+        "display_name": "Town Square",
+        "type": "O",
+        "last_post_at": 1_735_000_500_000_i64,
+        "last_root_post_at": null
+    }))
+    .unwrap();
+    assert_eq!(null_root.last_root_post_at, None);
+    assert_eq!(null_root.root_activity_timestamp(), 1_735_000_500_000);
+
+    let zero_empty_root: Channel = serde_json::from_value(serde_json::json!({
+        "id": "channel-id",
+        "name": "town-square",
+        "display_name": "Town Square",
+        "type": "O",
+        "last_post_at": 1_735_000_500_000_i64,
+        "last_root_post_at": 0,
+        "total_msg_count_root": 0
+    }))
+    .unwrap();
+    assert_eq!(zero_empty_root.root_activity_timestamp(), 0);
+
+    let zero_unmigrated_root: Channel = serde_json::from_value(serde_json::json!({
+        "id": "channel-id",
+        "name": "town-square",
+        "display_name": "Town Square",
+        "type": "O",
+        "last_post_at": 1_735_000_500_000_i64,
+        "last_root_post_at": 0,
+        "total_msg_count_root": 5
+    }))
+    .unwrap();
+    assert_eq!(
+        zero_unmigrated_root.root_activity_timestamp(),
+        1_735_000_500_000
+    );
 }
 #[test]
 fn unauthorized_and_retryable_errors_are_classified() {

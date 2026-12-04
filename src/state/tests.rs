@@ -7,7 +7,9 @@ fn channel(id: &str, last_post_at: i64) -> Channel {
         name: id.to_owned(),
         channel_type: "O".to_owned(),
         last_post_at,
-        latest_post_at: 0,
+        last_root_post_at: None,
+        latest_root_post_at: 0,
+        root_post_time_confirmed: false,
         total_msg_count: 0,
         total_msg_count_root: Some(0),
         peer_name: None,
@@ -139,7 +141,6 @@ fn unread_snapshot_does_not_clear_selected_latest_channel_when_window_inactive()
         "a".to_owned(),
         ChannelUnread {
             msg_count: 1,
-            all_msg_count: 1,
             ..ChannelUnread::default()
         },
     );
@@ -334,7 +335,6 @@ fn tray_unread_state_separates_direct_from_channel_and_group_messages() {
         "gm".to_owned(),
         ChannelUnread {
             msg_count: 1,
-            all_msg_count: 1,
             ..ChannelUnread::default()
         },
     );
@@ -343,7 +343,7 @@ fn tray_unread_state_separates_direct_from_channel_and_group_messages() {
     state.unread.unread.insert(
         "dm".to_owned(),
         ChannelUnread {
-            all_msg_count: 1,
+            msg_count: 1,
             ..ChannelUnread::default()
         },
     );
@@ -358,7 +358,7 @@ fn tray_unread_state_separates_direct_from_channel_and_group_messages() {
     assert_eq!(state.tray_unread_state(), (true, true));
 }
 #[test]
-fn direct_tab_count_includes_group_conversations() {
+fn direct_tab_count_includes_group_conversations_for_top_level_messages() {
     let mut state = AppState::new(String::new(), String::new());
     state.set_channels(vec![channel("team", 10)]);
     state.set_direct_channels(vec![direct_channel("dm", 5), group_channel("gm", 5)]);
@@ -366,7 +366,6 @@ fn direct_tab_count_includes_group_conversations() {
         "gm".to_owned(),
         ChannelUnread {
             msg_count: 1,
-            all_msg_count: 1,
             ..ChannelUnread::default()
         },
     );
@@ -375,21 +374,7 @@ fn direct_tab_count_includes_group_conversations() {
     state.unread.unread.insert(
         "dm".to_owned(),
         ChannelUnread {
-            all_msg_count: 1,
-            ..ChannelUnread::default()
-        },
-    );
-    assert_eq!(
-        state.unread_counts(),
-        (0, 2, 0),
-        "thread replies in a direct message count for the Direct tab"
-    );
-
-    state.unread.unread.insert(
-        "dm".to_owned(),
-        ChannelUnread {
             msg_count: 1,
-            all_msg_count: 1,
             ..ChannelUnread::default()
         },
     );
@@ -408,26 +393,28 @@ fn tray_counts_unread_followed_threads() {
     state.threads.tray_signal = TraySignal::Unknown;
     state.threads.threads = vec![user_thread("root", "a", 2)];
     state.threads.threads[0].unread_replies = 1;
-    assert!(state.tray_has_unread());
+    assert_eq!(state.tray_unread_state(), (false, true));
+
+    state.threads.threads = vec![user_thread("root", "dm", 2)];
+    state.threads.threads[0].unread_replies = 1;
+    assert_eq!(state.tray_unread_state(), (true, true));
 
     state.apply_event(unread_with_thread(false));
     assert!(!state.tray_has_unread());
 }
 #[test]
-fn direct_thread_reply_counts_for_tray_and_direct_tab() {
+fn direct_thread_reply_does_not_mark_direct_chat_unread() {
     let mut state = state_with_channels();
     state.selected_channel = Some("a".to_owned());
     let mut direct_reply = reply("r", "root", 30);
     direct_reply.channel_id = "dm".to_owned().into();
     state.apply_realtime_post(direct_reply, false);
-    let unread = state.unread_for("dm").unwrap();
-    assert_eq!(unread.msg_count, 0);
-    assert_eq!(unread.all_msg_count, 1);
-    assert!(state.tray_has_unread());
-    assert_eq!(state.unread_counts().1, 1);
+    assert!(state.unread_for("dm").is_none());
+    assert_eq!(state.unread_counts().1, 0);
+    assert!(!state.tray_has_unread());
 }
 #[test]
-fn group_thread_replies_count_for_the_tray_and_direct_tab() {
+fn group_thread_replies_do_not_mark_group_chat_unread() {
     let mut state = AppState::new(String::new(), String::new());
     state.set_direct_channels(vec![group_channel("gm", 5)]);
     let mut group_reply = reply("r", "root", 30);
@@ -435,11 +422,9 @@ fn group_thread_replies_count_for_the_tray_and_direct_tab() {
 
     state.apply_realtime_post(group_reply, false);
 
-    let unread = state.unread_for("gm").unwrap();
-    assert_eq!(unread.msg_count, 0);
-    assert_eq!(unread.all_msg_count, 1);
-    assert_eq!(state.unread_counts().1, 1);
-    assert_eq!(state.tray_unread_state(), (false, true));
+    assert!(state.unread_for("gm").is_none());
+    assert_eq!(state.unread_counts().1, 0);
+    assert_eq!(state.tray_unread_state(), (false, false));
 }
 
 #[test]
@@ -834,7 +819,7 @@ fn post_edit_updates_attachment_props() {
 }
 
 #[test]
-fn group_thread_reply_moves_the_conversation_to_the_top() {
+fn group_thread_reply_does_not_move_the_conversation_to_the_top() {
     let mut state = AppState::new(String::new(), String::new());
     state.set_direct_channels(vec![direct_channel("dm", 20), group_channel("gm", 5)]);
     let mut group_reply = reply("r", "root", 30);
@@ -842,7 +827,7 @@ fn group_thread_reply_moves_the_conversation_to_the_top() {
 
     state.apply_realtime_post(group_reply, false);
 
-    assert_eq!(state.direct_channels[0].id, "gm");
+    assert_eq!(state.direct_channels[0].id, "dm");
 }
 
 #[test]
@@ -916,7 +901,6 @@ fn late_read_mark_does_not_clear_another_channels_new_unread() {
         "a".to_owned(),
         ChannelUnread {
             msg_count: 1,
-            all_msg_count: 1,
             ..ChannelUnread::default()
         },
     );
@@ -937,7 +921,6 @@ fn successful_mute_clears_message_badges_and_refreshes_unread_state() {
         "a".to_owned(),
         ChannelUnread {
             msg_count: 4,
-            all_msg_count: 4,
             mention_count: 1,
             ..ChannelUnread::default()
         },
@@ -951,7 +934,6 @@ fn successful_mute_clears_message_badges_and_refreshes_unread_state() {
     assert!(state.is_channel_muted("a"));
     assert!(state.unread.pending_mute.is_empty());
     assert_eq!(state.unread_for("a").unwrap().msg_count, 0);
-    assert_eq!(state.unread_for("a").unwrap().all_msg_count, 0);
     assert_eq!(state.unread_for("a").unwrap().mention_count, 1);
     assert!(actions.contains(&Action::RefreshUnread));
     assert!(actions.contains(&Action::RefreshThreads));
@@ -1259,14 +1241,14 @@ fn switching_teams_closes_the_member_panel() {
     assert!(state.members.members.is_empty());
 }
 #[test]
-fn reading_direct_thread_clears_only_that_threads_direct_unread_count() {
+fn reading_direct_thread_clears_only_the_thread_without_altering_channel_unread() {
     let mut state = state_with_channels();
     state.window_active = true;
     state.set_direct_channels(vec![direct_channel("dm", 50)]);
     state.unread.unread.insert(
         "dm".to_owned(),
         ChannelUnread {
-            all_msg_count: 5,
+            msg_count: 2,
             mention_count: 1,
             ..ChannelUnread::default()
         },
@@ -1279,47 +1261,17 @@ fn reading_direct_thread_clears_only_that_threads_direct_unread_count() {
     state.thread.thread_open_at_unread = false;
 
     state.mark_current_thread_read();
-    assert_eq!(state.unread_for("dm").unwrap().all_msg_count, 3);
-    assert_eq!(state.unread_for("dm").unwrap().mention_count, 0);
-
-    let mut snapshot = UnreadSnapshot::default();
-    snapshot.states.insert(
-        "dm".to_owned(),
-        ChannelUnread {
-            all_msg_count: 5,
-            mention_count: 1,
-            last_viewed_at: 20,
-            ..ChannelUnread::default()
-        },
-    );
-    state.apply_unread_snapshot(snapshot);
-    assert_eq!(state.unread_for("dm").unwrap().all_msg_count, 3);
-    assert_eq!(state.unread_for("dm").unwrap().mention_count, 0);
-    assert!(
-        state.tray_unread_state().0,
-        "other DM messages remain unread"
-    );
-    assert_eq!(state.unread_counts().1, 1);
+    assert_eq!(state.unread_for("dm").unwrap().msg_count, 2);
+    assert_eq!(state.unread_for("dm").unwrap().mention_count, 1);
 
     state.apply_event(UiEvent::ThreadMarkedRead {
         thread_id: "root".to_owned(),
         timestamp: 30,
     });
-    assert_eq!(state.unread_for("dm").unwrap().all_msg_count, 3);
-    assert_eq!(state.unread_for("dm").unwrap().mention_count, 0);
-
-    let mut confirmed_snapshot = UnreadSnapshot::default();
-    confirmed_snapshot.states.insert(
-        "dm".to_owned(),
-        ChannelUnread {
-            all_msg_count: 3,
-            mention_count: 0,
-            last_viewed_at: 30,
-            ..ChannelUnread::default()
-        },
-    );
-    state.apply_unread_snapshot(confirmed_snapshot);
-    assert_eq!(state.unread_for("dm").unwrap().all_msg_count, 3);
+    assert!(!state.threads.threads[0].is_unread());
+    assert_eq!(state.unread_for("dm").unwrap().msg_count, 2);
+    assert_eq!(state.unread_for("dm").unwrap().mention_count, 1);
+    assert_eq!(state.unread_counts(), (0, 1, 0));
 }
 #[test]
 fn loaded_system_join_leave_is_dropped_from_unread_count() {
@@ -1777,7 +1729,6 @@ fn late_read_mark_success_keeps_unread_posts_received_after_the_mark() {
     });
 
     assert_eq!(state.unread_for("a").unwrap().msg_count, 1);
-    assert_eq!(state.unread_for("a").unwrap().all_msg_count, 1);
 }
 
 fn team(id: &str, name: &str) -> Team {
@@ -1996,7 +1947,7 @@ fn top_level_posts_move_recent_activity_but_thread_replies_do_not() {
         .iter()
         .find(|channel| channel.id == "a")
         .unwrap();
-    assert_eq!(channel_a.recent_activity_timestamp(), 102);
+    assert_eq!(channel_a.root_activity_timestamp(), 102);
 
     state.apply_realtime_post(post("real", "a", 200), false);
     assert_eq!(order(&state), vec!["a", "b"]);
@@ -2005,13 +1956,20 @@ fn top_level_posts_move_recent_activity_but_thread_replies_do_not() {
         .iter()
         .find(|channel| channel.id == "a")
         .unwrap();
-    assert_eq!(channel_a.recent_activity_timestamp(), 200);
+    assert_eq!(channel_a.root_activity_timestamp(), 200);
 }
 #[test]
-fn direct_conversation_thread_reply_still_moves_recent_activity() {
-    let mut state = state_with_channels();
-    assert_eq!(state.direct_channels[0].id, "dm");
-    assert_eq!(state.direct_channels[0].recent_activity_timestamp(), 5);
+fn direct_and_group_conversation_thread_replies_do_not_move_recent_activity() {
+    let mut state = AppState::new(String::new(), String::new());
+    state.set_direct_channels(vec![direct_channel("dm", 5), group_channel("gm", 15)]);
+    assert_eq!(
+        state
+            .direct_channels
+            .iter()
+            .map(|channel| channel.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["gm", "dm"]
+    );
 
     let mut dm_reply = reply("dm-reply", "root", 60);
     dm_reply.channel_id = "dm".to_owned().into();
@@ -2021,7 +1979,35 @@ fn direct_conversation_thread_reply_still_moves_recent_activity() {
         .iter()
         .find(|channel| channel.id == "dm")
         .unwrap();
-    assert_eq!(dm.recent_activity_timestamp(), 60);
+    assert_eq!(dm.root_activity_timestamp(), 5);
+    assert_eq!(
+        state
+            .direct_channels
+            .iter()
+            .map(|channel| channel.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["gm", "dm"]
+    );
+
+    let mut gm_reply = reply("gm-reply", "root", 70);
+    gm_reply.channel_id = "gm".to_owned().into();
+    state.apply_realtime_post(gm_reply, false);
+    let gm = state
+        .direct_channels
+        .iter()
+        .find(|channel| channel.id == "gm")
+        .unwrap();
+    assert_eq!(gm.root_activity_timestamp(), 15);
+
+    state.apply_realtime_post(post("dm-root", "dm", 80), false);
+    assert_eq!(
+        state
+            .direct_channels
+            .iter()
+            .map(|channel| channel.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["dm", "gm"]
+    );
 }
 #[test]
 fn realtime_system_post_updates_last_post_and_recent_activity() {
@@ -2034,38 +2020,72 @@ fn realtime_system_post_updates_last_post_and_recent_activity() {
         .find(|channel| channel.id == "a")
         .unwrap();
     assert_eq!(channel.last_post_at, 100);
-    assert_eq!(channel.recent_activity_timestamp(), 100);
+    assert_eq!(channel.root_activity_timestamp(), 100);
     assert_eq!(state.channels[0].id, "a");
 }
 #[test]
-fn all_tab_timestamp_uses_server_last_post_at_after_refresh() {
+fn server_last_root_post_at_ignores_newer_thread_replies_after_refresh() {
     let mut state = state_with_channels();
-    let sort_time = |state: &AppState| {
+    let sort_time = |state: &AppState, id: &str| {
         state
             .channels
             .iter()
-            .find(|channel| channel.id == "a")
+            .find(|channel| channel.id == id)
             .unwrap()
-            .sort_timestamp()
+            .root_activity_timestamp()
     };
 
-    let mut refreshed = channel("a", 300);
-    refreshed.total_msg_count = 0;
-    refreshed.total_msg_count_root = Some(0);
-    state.set_channels(vec![refreshed, channel("b", 20)]);
-    assert_eq!(sort_time(&state), 300);
+    let mut with_reply = channel("a", 500);
+    with_reply.last_root_post_at = Some(100);
+    with_reply.total_msg_count = 5;
+    with_reply.total_msg_count_root = Some(2);
 
-    let mut reply_only = channel("a", 350);
-    reply_only.total_msg_count = 1;
-    reply_only.total_msg_count_root = Some(0);
-    state.set_channels(vec![reply_only, channel("b", 20)]);
-    assert_eq!(sort_time(&state), 350);
+    let mut newer_root = channel("b", 200);
+    newer_root.last_root_post_at = Some(200);
+    newer_root.total_msg_count = 3;
+    newer_root.total_msg_count_root = Some(3);
 
-    let mut human_root = channel("a", 400);
-    human_root.total_msg_count = 2;
-    human_root.total_msg_count_root = Some(1);
-    state.set_channels(vec![human_root, channel("b", 20)]);
-    assert_eq!(sort_time(&state), 400);
+    state.set_channels(vec![with_reply, newer_root]);
+    assert_eq!(sort_time(&state, "a"), 100);
+    assert_eq!(sort_time(&state, "b"), 200);
+    assert_eq!(
+        state
+            .channels
+            .iter()
+            .map(|channel| channel.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["b", "a"]
+    );
+
+    let mut another_reply = channel("a", 900);
+    another_reply.last_root_post_at = Some(100);
+    another_reply.total_msg_count = 6;
+    another_reply.total_msg_count_root = Some(2);
+    let mut b_again = channel("b", 200);
+    b_again.last_root_post_at = Some(200);
+    b_again.total_msg_count = 3;
+    b_again.total_msg_count_root = Some(3);
+    state.set_channels(vec![another_reply, b_again]);
+    assert_eq!(sort_time(&state, "a"), 100);
+    assert_eq!(
+        state
+            .channels
+            .iter()
+            .map(|channel| channel.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["b", "a"]
+    );
+
+    let mut human_root = channel("a", 950);
+    human_root.last_root_post_at = Some(950);
+    human_root.total_msg_count = 7;
+    human_root.total_msg_count_root = Some(3);
+    let mut b_third = channel("b", 200);
+    b_third.last_root_post_at = Some(200);
+    b_third.total_msg_count = 3;
+    b_third.total_msg_count_root = Some(3);
+    state.set_channels(vec![human_root, b_third]);
+    assert_eq!(sort_time(&state, "a"), 950);
     assert_eq!(
         state
             .channels
@@ -2080,15 +2100,112 @@ fn navigation_refresh_preserves_newer_locally_observed_post_for_recent_sort() {
     let mut state = state_with_channels();
     state.apply_realtime_post(post("local", "a", 300), false);
 
-    state.set_channels(vec![channel("a", 100), channel("b", 200)]);
+    let mut stale_a = channel("a", 100);
+    stale_a.last_root_post_at = Some(100);
+    let mut b = channel("b", 200);
+    b.last_root_post_at = Some(200);
+    state.set_channels(vec![stale_a, b]);
     let channel = state
         .channels
         .iter()
         .find(|channel| channel.id == "a")
         .unwrap();
-    assert_eq!(channel.sort_timestamp(), 300);
-    assert_eq!(channel.recent_activity_timestamp(), 300);
+    assert_eq!(channel.root_activity_timestamp(), 300);
     assert_eq!(state.channels[0].id, "a");
+}
+#[test]
+fn loaded_history_corrects_reply_inflated_last_post_at_when_server_omits_last_root_post_at() {
+    let mut state = AppState::new(String::new(), String::new());
+    let mut inflated = channel("a", 500);
+    inflated.total_msg_count = 5;
+    inflated.total_msg_count_root = Some(1);
+    let mut other = channel("b", 200);
+    other.total_msg_count = 2;
+    other.total_msg_count_root = Some(2);
+    state.set_channels(vec![inflated, other]);
+    assert_eq!(state.channels[0].id, "a");
+
+    state.selected_channel = Some("a".to_owned());
+    let generation = state.data_generation;
+    state.apply_event(UiEvent::PostsLoaded {
+        generation,
+        result: Ok(PostsPage {
+            posts: vec![post("root", "a", 100)],
+            has_older: false,
+        }),
+    });
+    let channel_a = state
+        .channels
+        .iter()
+        .find(|channel| channel.id == "a")
+        .unwrap();
+    assert_eq!(channel_a.root_activity_timestamp(), 100);
+    assert_eq!(
+        state
+            .channels
+            .iter()
+            .map(|channel| channel.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["b", "a"]
+    );
+
+    let mut reply_refresh = channel("a", 700);
+    reply_refresh.total_msg_count = 6;
+    reply_refresh.total_msg_count_root = Some(1);
+    let mut other_refresh = channel("b", 200);
+    other_refresh.total_msg_count = 2;
+    other_refresh.total_msg_count_root = Some(2);
+    state.set_channels(vec![reply_refresh, other_refresh]);
+    assert_eq!(
+        state
+            .channels
+            .iter()
+            .find(|channel| channel.id == "a")
+            .unwrap()
+            .root_activity_timestamp(),
+        100
+    );
+}
+#[test]
+fn realtime_and_own_thread_replies_update_followed_thread_timestamp_without_moving_chats() {
+    let mut state = state_with_channels();
+    state.threads.threads = vec![user_thread("t1", "a", 50), user_thread("t2", "dm", 40)];
+
+    let mut dm_reply = reply("r1", "t2", 120);
+    dm_reply.channel_id = "dm".to_owned().into();
+    state.apply_realtime_post(dm_reply, false);
+    assert_eq!(state.threads.threads[1].last_reply_at, 120);
+    assert_eq!(state.direct_channels[0].root_activity_timestamp(), 5);
+
+    let own_reply = reply("r2", "t1", 150);
+    state.apply_own_post(own_reply);
+    assert_eq!(state.threads.threads[0].last_reply_at, 150);
+    assert_eq!(
+        state
+            .channels
+            .iter()
+            .find(|channel| channel.id == "a")
+            .unwrap()
+            .root_activity_timestamp(),
+        10
+    );
+}
+#[test]
+fn thread_loaded_updates_followed_thread_last_reply_at() {
+    let mut state = state_with_channels();
+    state.threads.threads = vec![user_thread("root", "a", 20)];
+    state.selected_channel = Some("a".to_owned());
+    let generation = state.prepare_load_thread("root".to_owned());
+    state.apply_event(UiEvent::ThreadLoaded {
+        generation,
+        root_id: "root".to_owned(),
+        result: Ok(ThreadPage {
+            posts: vec![reply("r", "root", 95)],
+            has_older: false,
+        }),
+    });
+    assert_eq!(state.threads.threads[0].last_reply_at, 95);
+    assert_eq!(state.thread.thread_last_reply_at, 95);
 }
 #[test]
 fn loaded_history_supplies_official_recent_activity_correction_including_system_posts() {
@@ -2112,7 +2229,7 @@ fn loaded_history_supplies_official_recent_activity_correction_including_system_
             .iter()
             .find(|channel| channel.id == "a")
             .unwrap()
-            .recent_activity_timestamp(),
+            .root_activity_timestamp(),
         100
     );
     assert_eq!(
@@ -2134,7 +2251,7 @@ fn loaded_history_does_not_roll_back_a_confirmed_realtime_time() {
             .find(|channel| channel.id == "a")
             .unwrap();
         channel.last_post_at = 200;
-        channel.latest_post_at = 200;
+        channel.latest_root_post_at = 200;
     }
     state.selected_channel = Some("a".to_owned());
     let generation = state.data_generation;
@@ -2151,7 +2268,7 @@ fn loaded_history_does_not_roll_back_a_confirmed_realtime_time() {
             .iter()
             .find(|channel| channel.id == "a")
             .unwrap()
-            .recent_activity_timestamp(),
+            .root_activity_timestamp(),
         200
     );
 }
@@ -2494,7 +2611,7 @@ fn reopening_a_failed_thread_refreshes_the_read_attempt() {
     assert!(!state.threads.threads[0].is_unread());
 }
 #[test]
-fn failed_thread_read_restores_direct_message_mentions() {
+fn failed_thread_read_leaves_direct_message_unread_intact() {
     let mut state = state_with_channels();
     state.selected_channel = Some("dm".to_owned());
     state.thread.selected_thread = Some("root".to_owned());
@@ -2507,7 +2624,7 @@ fn failed_thread_read_restores_direct_message_mentions() {
     state.unread.unread.insert(
         "dm".to_owned(),
         ChannelUnread {
-            all_msg_count: 2,
+            msg_count: 2,
             mention_count: 1,
             ..ChannelUnread::default()
         },
@@ -2522,8 +2639,8 @@ fn failed_thread_read_restores_direct_message_mentions() {
         }
     );
     let unread = state.unread_for("dm").unwrap();
-    assert_eq!(unread.all_msg_count, 0);
-    assert_eq!(unread.mention_count, 0);
+    assert_eq!(unread.msg_count, 2);
+    assert_eq!(unread.mention_count, 1);
 
     state.apply_event(UiEvent::ThreadMarkFailed {
         thread_id: "root".to_owned(),
@@ -2534,7 +2651,7 @@ fn failed_thread_read_restores_direct_message_mentions() {
         },
     });
     let unread = state.unread_for("dm").unwrap();
-    assert_eq!(unread.all_msg_count, 2);
+    assert_eq!(unread.msg_count, 2);
     assert_eq!(unread.mention_count, 1);
 }
 
@@ -3572,7 +3689,6 @@ fn favorites_count_unread_channels_and_direct_messages() {
         "dm".to_owned(),
         ChannelUnread {
             msg_count: 3,
-            all_msg_count: 3,
             mention_count: 0,
             ..ChannelUnread::default()
         },
@@ -3583,12 +3699,12 @@ fn favorites_count_unread_channels_and_direct_messages() {
     state.unread.unread.insert(
         "dm".to_owned(),
         ChannelUnread {
-            all_msg_count: 3,
+            msg_count: 0,
             mention_count: 0,
             ..ChannelUnread::default()
         },
     );
-    assert_eq!(state.favorites_unread_count(), 2);
+    assert_eq!(state.favorites_unread_count(), 1);
 }
 
 #[test]

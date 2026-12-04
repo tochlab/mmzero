@@ -108,7 +108,9 @@ fn direct_chat_avatars_use_the_other_participant() {
         name: "me__peer".to_owned(),
         channel_type: channel_type.to_owned(),
         last_post_at: 0,
-        latest_post_at: 0,
+        last_root_post_at: None,
+        latest_root_post_at: 0,
+        root_post_time_confirmed: false,
         total_msg_count: 0,
         total_msg_count_root: None,
         peer_name: None,
@@ -145,21 +147,22 @@ fn channel_filter_does_not_hide_direct_message_from_all_list() {
 }
 
 #[test]
-fn all_tab_uses_server_timestamp_while_channel_and_direct_tabs_use_recent_activity() {
+fn channel_activity_timestamp_prefers_root_posts_over_thread_replies() {
     let channel = crate::mattermost::Channel {
         id: "channel".to_owned(),
         display_name: "channel".to_owned(),
         name: "channel".to_owned(),
         channel_type: "O".to_owned(),
-        last_post_at: 10,
-        latest_post_at: 20,
-        total_msg_count: 0,
-        total_msg_count_root: None,
+        last_post_at: 50,
+        last_root_post_at: Some(10),
+        latest_root_post_at: 20,
+        root_post_time_confirmed: false,
+        total_msg_count: 5,
+        total_msg_count_root: Some(2),
         peer_name: None,
         member_names: Vec::new(),
     };
-    assert_eq!(channel.sort_timestamp(), 10);
-    assert_eq!(channel.recent_activity_timestamp(), 20);
+    assert_eq!(channel.root_activity_timestamp(), 20);
 }
 
 #[test]
@@ -543,12 +546,19 @@ fn the_unread_filter_matches_unread_channels_and_threads() {
 
     let mut direct = sample_row();
     direct.target = ConversationTarget::Channel { direct: true };
-    let reply_only = Some(ChannelUnread {
-        all_msg_count: 1,
-        ..ChannelUnread::default()
-    });
-    assert!(unread_filter_matches(&direct, reply_only, false));
-    assert!(!unread_filter_matches(&row, reply_only, false));
+    assert!(unread_filter_matches(
+        &direct,
+        Some(ChannelUnread {
+            msg_count: 1,
+            ..ChannelUnread::default()
+        }),
+        false
+    ));
+    assert!(!unread_filter_matches(
+        &direct,
+        Some(ChannelUnread::default()),
+        false
+    ));
 
     let mut thread = sample_row();
     thread.target = ConversationTarget::Thread("root".to_owned());
@@ -792,7 +802,6 @@ fn unread_badges_prefer_mentions_over_generic_marker() {
             ..ChannelUnread::default()
         },
         false,
-        false,
     )
     .expect("@2 badge");
     assert_eq!(mention.text, "@2");
@@ -806,35 +815,34 @@ fn unread_badges_prefer_mentions_over_generic_marker() {
             ..ChannelUnread::default()
         },
         false,
-        false,
     )
     .expect("generic badge");
     assert_eq!(general.text, "●");
     assert!(!general.personal);
 
-    assert!(unread_badge(ChannelUnread::default(), false, false).is_none());
+    assert!(unread_badge(ChannelUnread::default(), false).is_none());
 }
 
 #[test]
-fn direct_message_badges_are_personal_and_count_thread_replies() {
-    let reply_only = ChannelUnread {
-        all_msg_count: 1,
+fn direct_message_badges_are_personal_for_top_level_unread() {
+    let root_unread = ChannelUnread {
+        msg_count: 1,
         ..ChannelUnread::default()
     };
-    assert!(unread_badge(reply_only, false, true).is_none());
-    let direct = unread_badge(reply_only, true, true).expect("direct badge");
+    let direct = unread_badge(root_unread, true).expect("direct badge");
     assert_eq!(direct.text, "●");
     assert!(direct.personal);
-    let group = unread_badge(reply_only, true, false).expect("group badge");
+    let group = unread_badge(root_unread, false).expect("group badge");
     assert!(!group.personal);
+
+    assert!(unread_badge(ChannelUnread::default(), true).is_none());
 
     let mention = unread_badge(
         ChannelUnread {
-            all_msg_count: 1,
+            msg_count: 0,
             mention_count: 2,
             ..ChannelUnread::default()
         },
-        true,
         false,
     )
     .expect("mention badge");
@@ -856,4 +864,118 @@ fn personal_badges_are_green_and_other_badges_stay_blue() {
             "general badge is not blue: {general:?}"
         );
     }
+}
+
+#[test]
+fn conversation_tabs_sort_chats_by_root_posts_and_threads_by_latest_thread_message() {
+    use NavigationFilter as F;
+
+    let mut state = crate::state::AppState::new(String::new(), String::new());
+    let mk_channel = |id: &str, channel_type: &str, last_post_at: i64, last_root_post_at: i64| {
+        crate::mattermost::Channel {
+            id: id.to_owned(),
+            display_name: id.to_owned(),
+            name: id.to_owned(),
+            channel_type: channel_type.to_owned(),
+            last_post_at,
+            last_root_post_at: Some(last_root_post_at),
+            latest_root_post_at: 0,
+            root_post_time_confirmed: false,
+            total_msg_count: 10,
+            total_msg_count_root: Some(2),
+            peer_name: None,
+            member_names: Vec::new(),
+        }
+    };
+    state.set_channels(vec![
+        mk_channel("ch-reply-newer", "O", 900, 100),
+        mk_channel("ch-root-newer", "O", 300, 300),
+    ]);
+    state.set_direct_channels(vec![
+        mk_channel("dm-reply-newer", "D", 950, 150),
+        mk_channel("dm-root-newer", "D", 250, 250),
+        mk_channel("gm-reply-newer", "G", 990, 50),
+    ]);
+    state.favorites.channels = HashSet::from([
+        "ch-reply-newer".to_owned(),
+        "dm-reply-newer".to_owned(),
+        "dm-root-newer".to_owned(),
+    ]);
+    let mk_thread = |id: &str, channel_id: &str, root_at: i64, last_reply_at: i64| UserThread {
+        id: id.to_owned(),
+        reply_count: i64::from(last_reply_at > 0),
+        last_reply_at,
+        last_viewed_at: 0,
+        unread_replies: 0,
+        unread_mentions: 0,
+        post: crate::mattermost::Post {
+            id: id.to_owned().into(),
+            user_id: "u1".into(),
+            channel_id: channel_id.into(),
+            message: id.into(),
+            create_at: root_at,
+            edit_at: 0,
+            root_id: "".into(),
+            reply_count: 0,
+            is_pinned: false,
+            file_ids: Vec::new(),
+            metadata: Default::default(),
+            props: Default::default(),
+            post_type: String::new(),
+            username: "Alice".into(),
+        },
+    };
+    state.threads.threads = vec![
+        mk_thread("t-old-reply", "ch-root-newer", 50, 200),
+        mk_thread("t-newest-reply", "ch-reply-newer", 10, 900),
+        mk_thread("t-root-only", "dm-root-newer", 500, 0),
+    ];
+
+    let previews = crate::preview::PreviewCache::default();
+    let rows = build_conversation_rows(&state, &previews);
+    let ids_for = |filter: NavigationFilter| {
+        rows.iter()
+            .filter(|row| row_matches_filter(row, filter, &state.favorites.channels))
+            .map(|row| (row.id.as_str(), row.timestamp))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        ids_for(F::All),
+        vec![
+            ("ch-root-newer", 300),
+            ("dm-root-newer", 250),
+            ("dm-reply-newer", 150),
+            ("ch-reply-newer", 100),
+            ("gm-reply-newer", 50),
+        ]
+    );
+    assert_eq!(
+        ids_for(F::Favorites),
+        vec![
+            ("dm-root-newer", 250),
+            ("dm-reply-newer", 150),
+            ("ch-reply-newer", 100),
+        ]
+    );
+    assert_eq!(
+        ids_for(F::Channels),
+        vec![("ch-root-newer", 300), ("ch-reply-newer", 100)]
+    );
+    assert_eq!(
+        ids_for(F::Direct),
+        vec![
+            ("dm-root-newer", 250),
+            ("dm-reply-newer", 150),
+            ("gm-reply-newer", 50),
+        ]
+    );
+    assert_eq!(
+        ids_for(F::Threads),
+        vec![
+            ("t-newest-reply", 900),
+            ("t-root-only", 500),
+            ("t-old-reply", 200),
+        ]
+    );
 }

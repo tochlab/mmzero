@@ -203,17 +203,6 @@ pub struct UnreadState {
     pub last_read_request_at: HashMap<String, Instant>,
     pub muted: HashSet<String>,
     pub pending_mute: HashSet<String>,
-
-    pub thread_read_adjustments: HashMap<String, ThreadReadAdjustment>,
-    pub pending_thread_read_adjustments: HashMap<String, ThreadReadAdjustment>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ThreadReadAdjustment {
-    pub channel_id: String,
-    pub read_at: i64,
-    pub replies: i64,
-    pub mentions: i64,
 }
 
 pub struct Notice {
@@ -661,11 +650,6 @@ impl AppState {
         self.rebuild_labels_and_sort();
     }
 
-    pub(crate) fn is_direct_channel(&self, channel_id: &str) -> bool {
-        self.direct_channel(channel_id)
-            .is_some_and(|channel| matches!(channel.channel_type.as_str(), "D" | "G"))
-    }
-
     pub(crate) fn is_one_to_one_channel(&self, channel_id: &str) -> bool {
         self.direct_channel(channel_id)
             .is_some_and(|channel| channel.channel_type == "D")
@@ -705,8 +689,6 @@ impl AppState {
         self.unread.pending_read_channels.clear();
         self.unread.last_read_request_at.clear();
         self.unread.pending_mute.clear();
-        self.unread.thread_read_adjustments.clear();
-        self.unread.pending_thread_read_adjustments.clear();
         self.threads.threads.clear();
         self.threads.threads_page = 0;
         self.threads.threads_has_more = false;
@@ -1001,7 +983,6 @@ impl AppState {
         self.posts.unread_window_loading = false;
         self.unread.pending_mute.clear();
         self.unread.pending_read_channels.clear();
-        self.unread.pending_thread_read_adjustments.clear();
         self.threads.pending_thread_reads.clear();
         self.threads.pending_follows.clear();
         self.favorites.pending.clear();
@@ -1057,8 +1038,12 @@ impl AppState {
     }
 }
 
-pub(crate) fn newest_post_at(posts: &[Post]) -> Option<i64> {
-    posts.iter().map(|post| post.create_at).max()
+pub(crate) fn newest_root_post_at(posts: &[Post]) -> Option<i64> {
+    posts
+        .iter()
+        .filter(|post| post.root_id.is_empty())
+        .map(|post| post.create_at)
+        .max()
 }
 
 #[cfg(test)]

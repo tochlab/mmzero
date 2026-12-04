@@ -347,7 +347,7 @@ impl AppState {
                 }
                 match result {
                     Ok(page) => {
-                        let newest_post = newest_post_at(&page.posts);
+                        let newest_post = newest_root_post_at(&page.posts);
                         self.posts.can_load_older = page.has_older;
                         self.posts.posts = merge_loaded_posts(
                             std::mem::take(&mut self.posts.posts),
@@ -358,7 +358,7 @@ impl AppState {
                         self.posts.latest_loaded = true;
                         self.posts.focus_post_id = None;
                         if let Some(channel_id) = self.selected_channel.clone() {
-                            self.set_channel_latest_post_time(&channel_id, newest_post);
+                            self.set_channel_latest_root_post_time(&channel_id, newest_post);
                             self.drop_membership_system_posts_from_unread(&channel_id);
                         }
                         self.clear_status();
@@ -447,13 +447,23 @@ impl AppState {
                             MAX_THREAD_POSTS,
                             MAX_THREAD_TEXT_BYTES,
                         );
-                        self.thread.thread_last_reply_at = self.thread.thread_last_reply_at.max(
-                            self.thread
-                                .thread_posts
-                                .last()
-                                .map(|post| post.create_at)
-                                .unwrap_or(0),
-                        );
+                        let latest_reply = self
+                            .thread
+                            .thread_posts
+                            .last()
+                            .map(|post| post.create_at)
+                            .unwrap_or(0);
+                        self.thread.thread_last_reply_at =
+                            self.thread.thread_last_reply_at.max(latest_reply);
+                        if latest_reply > 0
+                            && let Some(thread) = self
+                                .threads
+                                .threads
+                                .iter_mut()
+                                .find(|thread| thread.id == root_id)
+                        {
+                            thread.last_reply_at = thread.last_reply_at.max(latest_reply);
+                        }
                         self.thread.can_load_older_thread = page.has_older;
                         self.thread.thread_viewing_latest = true;
                         self.thread.thread_jump_to_latest = true;
@@ -755,7 +765,6 @@ impl AppState {
                             self.unread.muted.insert(channel_id.clone());
                             if let Some(unread) = self.unread.unread.get_mut(&channel_id) {
                                 unread.msg_count = 0;
-                                unread.all_msg_count = 0;
                             }
                         } else {
                             self.unread.muted.remove(&channel_id);
@@ -803,7 +812,6 @@ impl AppState {
                 if still_viewing_latest && !has_newer_post {
                     unread.msg_count = 0;
                     unread.mention_count = 0;
-                    unread.all_msg_count = 0;
                     if self.window_active && self.posts.viewing_latest_messages {
                         self.unread.unread.remove(&channel_id);
                     }
@@ -948,31 +956,6 @@ impl AppState {
                     thread.unread_mentions = 0;
                     thread.last_viewed_at = thread.last_viewed_at.max(timestamp);
                 }
-                if let Some(read) = self
-                    .unread
-                    .pending_thread_read_adjustments
-                    .remove(&thread_id)
-                {
-                    let channel_id = read.channel_id;
-                    let adjustment = self
-                        .unread
-                        .thread_read_adjustments
-                        .entry(thread_id)
-                        .or_insert_with(|| ThreadReadAdjustment {
-                            channel_id: channel_id.clone(),
-                            ..ThreadReadAdjustment::default()
-                        });
-                    if adjustment.channel_id == channel_id {
-                        if timestamp > adjustment.read_at {
-                            adjustment.replies = adjustment.replies.saturating_add(read.replies);
-                            adjustment.mentions = adjustment.mentions.saturating_add(read.mentions);
-                            adjustment.read_at = timestamp;
-                        } else if timestamp == adjustment.read_at {
-                            adjustment.replies = adjustment.replies.max(read.replies);
-                            adjustment.mentions = adjustment.mentions.max(read.mentions);
-                        }
-                    }
-                }
 
                 actions.push(Action::RefreshTrayThreads);
             }
@@ -982,15 +965,6 @@ impl AppState {
                 error,
             } => {
                 self.threads.pending_thread_reads.remove(&thread_id);
-                if let Some(read) = self
-                    .unread
-                    .pending_thread_read_adjustments
-                    .remove(&thread_id)
-                    && let Some(unread) = self.unread.unread.get_mut(&read.channel_id)
-                {
-                    unread.all_msg_count = unread.all_msg_count.saturating_add(read.replies);
-                    unread.mention_count = unread.mention_count.saturating_add(read.mentions);
-                }
 
                 self.threads
                     .thread_last_read_at
@@ -1016,25 +990,26 @@ impl AppState {
         self.rebuild_labels_and_sort();
     }
 
-    pub(crate) fn set_channel_latest_post_time(
+    pub(crate) fn set_channel_latest_root_post_time(
         &mut self,
         channel_id: &str,
         timestamp: Option<i64>,
     ) {
-        let Some(timestamp) = timestamp else {
-            return;
-        };
         let mut order_changed = false;
         if let Some(channel) = self
             .channels
             .iter_mut()
             .chain(self.direct_channels.iter_mut())
             .find(|channel| channel.id == channel_id)
-            && timestamp > channel.latest_post_at
         {
-            order_changed = channel.latest_post_at.max(channel.last_post_at)
-                != timestamp.max(channel.last_post_at);
-            channel.latest_post_at = timestamp;
+            let previous_sort_time = channel.root_activity_timestamp();
+            if let Some(timestamp) = timestamp
+                && timestamp > channel.latest_root_post_at
+            {
+                channel.latest_root_post_at = timestamp;
+            }
+            channel.root_post_time_confirmed = true;
+            order_changed = previous_sort_time != channel.root_activity_timestamp();
         }
         if order_changed {
             self.resort_channels();

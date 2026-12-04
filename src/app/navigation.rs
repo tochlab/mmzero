@@ -760,102 +760,7 @@ impl App {
     }
 
     fn conversation_rows(&self) -> Vec<ConversationRow> {
-        let mut rows = self
-            .state
-            .channels
-            .iter()
-            .map(|channel| (channel, false))
-            .chain(
-                self.state
-                    .direct_channels
-                    .iter()
-                    .map(|channel| (channel, true)),
-            )
-            .map(|(channel, direct)| {
-                let title = self.state.channel_label(&channel.id).to_owned();
-                let preview = self.previews.get(&channel.id);
-                let subtitle = preview
-                    .map(|preview| {
-                        let author =
-                            if preview.user_id == self.state.current_user_id().unwrap_or("") {
-                                "You".to_owned()
-                            } else {
-                                preview.username.clone()
-                            };
-                        ConversationSubtitle {
-                            author,
-                            text: message_preview(&preview.message),
-                        }
-                    })
-                    .filter(|subtitle| !subtitle.is_empty())
-                    .unwrap_or_else(|| ConversationSubtitle {
-                        text: match channel.channel_type.as_str() {
-                            "D" => "Direct message".to_owned(),
-                            "G" => "Group chat".to_owned(),
-                            _ => "Channel".to_owned(),
-                        },
-                        ..ConversationSubtitle::default()
-                    });
-                let avatar_user_id = direct_avatar_user_id(channel, self.state.current_user_id());
-                ConversationRow {
-                    id: channel.id.clone(),
-                    avatar: crate::avatar::text(&title),
-                    avatar_user_id,
-                    title,
-                    subtitle,
-
-                    timestamp: if self.navigation_filter == NavigationFilter::All {
-                        channel.sort_timestamp()
-                    } else {
-                        channel.recent_activity_timestamp()
-                    },
-                    badge: self.state.unread_for(&channel.id).and_then(|unread| {
-                        unread_badge(unread, direct, channel.channel_type == "D")
-                    }),
-                    muted: self.state.is_channel_muted(&channel.id),
-                    selected: self.state.thread.selected_thread.is_none()
-                        && self.state.selected_channel.as_deref() == Some(channel.id.as_str()),
-                    target: ConversationTarget::Channel { direct },
-                }
-            })
-            .collect::<Vec<_>>();
-
-        rows.extend(self.state.threads.threads.iter().map(|thread| {
-            let channel = self.state.channel_label(&thread.post.channel_id);
-
-            let prompt = message_preview(preview::summary(&thread.post));
-            let title = if prompt.is_empty() {
-                if channel.is_empty() {
-                    "Untitled".to_owned()
-                } else {
-                    channel.to_owned()
-                }
-            } else {
-                prompt
-            };
-            let subtitle = ConversationSubtitle {
-                author: thread.post.username.to_string(),
-                text: String::new(),
-            };
-            ConversationRow {
-                id: thread.id.clone(),
-                avatar: crate::avatar::text(&thread.post.username),
-                avatar_user_id: None,
-                title,
-                subtitle,
-                timestamp: thread.last_reply_at.max(thread.post.create_at),
-                badge: thread_badge(
-                    thread,
-                    self.state.is_thread_unread_visible(thread),
-                    self.state.is_one_to_one_channel(&thread.post.channel_id),
-                ),
-                muted: false,
-                selected: self.state.thread.selected_thread.as_deref() == Some(thread.id.as_str()),
-                target: ConversationTarget::Thread(thread.id.clone()),
-            }
-        }));
-        rows.sort_by_key(|row| std::cmp::Reverse(row.timestamp));
-        rows
+        build_conversation_rows(&self.state, &self.previews)
     }
 
     fn record_navigation_width(&mut self, width: f32, window_width: f32, user_resized: bool) {
@@ -879,6 +784,96 @@ impl App {
         }
         self.last_window_width = window_width;
     }
+}
+
+fn build_conversation_rows(
+    state: &crate::state::AppState,
+    previews: &crate::preview::PreviewCache,
+) -> Vec<ConversationRow> {
+    let mut rows = state
+        .channels
+        .iter()
+        .map(|channel| (channel, false))
+        .chain(state.direct_channels.iter().map(|channel| (channel, true)))
+        .map(|(channel, direct)| {
+            let title = state.channel_label(&channel.id).to_owned();
+            let preview = previews.get(&channel.id);
+            let subtitle = preview
+                .map(|preview| {
+                    let author = if preview.user_id == state.current_user_id().unwrap_or("") {
+                        "You".to_owned()
+                    } else {
+                        preview.username.clone()
+                    };
+                    ConversationSubtitle {
+                        author,
+                        text: message_preview(&preview.message),
+                    }
+                })
+                .filter(|subtitle| !subtitle.is_empty())
+                .unwrap_or_else(|| ConversationSubtitle {
+                    text: match channel.channel_type.as_str() {
+                        "D" => "Direct message".to_owned(),
+                        "G" => "Group chat".to_owned(),
+                        _ => "Channel".to_owned(),
+                    },
+                    ..ConversationSubtitle::default()
+                });
+            let avatar_user_id = direct_avatar_user_id(channel, state.current_user_id());
+            ConversationRow {
+                id: channel.id.clone(),
+                avatar: crate::avatar::text(&title),
+                avatar_user_id,
+                title,
+                subtitle,
+                timestamp: channel.root_activity_timestamp(),
+                badge: state
+                    .unread_for(&channel.id)
+                    .and_then(|unread| unread_badge(unread, channel.channel_type == "D")),
+                muted: state.is_channel_muted(&channel.id),
+                selected: state.thread.selected_thread.is_none()
+                    && state.selected_channel.as_deref() == Some(channel.id.as_str()),
+                target: ConversationTarget::Channel { direct },
+            }
+        })
+        .collect::<Vec<_>>();
+
+    rows.extend(state.threads.threads.iter().map(|thread| {
+        let channel = state.channel_label(&thread.post.channel_id);
+
+        let prompt = message_preview(preview::summary(&thread.post));
+        let title = if prompt.is_empty() {
+            if channel.is_empty() {
+                "Untitled".to_owned()
+            } else {
+                channel.to_owned()
+            }
+        } else {
+            prompt
+        };
+        let subtitle = ConversationSubtitle {
+            author: thread.post.username.to_string(),
+            text: String::new(),
+        };
+        ConversationRow {
+            id: thread.id.clone(),
+            avatar: crate::avatar::text(&thread.post.username),
+            avatar_user_id: None,
+            title,
+            subtitle,
+            timestamp: thread.last_reply_at.max(thread.post.create_at),
+            badge: thread_badge(
+                thread,
+                state.is_thread_unread_visible(thread),
+                state.is_one_to_one_channel(&thread.post.channel_id),
+            ),
+            muted: false,
+            selected: state.thread.selected_thread.as_deref() == Some(thread.id.as_str()),
+            target: ConversationTarget::Thread(thread.id.clone()),
+        }
+    }));
+    rows.sort_by_cached_key(|row| (std::cmp::Reverse(row.timestamp), row.title.to_lowercase()));
+    rows
 }
 
 fn create_chat_menu(ctx: &egui::Context, menu: &mut NavigationMenu) -> CreateMenuResult {
@@ -1098,9 +1093,7 @@ fn unread_filter_matches(
     thread_unread: bool,
 ) -> bool {
     match row.target {
-        ConversationTarget::Channel { direct } => {
-            channel_unread.is_some_and(|unread| unread.is_unread_for(direct))
-        }
+        ConversationTarget::Channel { .. } => channel_unread.is_some_and(ChannelUnread::is_unread),
         ConversationTarget::Thread(_) => thread_unread,
     }
 }
@@ -1234,16 +1227,8 @@ fn message_preview(message: &str) -> String {
     preview::first_line(message, 160)
 }
 
-fn unread_badge(
-    unread: ChannelUnread,
-    include_replies: bool,
-    personal: bool,
-) -> Option<ConversationBadge> {
-    unread_badge_parts(
-        unread.mention_count,
-        unread.is_unread_for(include_replies),
-        personal,
-    )
+fn unread_badge(unread: ChannelUnread, personal: bool) -> Option<ConversationBadge> {
+    unread_badge_parts(unread.mention_count, unread.is_unread(), personal)
 }
 
 fn panel_percent(width: f32, window_width: f32) -> Option<f32> {

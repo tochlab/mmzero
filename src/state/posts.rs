@@ -7,11 +7,7 @@ impl AppState {
             has_older,
         } = page;
 
-        let newest_post = newest_post_at(&refreshed).filter(|timestamp| {
-            refreshed
-                .iter()
-                .any(|post| post.root_id.is_empty() && post.create_at == *timestamp)
-        });
+        let newest_post = newest_root_post_at(&refreshed);
         let newest_post_id = refreshed
             .iter()
             .filter(|post| post.root_id.is_empty())
@@ -79,7 +75,7 @@ impl AppState {
             let newest_loaded_post_still_exists =
                 self.posts.posts.iter().any(|post| post.id == post_id);
             if newest_loaded_post_still_exists {
-                self.set_channel_latest_post_time(channel_id, Some(timestamp));
+                self.set_channel_latest_root_post_time(channel_id, Some(timestamp));
             }
         }
     }
@@ -146,7 +142,6 @@ impl AppState {
         }
         if let Some(entry) = self.unread.unread.get_mut(channel_id) {
             entry.msg_count = entry.msg_count.saturating_sub(system as i64);
-            entry.all_msg_count = entry.all_msg_count.saturating_sub(system as i64);
         }
     }
 
@@ -177,18 +172,17 @@ impl AppState {
                 self.insert_root_post(post);
             }
         }
+        if !edited && !is_root {
+            self.note_thread_reply_activity(&root_id, create_at);
+        }
         let is_new_post = if edited {
             false
         } else {
             self.note_channel_activity(&channel_id, create_at, is_root)
         };
 
-        if !edited && !is_own && is_new_post && !is_membership_system_post {
-            if is_root {
-                self.note_unread_post(&channel_id, active_channel);
-            } else if self.is_direct_channel(&channel_id) {
-                self.note_direct_reply_unread(&channel_id, &root_id);
-            }
+        if !edited && !is_own && is_new_post && !is_membership_system_post && is_root {
+            self.note_unread_post(&channel_id, active_channel);
         }
     }
 
@@ -231,13 +225,15 @@ impl AppState {
     pub(crate) fn apply_own_post(&mut self, post: Post) {
         let channel_id = post.channel_id.clone();
         let create_at = post.create_at;
-        let is_root = post.root_id.is_empty();
+        let root_id = post.root_id.clone();
+        let is_root = root_id.is_empty();
         if !is_root {
             if self.selected_channel.as_deref() == Some(channel_id.as_str())
-                && self.thread.selected_thread.as_deref() == Some(post.root_id.as_str())
+                && self.thread.selected_thread.as_deref() == Some(root_id.as_str())
             {
                 self.insert_reply(post);
             }
+            self.note_thread_reply_activity(&root_id, create_at);
         } else if self.selected_channel.as_deref() == Some(channel_id.as_str())
             && self.posts.latest_loaded
         {
@@ -247,8 +243,24 @@ impl AppState {
         self.note_channel_activity(&channel_id, create_at, is_root);
     }
 
+    fn note_thread_reply_activity(&mut self, root_id: &str, create_at: i64) {
+        if self.thread.selected_thread.as_deref() == Some(root_id) {
+            self.thread.thread_last_reply_at = self.thread.thread_last_reply_at.max(create_at);
+        }
+        if let Some(thread) = self
+            .threads
+            .threads
+            .iter_mut()
+            .find(|thread| thread.id == root_id)
+        {
+            thread.last_reply_at = thread.last_reply_at.max(create_at);
+        }
+    }
+
     fn note_channel_activity(&mut self, channel_id: &str, create_at: i64, is_root: bool) -> bool {
-        let direct = self.is_direct_channel(channel_id);
+        if !is_root {
+            return false;
+        }
         let mut is_new_post = false;
         let mut order_changed = false;
         if let Some(channel) = self
@@ -257,15 +269,13 @@ impl AppState {
             .chain(self.direct_channels.iter_mut())
             .find(|channel| channel.id == channel_id)
         {
-            is_new_post = create_at > channel.last_post_at.max(channel.latest_post_at);
-            if is_root || direct {
-                let previous_sort_time = channel.recent_activity_timestamp();
-                channel.last_post_at = channel.last_post_at.max(create_at);
-                if create_at > channel.latest_post_at {
-                    channel.latest_post_at = create_at;
-                }
-                order_changed = previous_sort_time != channel.recent_activity_timestamp();
+            let previous_sort_time = channel.root_activity_timestamp();
+            is_new_post = create_at > previous_sort_time;
+            channel.last_post_at = channel.last_post_at.max(create_at);
+            if create_at > channel.latest_root_post_at {
+                channel.latest_root_post_at = create_at;
             }
+            order_changed = previous_sort_time != channel.root_activity_timestamp();
         }
         if order_changed {
             self.resort_channels();
