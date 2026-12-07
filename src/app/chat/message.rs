@@ -99,10 +99,7 @@ fn message_card_view(
                                     author.to_owned(),
                                 ));
                             }
-                            ui.small(display::format_timestamp_local(post.create_at))
-                                .on_hover_ui(|ui| {
-                                    ui.label(display::format_full_local(post.create_at));
-                                });
+                            ui.small(display::format_full_local(post.create_at));
                             if post.edit_at > 0 {
                                 ui.small("(edited)").on_hover_ui(|ui| {
                                     ui.label(format!(
