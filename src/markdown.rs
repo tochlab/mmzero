@@ -522,6 +522,54 @@ mod tests {
         prepare_message(text, &CustomEmojiState::default())
     }
 
+    #[test]
+    fn strikethrough_markup_is_rendered_with_a_struck_text_section() {
+        let ctx = egui::Context::default();
+        let mut cache = MarkdownCache::default();
+        let custom = CustomEmojiState::default();
+        let mut struck = false;
+        fn collect(shape: &egui::epaint::Shape, struck: &mut bool) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    if text
+                        .galley
+                        .job
+                        .sections
+                        .iter()
+                        .any(|section| section.format.strikethrough != egui::Stroke::NONE)
+                    {
+                        *struck = true;
+                    }
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, struck);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let output = ctx.run_test_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = cache.render(ui, "~~hello~~", &custom);
+            },
+        );
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut struck);
+        }
+        assert!(
+            struck,
+            "the strikethrough text was rendered without a stroke"
+        );
+    }
+
     fn text_shape_colors(
         output: &egui::FullOutput,
     ) -> Vec<(String, egui::Color32, Option<egui::Color32>)> {

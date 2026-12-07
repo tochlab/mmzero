@@ -1118,6 +1118,7 @@ impl App {
         self.overlays.settings_open = false;
         self.overlays.about_open = false;
         self.overlays.thread_menu = None;
+        self.overlays.composer_menu = None;
         self.overlays.conversation_menu = None;
         self.overlays.navigation_menu = None;
         self.overlays.create_chat = None;

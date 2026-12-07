@@ -125,6 +125,7 @@ impl App {
     fn close_transient_menus(&mut self) {
         self.overlays.profile_card = None;
         self.overlays.thread_menu = None;
+        self.overlays.composer_menu = None;
         self.overlays.conversation_menu = None;
         self.overlays.navigation_menu = None;
         self.close_create_chat();

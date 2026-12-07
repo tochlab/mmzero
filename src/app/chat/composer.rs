@@ -47,11 +47,15 @@ impl App {
         };
         self.prepare_mention_channel(mention_channel.as_deref());
         let modal_open = self.has_modal();
+        let secondary_click = (!modal_open)
+            .then(|| context_secondary_click(&ctx))
+            .flatten();
         let mut send = false;
         let mut attach = false;
         let mut mention_active = false;
         let mut remove_files = Vec::new();
         let mut edit_outcome = EditComposerOutcome::default();
+        let mut row_outcome = None;
         egui::Panel::bottom(ui::COMPOSER_PANEL_ID)
             .default_size(ui::composer_panel_height(&ctx))
             .show(ui, |ui| {
@@ -87,15 +91,36 @@ impl App {
                                         loading: self.mention_loading,
                                         error: self.mention_error.as_deref(),
                                         request_focus,
+                                        secondary_click,
                                     },
                                 );
                                 send = outcome.send;
                                 attach = outcome.attach;
                                 mention_active = outcome.mention_active;
+                                row_outcome = Some(outcome);
                             }
                         });
                 });
             });
+        if !editing
+            && !modal_open
+            && let Some(outcome) = row_outcome
+        {
+            let draft = if in_thread {
+                &mut self.state.thread.thread_draft
+            } else {
+                &mut self.state.draft
+            };
+            show_composer_context_menu(
+                &mut self.overlays.composer_menu,
+                &ctx,
+                outcome.editor_id,
+                composer_key.as_deref(),
+                outcome.editor_rect,
+                outcome.secondary_click,
+                draft,
+            );
+        }
         if editing {
             if ui::keyboard_available(ui) {
                 let escaped = ctx
@@ -185,4 +210,155 @@ impl App {
             .as_deref()
             .map(channel_composer_key)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn context_menu_item_rect(ctx: &egui::Context, name: &str) -> Option<egui::Rect> {
+    ctx.data(|data| data.get_temp(egui::Id::unique(("composer-context-menu-item", name))))
+}
+
+#[cfg(test)]
+fn remember_menu_item(ctx: &egui::Context, name: &str, response: &egui::Response) {
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique(("composer-context-menu-item", name)),
+            response.rect,
+        );
+    });
+}
+
+#[cfg(not(test))]
+fn remember_menu_item(_ctx: &egui::Context, _name: &str, _response: &egui::Response) {}
+
+pub(crate) struct ComposerMenu {
+    editor_id: egui::Id,
+    composer_key: Option<String>,
+    pos: egui::Pos2,
+    fresh: bool,
+    selection: Option<(std::ops::Range<usize>, String)>,
+}
+
+#[derive(Clone, Copy)]
+enum ComposerMenuAction {
+    Cut,
+    Copy,
+    Paste,
+    Format(ui::ComposerFormat),
+}
+
+pub(crate) fn show_composer_context_menu(
+    menu: &mut Option<ComposerMenu>,
+    ctx: &egui::Context,
+    editor_id: egui::Id,
+    composer_key: Option<&str>,
+    editor_rect: egui::Rect,
+    click: Option<egui::Pos2>,
+    draft: &mut String,
+) {
+    let key = composer_key.map(str::to_owned);
+    if let Some(pos) = click.filter(|pos| editor_rect.contains(*pos)) {
+        let selection = ui::text_edit_selection(ctx, editor_id)
+            .map(|range| (range.clone(), ui::text_in_char_range(draft, range)));
+        *menu = Some(ComposerMenu {
+            editor_id,
+            composer_key: key.clone(),
+            pos,
+            fresh: true,
+            selection,
+        });
+    }
+    if menu
+        .as_ref()
+        .is_some_and(|menu| menu.editor_id != editor_id || menu.composer_key != key)
+    {
+        *menu = None;
+    }
+    let Some(open) = menu.as_mut() else {
+        return;
+    };
+    let selection = open.selection.as_ref().and_then(|(range, text)| {
+        (ui::text_in_char_range(draft, range.clone()) == *text).then_some(range.clone())
+    });
+    let has_selection = selection.is_some();
+    let format_available = ui::selection_has_formattable_text(draft, selection.clone());
+    let mut action = None;
+    let rect = show_context_menu(ctx, "composer-context-menu", open.pos, [180.0, 0.0], |ui| {
+        ui.set_min_width(180.0);
+        let cut = ui.add_enabled(has_selection, egui::Button::new("Cut"));
+        remember_menu_item(ui.ctx(), "cut", &cut);
+        if cut.clicked() {
+            action = Some(ComposerMenuAction::Cut);
+        }
+        let copy = ui.add_enabled(has_selection, egui::Button::new("Copy"));
+        remember_menu_item(ui.ctx(), "copy", &copy);
+        if copy.clicked() {
+            action = Some(ComposerMenuAction::Copy);
+        }
+        let paste = ui.button("Paste");
+        remember_menu_item(ui.ctx(), "paste", &paste);
+        if paste.clicked() {
+            action = Some(ComposerMenuAction::Paste);
+        }
+        ui.separator();
+        ui.add_enabled_ui(format_available, |ui| {
+            let formatting = ui.menu_button("Formatting", |ui| {
+                for (name, label, format) in [
+                    ("bold", "Bold", ui::ComposerFormat::Bold),
+                    ("italic", "Italic", ui::ComposerFormat::Italic),
+                    (
+                        "strikethrough",
+                        "Strikethrough",
+                        ui::ComposerFormat::Strikethrough,
+                    ),
+                    ("heading", "Heading", ui::ComposerFormat::Heading),
+                    ("code", "Code", ui::ComposerFormat::Code),
+                    ("quote", "Quote", ui::ComposerFormat::Quote),
+                ] {
+                    let item = ui.button(label);
+                    remember_menu_item(ui.ctx(), name, &item);
+                    if item.clicked() {
+                        action = Some(ComposerMenuAction::Format(format));
+                    }
+                }
+            });
+            remember_menu_item(ui.ctx(), "formatting", &formatting.response);
+        });
+    });
+    let dismissed = context_menu_dismissed(ctx, rect, open.fresh);
+    open.fresh = false;
+    if let Some(action) = action {
+        *menu = None;
+        match action {
+            ComposerMenuAction::Copy => {
+                if let Some(range) = selection {
+                    ctx.copy_text(ui::text_in_char_range(draft, range));
+                }
+            }
+            ComposerMenuAction::Cut => {
+                if let Some(range) = selection {
+                    ctx.copy_text(ui::text_in_char_range(draft, range.clone()));
+                    let caret = ui::delete_char_range(draft, range);
+                    ui::set_text_selection(ctx, editor_id, caret..caret);
+                }
+            }
+            ComposerMenuAction::Paste => {
+                if let Some(range) = selection.clone() {
+                    ui::set_text_selection(ctx, editor_id, range);
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            ComposerMenuAction::Format(format) => {
+                if let Some(range) = selection
+                    && let Some(selected) = ui::apply_composer_format(draft, range, format)
+                {
+                    ui::set_text_selection(ctx, editor_id, selected);
+                }
+            }
+        }
+        ctx.request_repaint();
+    } else if dismissed {
+        *menu = None;
+        return;
+    }
+    ctx.memory_mut(|memory| memory.request_focus(editor_id));
 }

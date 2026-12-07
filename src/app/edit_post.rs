@@ -51,6 +51,7 @@ impl App {
             focus: true,
         });
         self.overlays.thread_menu = None;
+        self.overlays.composer_menu = None;
         self.mention_input = ui::MentionInputState::default();
         ui::clear_text_edit_state(&self.events.ctx, ui::edit_post_input_id());
         self.prepare_mention_channel(Some(&channel_id));
@@ -91,6 +92,9 @@ impl App {
         let mention_users = self.mention_users.as_deref().unwrap_or_default();
         let mention_loading = self.mention_loading;
         let mention_error = self.mention_error.as_deref();
+        let secondary_click = (!pending)
+            .then(|| super::chat::context_secondary_click(ui.ctx()))
+            .flatten();
         let row = ui
             .add_enabled_ui(!pending, |ui| {
                 ui::composer_row_with_mentions(
@@ -109,10 +113,22 @@ impl App {
                         loading: mention_loading,
                         error: mention_error,
                         request_focus,
+                        secondary_click,
                     },
                 )
             })
             .inner;
+        if !pending {
+            super::chat::show_composer_context_menu(
+                &mut self.overlays.composer_menu,
+                ui.ctx(),
+                row.editor_id,
+                None,
+                row.editor_rect,
+                row.secondary_click,
+                &mut edit.draft,
+            );
+        }
         outcome.save = row.send;
         outcome.mention_active = row.mention_active;
         if edit.focus
@@ -140,6 +156,7 @@ impl App {
         let message = edit.draft.clone();
         edit.pending = true;
         edit.error = None;
+        self.overlays.composer_menu = None;
         let events = self.sender();
         self.spawn_task(TaskKind::EditPost, async move {
             let result = api.patch_post(&post_id, &message).await;
@@ -217,6 +234,7 @@ impl App {
         if self.edit_post.take().is_none() {
             return;
         }
+        self.overlays.composer_menu = None;
         self.mention_input = ui::MentionInputState::default();
         ui::clear_text_edit_state(&self.events.ctx, ui::edit_post_input_id());
         self.focus_composer = true;

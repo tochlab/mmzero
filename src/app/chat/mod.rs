@@ -28,6 +28,7 @@ mod message;
 mod pinned;
 mod profile;
 
+pub(crate) use self::composer::{ComposerMenu, show_composer_context_menu};
 use self::menu::thread_context_menu;
 use self::message::{
     CardCaches, CardContext, draw_focus_border, draw_or_cull_card, message_card,

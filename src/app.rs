@@ -63,6 +63,7 @@ struct RequestIds {
 struct Overlays {
     profile_card: Option<chat::ProfileCardState>,
     thread_menu: Option<ThreadMenu>,
+    composer_menu: Option<chat::ComposerMenu>,
     conversation_menu: Option<ConversationMenu>,
     navigation_menu: Option<NavigationMenu>,
     create_chat: Option<CreateChat>,
@@ -301,6 +302,7 @@ impl App {
         if self.state.api.is_none() {
             self.show_login_menu_bar(ui);
             self.overlays.thread_menu = None;
+            self.overlays.composer_menu = None;
             self.overlays.conversation_menu = None;
             self.overlays.navigation_menu = None;
             self.overlays.create_chat = None;

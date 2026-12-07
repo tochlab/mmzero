@@ -424,15 +424,34 @@ impl Runner {
             return;
         };
         let mut info = std::mem::take(&mut self.viewport_info);
-        let mut _actions = Vec::new();
+        let mut actions = Vec::new();
         egui_winit::process_viewport_commands(
             &self.ctx,
             &mut info,
             forward,
             &window.window,
-            &mut _actions,
+            &mut actions,
         );
         self.viewport_info = info;
+        let mut pasted = false;
+        for action in actions {
+            if let egui_winit::ActionRequested::Paste = action
+                && let Some(text) = window.egui.clipboard_text()
+            {
+                let text = text.replace("\r\n", "\n");
+                if !text.is_empty() {
+                    window
+                        .egui
+                        .egui_input_mut()
+                        .events
+                        .push(egui::Event::Paste(text));
+                }
+                pasted = true;
+            }
+        }
+        if pasted {
+            self.schedule_repaint(Instant::now());
+        }
     }
 
     fn run_logic(&mut self, event_loop: &ActiveEventLoop) {

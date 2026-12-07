@@ -2064,3 +2064,126 @@ fn clicking_a_member_row_targets_the_profile_card() {
         clicked.1
     );
 }
+
+mod composer_menu_tests {
+    use super::*;
+
+    const EDITOR_ID: &str = ui::COMPOSER_INPUT_ID;
+
+    fn pointer(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            pointer(pos, egui::PointerButton::Primary, true),
+            pointer(pos, egui::PointerButton::Primary, false),
+        ]
+    }
+
+    fn frame(
+        ctx: &egui::Context,
+        draft: &mut String,
+        events: Vec<egui::Event>,
+        menu: &mut Option<ComposerMenu>,
+        editor_rect: &mut egui::Rect,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_test_ui(input, |ui| {
+            let context = ui.ctx().clone();
+            let click = context_secondary_click(&context);
+            let mut mention = ui::MentionInputState::default();
+            let outcome = ui::composer_row_with_mentions(
+                ui,
+                ui::ComposerRow {
+                    draft: &mut *draft,
+                    mention_state: &mut mention,
+                    hint: "Write…",
+                    send_label: "Send",
+                    send_enabled: true,
+                    attach_enabled: false,
+                    show_attach: true,
+                    editor_id: None,
+                    send_shortcut: crate::settings::SendShortcut::CtrlEnter,
+                    users: &[],
+                    loading: false,
+                    error: None,
+                    request_focus: false,
+                    secondary_click: click,
+                },
+            );
+            *editor_rect = outcome.editor_rect;
+            show_composer_context_menu(
+                menu,
+                &context,
+                outcome.editor_id,
+                None,
+                outcome.editor_rect,
+                outcome.secondary_click,
+                draft,
+            );
+        });
+    }
+
+    #[test]
+    fn strikethrough_menu_item_wraps_the_selection() {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(SelectionCapture::new());
+        let mut menu = None;
+        let mut draft = "hello world".to_owned();
+        let mut editor_rect = egui::Rect::NOTHING;
+
+        frame(&ctx, &mut draft, Vec::new(), &mut menu, &mut editor_rect);
+        let editor_id = egui::Id::unique(EDITOR_ID);
+        ctx.memory_mut(|memory| memory.request_focus(editor_id));
+        ui::set_text_selection(&ctx, editor_id, 0..draft.chars().count());
+
+        let pos = editor_rect.center();
+        frame(
+            &ctx,
+            &mut draft,
+            vec![
+                pointer(pos, egui::PointerButton::Secondary, true),
+                pointer(pos, egui::PointerButton::Secondary, false),
+            ],
+            &mut menu,
+            &mut editor_rect,
+        );
+        assert!(menu.is_some(), "the right click did not open the menu");
+
+        let formatting = super::composer::context_menu_item_rect(&ctx, "formatting")
+            .expect("the Formatting item must exist");
+        frame(
+            &ctx,
+            &mut draft,
+            click(formatting.center()),
+            &mut menu,
+            &mut editor_rect,
+        );
+
+        frame(&ctx, &mut draft, Vec::new(), &mut menu, &mut editor_rect);
+        let strikethrough = super::composer::context_menu_item_rect(&ctx, "strikethrough")
+            .expect("the Strikethrough item must exist");
+        frame(
+            &ctx,
+            &mut draft,
+            click(strikethrough.center()),
+            &mut menu,
+            &mut editor_rect,
+        );
+        assert_eq!(draft, "~~hello world~~");
+    }
+}

@@ -261,6 +261,7 @@ pub fn composer_row_with_attach(
             loading: false,
             error: None,
             request_focus: false,
+            secondary_click: None,
         },
     );
     (outcome.send, outcome.attach)
@@ -286,13 +287,17 @@ pub struct ComposerRow<'a> {
     pub loading: bool,
     pub error: Option<&'a str>,
     pub request_focus: bool,
+    pub secondary_click: Option<egui::Pos2>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct ComposerOutcome {
     pub send: bool,
     pub attach: bool,
     pub mention_active: bool,
+    pub editor_id: egui::Id,
+    pub editor_rect: egui::Rect,
+    pub secondary_click: Option<egui::Pos2>,
     #[cfg(test)]
     pub input_height: f32,
 }
@@ -312,10 +317,14 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
         loading,
         error,
         request_focus,
+        secondary_click,
     } = row;
     let mut send_pressed = false;
     let mut attach_pressed = false;
     let mut mention_active = false;
+    let mut editor_click = None;
+    let mut editor_rect = egui::Rect::NOTHING;
+    let editor_id = editor_id.unwrap_or_else(composer_input_id);
     #[cfg(test)]
     let mut input_height = 0.0;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -328,7 +337,6 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
         if show_attach {
             attach_pressed = composer_control(ui, |ui| attach_button(ui, attach_enabled)).clicked();
         }
-        let editor_id = editor_id.unwrap_or_else(composer_input_id);
         if keyboard_available(ui) {
             handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
         }
@@ -376,16 +384,36 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
             && ui
                 .ctx()
                 .input_mut(|input| consume_send_key(input, send_shortcut));
-        let response = ui.add(
-            egui::TextEdit::multiline(draft)
-                .id(editor_id)
-                .desired_rows(2)
-                .desired_width(ui.available_width())
-                .min_size(egui::vec2(0.0, COMPOSER_INPUT_HEIGHT))
-                .hint_text(hint),
-        );
+        let output = egui::TextEdit::multiline(draft)
+            .id(editor_id)
+            .desired_rows(2)
+            .desired_width(ui.available_width())
+            .min_size(egui::vec2(0.0, COMPOSER_INPUT_HEIGHT))
+            .hint_text(hint)
+            .show(ui);
+        let response = output.response.response;
+        editor_rect = response.rect;
         if request_focus {
             response.request_focus();
+        }
+        if let Some(click) = secondary_click.filter(|pos| response.rect.contains(*pos)) {
+            let cursor = output.galley.cursor_from_pos(click - output.galley_pos);
+            let keep_selection = output.state.cursor.char_range().is_some_and(|range| {
+                let [start, end] = range.sorted_cursors();
+                start.index.0 < end.index.0
+                    && start.index.0 <= cursor.index.0
+                    && cursor.index.0 <= end.index.0
+            });
+            if !keep_selection {
+                let mut state = output.state.clone();
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+                state.store(ui.ctx(), editor_id);
+            }
+            ui.ctx()
+                .memory_mut(|memory| memory.request_focus(editor_id));
+            editor_click = Some(click);
         }
         if let Some(active) = mention_query(ui.ctx(), editor_id, draft)
             .filter(|_| response.has_focus() && keyboard_available(ui))
@@ -460,6 +488,9 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
         send: send_pressed,
         attach: attach_pressed,
         mention_active,
+        editor_id,
+        editor_rect,
+        secondary_click: editor_click,
         #[cfg(test)]
         input_height,
     }
@@ -775,6 +806,325 @@ fn byte_index_at_char(text: &str, char_index: usize) -> usize {
         .map_or(text.len(), |(byte_index, _)| byte_index)
 }
 
+pub(crate) fn text_edit_selection(
+    ctx: &egui::Context,
+    id: egui::Id,
+) -> Option<std::ops::Range<usize>> {
+    let state = egui::TextEdit::load_state(ctx, id)?;
+    let [start, end] = state.cursor.char_range()?.sorted_cursors();
+    (start.index.0 < end.index.0).then_some(start.index.0..end.index.0)
+}
+
+pub(crate) fn text_in_char_range(text: &str, range: std::ops::Range<usize>) -> String {
+    let count = text.chars().count();
+    let start = range.start.min(count);
+    let end = range.end.min(count).max(start);
+    text.chars().skip(start).take(end - start).collect()
+}
+
+pub(crate) fn selection_has_formattable_text(
+    text: &str,
+    selection: Option<std::ops::Range<usize>>,
+) -> bool {
+    selection.is_some_and(|range| !text_in_char_range(text, range).trim().is_empty())
+}
+
+pub(crate) fn delete_char_range(text: &mut String, range: std::ops::Range<usize>) -> usize {
+    let count = text.chars().count();
+    let start = range.start.min(count);
+    let end = range.end.min(count).max(start);
+    let byte_start = byte_index_at_char(text, start);
+    let byte_end = byte_index_at_char(text, end);
+    text.replace_range(byte_start..byte_end, "");
+    start
+}
+
+pub(crate) fn set_text_selection(ctx: &egui::Context, id: egui::Id, range: std::ops::Range<usize>) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(range.start),
+            egui::text::CCursor::new(range.end),
+        )));
+    state.store(ctx, id);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComposerFormat {
+    Bold,
+    Italic,
+    Strikethrough,
+    Heading,
+    Code,
+    Quote,
+}
+
+const BOLD_MARKER: [char; 2] = ['*', '*'];
+const ITALIC_MARKER: [char; 1] = ['*'];
+const STRIKETHROUGH_MARKER: [char; 2] = ['~', '~'];
+const CODE_MARKER: [char; 1] = ['`'];
+const HEADING_PREFIX: [char; 4] = ['#', '#', '#', ' '];
+const QUOTE_PREFIX: [char; 2] = ['>', ' '];
+
+pub(crate) fn apply_composer_format(
+    text: &mut String,
+    selection: std::ops::Range<usize>,
+    format: ComposerFormat,
+) -> Option<std::ops::Range<usize>> {
+    let count = text.chars().count();
+    let start = selection.start.min(count);
+    let end = selection.end.min(count);
+    if start >= end {
+        return None;
+    }
+    let mut characters: Vec<char> = text.chars().collect();
+    if characters[start..end]
+        .iter()
+        .all(|character| character.is_whitespace())
+    {
+        return None;
+    }
+    let result = match format {
+        ComposerFormat::Bold => toggle_inline(&mut characters, start, end, &BOLD_MARKER),
+        ComposerFormat::Italic => toggle_inline(&mut characters, start, end, &ITALIC_MARKER),
+        ComposerFormat::Strikethrough => {
+            toggle_inline(&mut characters, start, end, &STRIKETHROUGH_MARKER)
+        }
+        ComposerFormat::Heading => toggle_line_prefix(&mut characters, start, end, &HEADING_PREFIX),
+        ComposerFormat::Quote => toggle_line_prefix(&mut characters, start, end, &QUOTE_PREFIX),
+        ComposerFormat::Code => {
+            if characters[start..end].contains(&'\n') {
+                toggle_code_block(&mut characters, start, end)
+            } else {
+                toggle_inline(&mut characters, start, end, &CODE_MARKER)
+            }
+        }
+    }?;
+    *text = characters.into_iter().collect();
+    Some(result)
+}
+
+fn inline_marker_present(core: &[char], marker: &[char]) -> bool {
+    let Some(&unit) = marker.first() else {
+        return false;
+    };
+    if marker.iter().any(|&character| character != unit) {
+        return false;
+    }
+    let leading = core
+        .iter()
+        .take_while(|&&character| character == unit)
+        .count();
+    let trailing = core
+        .iter()
+        .rev()
+        .take_while(|&&character| character == unit)
+        .count();
+    if marker.len() == 1 && unit == '*' {
+        leading % 2 == 1 && trailing % 2 == 1
+    } else {
+        leading >= marker.len() && trailing >= marker.len()
+    }
+}
+
+fn toggle_inline(
+    characters: &mut Vec<char>,
+    mut start: usize,
+    mut end: usize,
+    marker: &[char],
+) -> Option<std::ops::Range<usize>> {
+    let len = marker.len();
+    if len == 0 || start >= end {
+        return None;
+    }
+    let unit = marker[0];
+    if marker.iter().all(|&character| character == unit) {
+        let mut left = start;
+        while left > 0 && characters[left - 1] == unit {
+            left -= 1;
+        }
+        let mut right = end;
+        while right < characters.len() && characters[right] == unit {
+            right += 1;
+        }
+        if left < start && right > end {
+            start = left;
+            end = right;
+        }
+    }
+    let mut segments = Vec::new();
+    let mut line_start = start;
+    while line_start < end {
+        let line_end = (line_start..end)
+            .find(|&index| characters[index] == '\n')
+            .unwrap_or(end);
+        let leading = characters[line_start..line_end]
+            .iter()
+            .take_while(|character| character.is_whitespace())
+            .count();
+        let trailing = characters[line_start..line_end]
+            .iter()
+            .rev()
+            .take_while(|character| character.is_whitespace())
+            .count();
+        let core_start = line_start + leading;
+        let core_end = line_end.saturating_sub(trailing).max(core_start);
+        segments.push((line_start, line_end, core_start, core_end));
+        if line_end < end {
+            line_start = line_end + 1;
+        } else {
+            line_start = end;
+        }
+    }
+    let wrapped: Vec<bool> = segments
+        .iter()
+        .filter(|(_, _, core_start, core_end)| core_start < core_end)
+        .map(|(_, _, core_start, core_end)| {
+            inline_marker_present(&characters[*core_start..*core_end], marker)
+        })
+        .collect();
+    let unwrap = !wrapped.is_empty() && wrapped.iter().all(|&present| present);
+    let mut formatted = Vec::with_capacity(end - start + 2 * len);
+    for (line_start, line_end, core_start, core_end) in segments {
+        formatted.extend_from_slice(&characters[line_start..core_start]);
+        if core_start < core_end {
+            if unwrap {
+                formatted.extend_from_slice(&characters[core_start + len..core_end - len]);
+            } else if inline_marker_present(&characters[core_start..core_end], marker) {
+                formatted.extend_from_slice(&characters[core_start..core_end]);
+            } else {
+                formatted.extend_from_slice(marker);
+                formatted.extend_from_slice(&characters[core_start..core_end]);
+                formatted.extend_from_slice(marker);
+            }
+        }
+        formatted.extend_from_slice(&characters[core_end..line_end]);
+        if line_end < end {
+            formatted.push('\n');
+        }
+    }
+    let changed = formatted.len() != end - start;
+    if !changed {
+        return None;
+    }
+    let new_end = start + formatted.len();
+    characters.splice(start..end, formatted);
+    Some(start..new_end)
+}
+
+fn toggle_code_block(
+    characters: &mut Vec<char>,
+    start: usize,
+    end: usize,
+) -> Option<std::ops::Range<usize>> {
+    let open: [char; 4] = ['`', '`', '`', '\n'];
+    let close: [char; 4] = ['\n', '`', '`', '`'];
+    if start >= open.len()
+        && end + close.len() <= characters.len()
+        && characters[start - open.len()..start] == open
+        && characters[end..end + close.len()] == close
+    {
+        characters.drain(end..end + close.len());
+        characters.drain(start - open.len()..start);
+        return Some(start - open.len()..end - open.len());
+    }
+    if end - start >= open.len() + close.len()
+        && characters[start..start + open.len()] == open
+        && characters[end - close.len()..end] == close
+    {
+        let inner_len = end - start - open.len() - close.len();
+        characters.drain(end - close.len()..end);
+        characters.drain(start..start + open.len());
+        return Some(start..start + inner_len);
+    }
+    let mut formatted = Vec::with_capacity(end - start + open.len() + close.len());
+    formatted.extend_from_slice(&open);
+    formatted.extend_from_slice(&characters[start..end]);
+    formatted.extend_from_slice(&close);
+    let inner = start + open.len();
+    let inner_end = inner + (end - start);
+    characters.splice(start..end, formatted);
+    Some(inner..inner_end)
+}
+
+fn toggle_line_prefix(
+    characters: &mut Vec<char>,
+    start: usize,
+    end: usize,
+    prefix: &[char],
+) -> Option<std::ops::Range<usize>> {
+    if prefix.is_empty() || start >= end {
+        return None;
+    }
+    let mut line_starts = vec![0];
+    for (index, &character) in characters.iter().enumerate() {
+        if character == '\n' {
+            line_starts.push(index + 1);
+        }
+    }
+    let first = line_starts
+        .iter()
+        .rev()
+        .find(|&&line| line <= start)
+        .copied()?;
+    let last = line_starts
+        .iter()
+        .rev()
+        .find(|&&line| line < end)
+        .copied()?;
+    let mut lines = Vec::new();
+    let mut last_line_end = first;
+    let mut all_prefixed = true;
+    for &line_start in line_starts
+        .iter()
+        .filter(|&&line| line >= first && line <= last)
+    {
+        let line_end = characters[line_start..]
+            .iter()
+            .position(|&character| character == '\n')
+            .map_or(characters.len(), |offset| line_start + offset);
+        last_line_end = line_end;
+        if characters[line_start..line_end]
+            .iter()
+            .all(|character| character.is_whitespace())
+        {
+            continue;
+        }
+        let has_prefix = line_start + prefix.len() <= characters.len()
+            && characters[line_start..line_start + prefix.len()] == prefix[..];
+        all_prefixed &= has_prefix;
+        lines.push((line_start, has_prefix));
+    }
+    let mut edits: Vec<(usize, usize, Vec<char>)> = Vec::new();
+    for (line_start, has_prefix) in lines {
+        if all_prefixed {
+            edits.push((line_start, prefix.len(), Vec::new()));
+        } else if !has_prefix {
+            edits.push((line_start, 0, prefix.to_vec()));
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    for (position, remove, insert) in edits.iter().rev() {
+        characters.drain(*position..*position + *remove);
+        characters.splice(*position..*position, insert.iter().copied());
+    }
+    let mut new_start = first as isize;
+    let mut new_end = last_line_end as isize;
+    for (position, remove, insert) in &edits {
+        let delta = insert.len() as isize - *remove as isize;
+        if *position <= first {
+            new_start += delta;
+        }
+        if *position <= last_line_end {
+            new_end += delta;
+        }
+    }
+    Some(new_start.max(0) as usize..new_end.max(0) as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -872,6 +1222,7 @@ mod tests {
                                             loading: false,
                                             error: None,
                                             request_focus: false,
+                                            secondary_click: None,
                                         },
                                     );
                                     input_height = outcome.input_height;
@@ -966,6 +1317,7 @@ mod tests {
                         loading: false,
                         error: None,
                         request_focus: true,
+                        secondary_click: None,
                     },
                 );
             });
@@ -1411,5 +1763,225 @@ mod tests {
             .is_some(),
             "the decoded icon must be cached in the context"
         );
+    }
+
+    fn draw_composer_with_click(
+        ctx: &egui::Context,
+        draft: &mut String,
+        click: Option<egui::Pos2>,
+    ) -> ComposerOutcome {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut outcome = None;
+        ctx.run_test_ui(input, |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(COMPOSER_INPUT_ID)));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut mention_state = MentionInputState::default();
+                outcome = Some(composer_row_with_mentions(
+                    ui,
+                    ComposerRow {
+                        draft: &mut *draft,
+                        mention_state: &mut mention_state,
+                        hint: "Write…",
+                        send_label: "Send",
+                        send_enabled: true,
+                        attach_enabled: false,
+                        show_attach: true,
+                        editor_id: None,
+                        send_shortcut: SendShortcut::CtrlEnter,
+                        users: &[],
+                        loading: false,
+                        error: None,
+                        request_focus: false,
+                        secondary_click: click,
+                    },
+                ));
+            });
+        });
+        outcome.expect("the composer row draws")
+    }
+
+    #[test]
+    fn right_click_moves_the_composer_caret_to_the_clicked_spot() {
+        let ctx = egui::Context::default();
+        let editor_id = egui::Id::unique(COMPOSER_INPUT_ID);
+        let mut draft = "hello".to_owned();
+        let first = draw_composer_with_click(&ctx, &mut draft, None);
+        set_text_selection(&ctx, editor_id, 5..5);
+
+        let click = first.editor_rect.left_top() + egui::vec2(2.0, 2.0);
+        let outcome = draw_composer_with_click(&ctx, &mut draft, Some(click));
+
+        assert_eq!(outcome.secondary_click, Some(click));
+        let state = egui::TextEdit::load_state(&ctx, editor_id).unwrap();
+        let range = state.cursor.char_range().unwrap();
+        assert_eq!(range.primary.index.0, 0);
+    }
+
+    #[test]
+    fn right_click_inside_a_selection_keeps_it() {
+        let ctx = egui::Context::default();
+        let editor_id = egui::Id::unique(COMPOSER_INPUT_ID);
+        let mut draft = "hello".to_owned();
+        let first = draw_composer_with_click(&ctx, &mut draft, None);
+        set_text_selection(&ctx, editor_id, 0..5);
+
+        let click = first.editor_rect.center();
+        draw_composer_with_click(&ctx, &mut draft, Some(click));
+
+        let state = egui::TextEdit::load_state(&ctx, editor_id).unwrap();
+        let [start, end] = state.cursor.char_range().unwrap().sorted_cursors();
+        assert!(start.index.0 < end.index.0, "the selection was cleared");
+    }
+
+    fn formatted(
+        text: &str,
+        range: std::ops::Range<usize>,
+        format: ComposerFormat,
+    ) -> Option<(String, std::ops::Range<usize>)> {
+        let mut text = text.to_owned();
+        let selection = apply_composer_format(&mut text, range, format)?;
+        Some((text, selection))
+    }
+
+    #[test]
+    fn inline_formats_wrap_and_unwrap_the_selection() {
+        for (format, wrapped) in [
+            (ComposerFormat::Bold, "**world**"),
+            (ComposerFormat::Italic, "*world*"),
+            (ComposerFormat::Strikethrough, "~~world~~"),
+        ] {
+            let (text, selection) = formatted("hello world", 6..11, format).unwrap();
+            assert_eq!(text, format!("hello {wrapped}"));
+            let (text, selection) = formatted(&text, selection, format).unwrap();
+            assert_eq!(text, "hello world");
+            assert_eq!(selection, 6..11);
+        }
+    }
+
+    #[test]
+    fn italic_nests_with_bold_instead_of_removing_it() {
+        let (text, selection) = formatted("**world**", 0..9, ComposerFormat::Italic).unwrap();
+        assert_eq!(text, "***world***");
+        let (text, selection) = formatted(&text, selection, ComposerFormat::Italic).unwrap();
+        assert_eq!(text, "**world**");
+        assert_eq!(selection, 0..9);
+
+        let (text, selection) = formatted("***world***", 0..11, ComposerFormat::Bold).unwrap();
+        assert_eq!(text, "*world*");
+        assert_eq!(selection, 0..7);
+    }
+
+    #[test]
+    fn formatting_inside_existing_markers_nests_instead_of_duplicating() {
+        let (text, _) = formatted("**world**", 2..7, ComposerFormat::Italic).unwrap();
+        assert_eq!(text, "***world***");
+
+        let (text, _) = formatted("**world**", 2..7, ComposerFormat::Bold).unwrap();
+        assert_eq!(text, "world");
+
+        let (text, _) = formatted("***world***", 3..8, ComposerFormat::Italic).unwrap();
+        assert_eq!(text, "**world**");
+    }
+
+    #[test]
+    fn formatting_normalizes_a_mixed_selection() {
+        let (text, _) = formatted("**one**\ntwo", 0..11, ComposerFormat::Bold).unwrap();
+        assert_eq!(text, "**one**\n**two**");
+
+        let (text, _) = formatted("### one\ntwo", 0..11, ComposerFormat::Heading).unwrap();
+        assert_eq!(text, "### one\n### two");
+    }
+
+    #[test]
+    fn inline_formats_wrap_each_non_empty_line_and_keep_outer_spaces() {
+        let text = "one\n  two three  \n\nfour";
+        let count = text.chars().count();
+        let (wrapped, selection) =
+            formatted(text, 0..count, ComposerFormat::Strikethrough).unwrap();
+        assert_eq!(wrapped, "~~one~~\n  ~~two three~~  \n\n~~four~~");
+        let (unwrapped, _) = formatted(&wrapped, selection, ComposerFormat::Strikethrough).unwrap();
+        assert_eq!(unwrapped, text);
+    }
+
+    #[test]
+    fn inline_formats_handle_cyrillic() {
+        let (text, selection) = formatted("привет мир", 7..10, ComposerFormat::Bold).unwrap();
+        assert_eq!(text, "привет **мир**");
+        assert_eq!(text_in_char_range(&text, selection), "**мир**");
+    }
+
+    #[test]
+    fn heading_prefixes_the_selected_lines_and_toggles_back() {
+        let (text, selection) =
+            formatted("one\ntwo\nthree", 0..7, ComposerFormat::Heading).unwrap();
+        assert_eq!(text, "### one\n### two\nthree");
+        let (text, selection) = formatted(&text, selection, ComposerFormat::Heading).unwrap();
+        assert_eq!(text, "one\ntwo\nthree");
+        assert_eq!(selection, 0..7);
+    }
+
+    #[test]
+    fn quote_prefixes_the_selected_lines_and_toggles_back() {
+        let (text, selection) = formatted("one\ntwo\nthree", 0..7, ComposerFormat::Quote).unwrap();
+        assert_eq!(text, "> one\n> two\nthree");
+        let (text, _) = formatted(&text, selection, ComposerFormat::Quote).unwrap();
+        assert_eq!(text, "one\ntwo\nthree");
+    }
+
+    #[test]
+    fn code_uses_inline_markup_for_one_line_and_a_block_for_several() {
+        let (text, selection) = formatted("hello", 0..5, ComposerFormat::Code).unwrap();
+        assert_eq!(text, "`hello`");
+        let (text, _) = formatted(&text, selection, ComposerFormat::Code).unwrap();
+        assert_eq!(text, "hello");
+
+        let (text, selection) = formatted("one\ntwo", 0..7, ComposerFormat::Code).unwrap();
+        assert_eq!(text, "```\none\ntwo\n```");
+        assert_eq!(text_in_char_range(&text, selection.clone()), "one\ntwo");
+        let (text, _) = formatted(&text, selection, ComposerFormat::Code).unwrap();
+        assert_eq!(text, "one\ntwo");
+    }
+
+    #[test]
+    fn formatting_ignores_empty_and_whitespace_only_selections() {
+        for format in [
+            ComposerFormat::Bold,
+            ComposerFormat::Italic,
+            ComposerFormat::Strikethrough,
+            ComposerFormat::Heading,
+            ComposerFormat::Code,
+            ComposerFormat::Quote,
+        ] {
+            let mut text = "hello".to_owned();
+            assert!(apply_composer_format(&mut text, 2..2, format).is_none());
+            assert_eq!(text, "hello");
+
+            let mut spaces = "hello   ".to_owned();
+            assert!(apply_composer_format(&mut spaces, 5..8, format).is_none());
+            assert_eq!(spaces, "hello   ");
+        }
+    }
+
+    #[test]
+    fn formatting_is_available_only_for_a_non_empty_selection() {
+        let text = "hello   world";
+        assert!(!selection_has_formattable_text(text, None));
+        assert!(!selection_has_formattable_text(text, Some(2..2)));
+        assert!(!selection_has_formattable_text(text, Some(5..8)));
+        assert!(selection_has_formattable_text(text, Some(8..13)));
+        assert!(selection_has_formattable_text(text, Some(0..8)));
+    }
+
+    #[test]
+    fn deleting_a_char_range_handles_unicode() {
+        let mut text = "é@фи".to_owned();
+        assert_eq!(delete_char_range(&mut text, 1..3), 1);
+        assert_eq!(text, "éи");
     }
 }
