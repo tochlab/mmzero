@@ -28,9 +28,17 @@ impl App {
             ui.add_space(10.0);
             ui.label("Send message with");
             ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut send_shortcut, SendShortcut::Enter, "Enter");
-                ui.radio_value(&mut send_shortcut, SendShortcut::CtrlEnter, "Ctrl+Enter");
-                ui.radio_value(&mut send_shortcut, SendShortcut::ShiftEnter, "Shift+Enter");
+                ui.radio_value(&mut send_shortcut, SendShortcut::Enter, SendShortcut::Enter.label());
+                ui.radio_value(
+                    &mut send_shortcut,
+                    SendShortcut::CtrlEnter,
+                    SendShortcut::CtrlEnter.label(),
+                );
+                ui.radio_value(
+                    &mut send_shortcut,
+                    SendShortcut::ShiftEnter,
+                    SendShortcut::ShiftEnter.label(),
+                );
             });
             ui.add_space(10.0);
             ui.checkbox(&mut hide_join_leave, "Hide join/leave messages")

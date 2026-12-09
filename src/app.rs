@@ -128,7 +128,7 @@ pub struct App {
     last_window_width: f32,
     last_threads_refresh: Option<std::time::Instant>,
     threads_refresh_due: Option<std::time::Instant>,
-    tray: crate::tray::SystemTray,
+    tray: Option<crate::tray::SystemTray>,
     shutting_down: bool,
     window_hidden: bool,
 }
@@ -153,7 +153,6 @@ impl App {
             overflow: events_overflow.clone(),
         };
         let (realtime_stop, _) = tokio::sync::watch::channel(false);
-        let tray = crate::tray::SystemTray::new(ctx.clone(), runtime.handle());
         let emoji_loader = std::sync::Arc::new(emoji_loader::EmojiImageLoader::new(
             runtime.handle().clone(),
         ));
@@ -222,10 +221,14 @@ impl App {
             last_window_width: 0.0,
             last_threads_refresh: None,
             threads_refresh_due: None,
-            tray,
+            tray: None,
             shutting_down: false,
             window_hidden: false,
         }
+    }
+
+    pub(crate) fn init_platform_controls(&mut self, ctx: &egui::Context) {
+        self.tray = crate::tray::SystemTray::new(ctx.clone(), self.runtime.handle());
     }
 
     fn sender(&self) -> EventSender {
@@ -241,6 +244,11 @@ impl App {
     pub(crate) fn set_window_hidden(&mut self, hidden: bool) {
         self.window_hidden = hidden;
     }
+
+    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.window_hidden = true;
+    }
 }
 
 impl App {
@@ -254,20 +262,39 @@ impl App {
     }
 
     pub(crate) fn logic(&mut self, ctx: &egui::Context) {
-        if self.tray.take_quit_request() {
+        let (quit, show, hide, settings, about, tray_available) = match self.tray.as_ref() {
+            Some(tray) => (
+                tray.take_quit_request(),
+                tray.take_show_request(),
+                tray.take_hide_request(),
+                tray.take_settings_request(),
+                tray.take_about_request(),
+                tray.is_available(),
+            ),
+            None => (false, false, false, false, false, false),
+        };
+        if quit {
             self.request_quit(ctx);
         }
-        if self.tray.take_show_request() {
+        if show {
             self.window_hidden = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        if settings {
+            self.overlays.settings_open = true;
+        }
+        if about {
+            self.overlays.about_open = true;
+        }
         if ctx.input(|input| input.viewport().close_requested())
-            && crate::tray::should_hide_on_close(self.shutting_down, self.tray.is_available())
+            && crate::tray::should_hide_on_close(self.shutting_down, tray_available)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.window_hidden = true;
+            self.hide_to_tray(ctx);
+        }
+        if hide {
+            self.hide_to_tray(ctx);
         }
         self.update_window_geometry(ctx);
 
@@ -285,7 +312,9 @@ impl App {
         self.run_pending_thread_focus();
         self.run_pending_unread_scroll();
         let (direct_unread, other_unread) = self.state.tray_unread_state();
-        self.tray.set_unread(direct_unread, other_unread);
+        if let Some(tray) = self.tray.as_mut() {
+            tray.set_unread(direct_unread, other_unread);
+        }
         if let Some(action) = self.state.take_pending_refresh_posts() {
             self.handle_action(action);
         }

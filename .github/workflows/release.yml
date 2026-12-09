@@ -144,9 +144,55 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
+  build-macos:
+    needs: [version, checks, notices]
+    runs-on: xcode-27
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        id: toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: ${{ steps.toolchain.outputs.cachekey }}
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mmzero-licenses
+
+      - name: Package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          name="mmzero-${VERSION}-macos-arm64"
+          app="dist/${name}/mmzero.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/release/mmzero "$app/Contents/MacOS/mmzero"
+          cp assets/icons/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+          sed "s/__VERSION__/${VERSION}/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          printf 'APPL????' > "$app/Contents/PkgInfo"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          cp README.md LICENSE THIRD-PARTY-NOTICES.txt "dist/${name}/"
+          ditto -c -k --keepParent "dist/${name}" "dist/${name}.zip"
+          rm -rf "dist/${name}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mmzero-macos-arm64
+          path: dist/*.zip
+          if-no-files-found: error
+
   publish:
     if: github.ref_type == 'tag'
-    needs: [version, checks, build-linux, build-windows]
+    needs: [version, checks, build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -155,7 +201,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-          pattern: "mmzero-*-x86_64"
+          pattern: "mmzero-*-*"
 
       - name: Generate checksums
         run: |

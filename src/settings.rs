@@ -96,7 +96,13 @@ impl SendShortcut {
     pub fn label(self) -> &'static str {
         match self {
             Self::Enter => "Enter",
-            Self::CtrlEnter => "Ctrl+Enter",
+            Self::CtrlEnter => {
+                if cfg!(target_os = "macos") {
+                    "Cmd+Enter"
+                } else {
+                    "Ctrl+Enter"
+                }
+            }
             Self::ShiftEnter => "Shift+Enter",
         }
     }
@@ -365,7 +371,10 @@ impl SettingsStore {
                 None => {
                     push_warning(
                         &mut warning,
-                        "Invalid [UI] SendShortcut; using Ctrl+Enter".to_owned(),
+                        format!(
+                            "Invalid [UI] SendShortcut; using {}",
+                            SendShortcut::CtrlEnter.label()
+                        ),
                     );
                     SendShortcut::CtrlEnter
                 }
@@ -700,6 +709,11 @@ fn config_path() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(appdata).join("mmzero").join("mmzero.ini"));
     }
 
+    #[cfg(target_os = "macos")]
+    if let Some(path) = macos_config_path(std::env::var_os("HOME").as_deref()) {
+        return Ok(path);
+    }
+
     config_path_from(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
@@ -721,6 +735,18 @@ fn config_path_from(
         "Neither a valid XDG_CONFIG_HOME nor HOME is set; settings will not be saved".to_owned()
     })?;
     Ok(PathBuf::from(home).join(".config").join("mmzero.ini"))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_config_path(home: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let home = home.filter(|value| !value.is_empty())?;
+    Some(
+        PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("mmzero")
+            .join("mmzero.ini"),
+    )
 }
 
 fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -1150,7 +1176,14 @@ mod tests {
             Some(SendShortcut::ShiftEnter)
         );
         assert_eq!(SendShortcut::parse("cmd_enter"), None);
-        assert_eq!(SendShortcut::CtrlEnter.label(), "Ctrl+Enter");
+        assert_eq!(SendShortcut::Enter.label(), "Enter");
+        assert_eq!(SendShortcut::ShiftEnter.label(), "Shift+Enter");
+        let command_enter = if cfg!(target_os = "macos") {
+            "Cmd+Enter"
+        } else {
+            "Ctrl+Enter"
+        };
+        assert_eq!(SendShortcut::CtrlEnter.label(), command_enter);
 
         let path = test_path("invalid-shortcut.ini");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1197,6 +1230,17 @@ mod tests {
             home.join(".config").join("mmzero.ini")
         );
         assert!(config_path_from(None, None).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_settings_live_in_application_support() {
+        assert_eq!(
+            macos_config_path(Some(std::ffi::OsStr::new("/Users/alice"))).unwrap(),
+            PathBuf::from("/Users/alice/Library/Application Support/mmzero/mmzero.ini")
+        );
+        assert!(macos_config_path(None).is_none());
+        assert!(macos_config_path(Some(std::ffi::OsStr::new(""))).is_none());
     }
 
     #[test]

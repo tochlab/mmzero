@@ -88,6 +88,31 @@ jobs:
       - name: Run Windows tests
         run: cargo test --all-targets --locked
 
+  check-macos:
+    runs-on: xcode-27
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        id: toolchain
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: ${{ steps.toolchain.outputs.cachekey }}
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      - name: Run macOS tests
+        run: cargo test --all-targets --locked
+
   licenses:
     runs-on: ubuntu-22.04
     steps:

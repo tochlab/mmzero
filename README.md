@@ -8,10 +8,11 @@ mmzero is not affiliated with, endorsed by, or sponsored by Mattermost, Inc. "Ma
 
 - Linux: Ubuntu 22.04 and newer (X11 or Wayland, with OpenGL).
 - Windows: Windows 10 and newer.
+- macOS: macOS 13 and newer on Apple Silicon.
 
-macOS and Android are out of scope and are not supported.
+Android is out of scope and is not supported.
 
-Release packages are produced for x86_64 only.
+Release packages are produced for x86_64 on Linux and Windows and for arm64 on macOS.
 
 ## Features
 
@@ -21,7 +22,7 @@ Release packages are produced for x86_64 only.
 - The last opened team is remembered and selected on the next sign-in if the user is still a member of it.
 - Channels and conversations are sorted by the time of the last non-system top-level message. System notices (join/leave, presence-like membership events, and other `system_*` posts) and thread replies do not reorder the list. System messages about members joining, leaving, or being added to or removed from channels and teams can be hidden in channel and thread history with the `Hide join/leave messages` option in Settings; the choice is stored as `[UI] HideJoinLeave`.
 - Channel history in batches of 50 messages with loading of older ones. Opening a channel or a thread scrolls to the first unread message instead of the end; if more than one page is unread, the client loads a window around the oldest unread message through Mattermost's unread-posts endpoint, and "Latest messages" returns to the newest page. Channels with no unread messages, and channels whose only unread messages are thread replies, open at the bottom as before.
-- Sending text messages, viewing threads and replying in them; send with Ctrl+Enter. A message with replies has an "N replies" button that opens the thread. Right-clicking a message opens a context menu with "Open thread" (which also opens a thread with no replies), "Follow thread"/"Unfollow thread" for root posts, "Edit message" for the author's own posts, "Delete message" for the author's own posts (with an in-app confirmation), "Copy message" (copies the full message text, or the attachment text when a bot post has no message body), and "Copy image" for attached images (a submenu when there are several). Threads can also be followed or unfollowed from the thread screen and unfollowed from the "Threads" list; the subscription is stored on the Mattermost server and shared with other clients. Editing reuses the bottom composer, keeps the channel or thread draft and attachments untouched, changes only the message text, and marks the message with "(edited)" next to the timestamp.
+- Sending text messages, viewing threads and replying in them; send with Ctrl+Enter (Cmd+Enter on macOS). A message with replies has an "N replies" button that opens the thread. Right-clicking a message opens a context menu with "Open thread" (which also opens a thread with no replies), "Follow thread"/"Unfollow thread" for root posts, "Edit message" for the author's own posts, "Delete message" for the author's own posts (with an in-app confirmation), "Copy message" (copies the full message text, or the attachment text when a bot post has no message body), and "Copy image" for attached images (a submenu when there are several). Threads can also be followed or unfollowed from the thread screen and unfollowed from the "Threads" list; the subscription is stored on the Mattermost server and shared with other clients. Editing reuses the bottom composer, keeps the channel or thread draft and attachments untouched, changes only the message text, and marks the message with "(edited)" next to the timestamp.
 - Bot messages that carry only Slack-style attachments are rendered as cards with pretext, author/title links, markdown text, fields, footer, timestamp, and an optional color bar; links are limited to `http`/`https`. A card with no content is not drawn, and `Copy message`/`Copy selection` also work for attachment text.
 - Message reactions: emoji chips under a message with their counts, with the user's own reactions highlighted; clicking a chip toggles that reaction, and "Add reaction" in the message context menu opens a searchable, resizable emoji picker with System and Custom tabs plus a row of recently used emoji. The picker remembers its size between launches. Recently used emoji are stored in Mattermost user preferences. The bundled system emoji set is Fluent Emoji (MIT); custom server emoji are loaded from the server and their images are cached like other attachments. Reactions are sent to the server and updated in real time. Emoji with skin-tone modifiers are shown as the base variant; country flag emoji are not part of the bundled set; unresolved names fall back to their shortcode.
 - Emoji in message text: Unicode emoji and Mattermost shortcodes (`:smile:`, `:+1:`) are replaced with the same bundled images, and custom server emoji shortcodes render their server image. Code spans and blocks keep the literal text; shortcodes and emoji inside links or bare URLs are left alone. Unsupported sequences (country flags, ZWJ families) are left to the system font.
@@ -51,7 +52,7 @@ Inline images from Markdown are not loaded (their alt text is shown instead), an
 
 ## Running from source
 
-Rust 1.95 or newer is required. Windows 10 or newer is supported with the MSVC Rust toolchain.
+Rust 1.95 or newer is required. Windows 10 or newer is supported with the MSVC Rust toolchain. On macOS 13 or newer with Apple Silicon, install the Xcode command line tools first (`xcode-select --install`); the OpenGL framework comes from the system SDK.
 
 ```sh
 cargo run
@@ -74,18 +75,24 @@ Pushing a tag such as `v0.1.0` builds the release packages and attaches them to 
 
 - `mmzero-<version>-linux-x86_64.tar.gz` — the binary plus `README.md`, `LICENSE`, and `THIRD-PARTY-NOTICES.txt`;
 - `mmzero-<version>-windows-x86_64.zip` — the same for Windows;
-- `SHA256SUMS` — checksums for both archives.
+- `mmzero-<version>-macos-arm64.zip` — `mmzero.app` plus the same three files;
+- `SHA256SUMS` — checksums for all three archives.
 
 `THIRD-PARTY-NOTICES.txt` is generated by `cargo-about` from the dependency graph and contains the license text and copyright notice of every third-party component embedded in the binary, including the fonts bundled by egui's `default_fonts` feature (SIL Open Font License, Ubuntu Font Licence, Hack, and the emoji/icon fonts). It is created only by the release workflow and is not stored in the repository.
 
-The Linux package is built on Ubuntu 22.04 and supported on Ubuntu 22.04 and newer; it requires X11 or Wayland and OpenGL libraries at runtime. The Windows executable is supported on Windows 10 and newer, is built as a GUI application, and does not open a console window. Running the workflow manually (`workflow_dispatch`) builds the archives as workflow artifacts without publishing a release.
+The Linux package is built on Ubuntu 22.04 and supported on Ubuntu 22.04 and newer; it requires X11 or Wayland and OpenGL libraries at runtime. The Windows executable is supported on Windows 10 and newer, is built as a GUI application, and does not open a console window.
+
+The macOS application is intended for macOS 13 and newer on Apple Silicon. It is built on macOS 27 with a deployment target of macOS 13, and the behavior is verified manually on macOS 27. The bundle is signed ad hoc and is not notarized, so the first launch of a freshly downloaded copy is stopped by Gatekeeper: open System Settings → Privacy & Security, find the mmzero notice, and choose "Open Anyway". Opening the `.app` from Terminal or `cargo run` from a source checkout is not affected.
+
+Running the workflow manually (`workflow_dispatch`) builds the archives as workflow artifacts without publishing a release.
 
 ## Settings
 
 The settings file is created on first save:
 
 - Linux: `$XDG_CONFIG_HOME/mmzero.ini` or `~/.config/mmzero.ini`;
-- Windows: `%APPDATA%\mmzero\mmzero.ini`.
+- Windows: `%APPDATA%\mmzero\mmzero.ini`;
+- macOS: `~/Library/Application Support/mmzero/mmzero.ini`.
 
 The `MMZERO_CONFIG` variable with an absolute path overrides the file location. On Unix the file is created with `0600` permissions; writes are atomic.
 
@@ -118,7 +125,7 @@ The password and token are not stored in the file. Comments in the file are not 
 
 `ReactionPickerWidth` and `ReactionPickerHeight` store the size in logical pixels of the "Add reaction" window (minimum `240`×`280`). The window can be resized by dragging its bottom-right corner; a new size is written when the drag ends and is restored on the next launch, clamped to the current screen.
 
-`SendShortcut` selects the key combination that sends a message: `enter`, `ctrl_enter` (the default), or `shift_enter`. The same combination also saves an edited message. With `enter`, Shift+Enter inserts a line break; with `ctrl_enter` or `shift_enter`, plain Enter does. The current shortcut is shown in the Send button tooltip.
+`SendShortcut` selects the key combination that sends a message: `enter`, `ctrl_enter` (the default), or `shift_enter`. The same combination also saves an edited message. With `enter`, Shift+Enter inserts a line break; with `ctrl_enter` or `shift_enter`, plain Enter does. `ctrl_enter` means Cmd+Enter on macOS. The current shortcut is shown in the Send button tooltip.
 
 `HideJoinLeave` (`true`/`false`, default `false`) hides system messages about members joining, leaving, or being added to or removed from channels and teams in channel and thread history. Other system messages, such as channel header, purpose, or display-name changes, remain visible. The setting only affects rendering: hidden messages stay in the loaded history, so toggling the option takes effect immediately and no messages are re-fetched.
 
@@ -126,7 +133,7 @@ The theme, font size, send shortcut, and hiding of join/leave messages can be ch
 
 ## Downloads
 
-Attachments are saved to `~/Downloads` (on Windows — `%USERPROFILE%\Downloads`) or to the directory from `XDG_DOWNLOAD_DIR`. The `MMZERO_DOWNLOADS` variable with an absolute path or a path from the home directory (`~/Files`) overrides the folder. Downloads run in the background and do not block the UI; the file size is limited to 1 GiB. A download is aborted after a 30-second stall or after one hour in total, and at most 4 downloads run concurrently. Files are created with `0600` permissions on Unix. If the download fails, the incomplete file is removed.
+Attachments are saved to `~/Downloads` (on Windows — `%USERPROFILE%\Downloads`) or to the directory from `XDG_DOWNLOAD_DIR`; macOS uses `~/Downloads`. The `MMZERO_DOWNLOADS` variable with an absolute path or a path from the home directory (`~/Files`) overrides the folder. Downloads run in the background and do not block the UI; the file size is limited to 1 GiB. A download is aborted after a 30-second stall or after one hour in total, and at most 4 downloads run concurrently. Files are created with `0600` permissions on Unix. If the download fails, the incomplete file is removed.
 
 ## TLS and proxy
 
@@ -136,6 +143,7 @@ HTTP and WebSocket use the system root certificates. This allows connecting to a
 
 - Only one Mattermost server and one active session are supported at a time.
 - While the window is hidden to the tray, the unread indicator keeps updating: the window shell keeps running the app logic without an egui pass, and on Wayland the native window is destroyed while hidden and recreated when the tray icon is clicked.
+- On macOS the window is hidden to the menu bar: the close button and Cmd+W hide it and remove the Dock icon, and the menu-bar item brings it back. The application menu holds Quit (Cmd+Q), Close Window (Cmd+W), Settings (Cmd+,), and About; the menu-bar item menu holds Open mmzero, Settings, and Quit, so the app can be controlled while the window is hidden. The menu-bar icon is a monochrome template image with a dot for unread activity. The macOS build is not notarized (see Release builds).
 - Images are cached only in memory: previews are limited to roughly 48 MiB of textures and 32 images, the overlay original to a single image. After logging out the cache is cleared; images are not saved between launches.
 - Local history is limited to 2000 channel messages and 1000 thread replies; older messages are not cached between launches.
 - Group DMs are shown as an MVP extension and are not a separate priority.
@@ -153,6 +161,6 @@ cargo about generate --fail about.hbs
 
 `cargo deny` and `cargo about` need their tools installed ([`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny), [`cargo-about`](https://github.com/EmbarkStudios/cargo-about)). `deny.toml` rejects GPL/AGPL and other strong-copyleft dependencies, unknown registries or git sources, and wildcard requirements; `about.toml`/`about.hbs` additionally verify the license files of the bundled fonts. The `cargo about generate` command above prints the notices to standard output and fails on an unaccepted license; the release workflow writes the same content to `THIRD-PARTY-NOTICES.txt` and packages it. `cargo deny check` without `--offline` also queries the RustSec advisory database.
 
-CI also checks that the project builds on the minimum supported Rust (1.95) with `cargo check --locked --all-targets`.
+CI also checks that the project builds on the minimum supported Rust (1.95) with `cargo check --locked --all-targets` on Linux, and runs the same formatting, clippy, and test checks on Windows and on macOS 27 (GitHub's `xcode-27` arm64 runner). macOS-specific code can only be compiled on that runner.
 
 The client does not log tokens, passwords, or message contents. Warnings about settings file issues are printed to stderr.

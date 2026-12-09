@@ -499,7 +499,7 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
 fn consume_send_key(input: &mut egui::InputState, shortcut: SendShortcut) -> bool {
     let modifiers = match shortcut {
         SendShortcut::Enter => egui::Modifiers::NONE,
-        SendShortcut::CtrlEnter => egui::Modifiers::CTRL,
+        SendShortcut::CtrlEnter => egui::Modifiers::COMMAND,
         SendShortcut::ShiftEnter => egui::Modifiers::SHIFT,
     };
     let mut consumed = false;
@@ -663,6 +663,18 @@ enum ComposerWordShortcut {
     Right { shift: bool },
 }
 
+fn word_shortcut_matches(modifiers: egui::Modifiers) -> bool {
+    modifiers.matches_logically(word_shortcut_pattern())
+}
+
+fn word_shortcut_pattern() -> egui::Modifiers {
+    if cfg!(target_os = "macos") {
+        egui::Modifiers::ALT
+    } else {
+        egui::Modifiers::CTRL
+    }
+}
+
 fn handle_composer_word_shortcuts(ctx: &egui::Context, id: egui::Id, text: &mut String) {
     if !ctx.memory(|memory| memory.has_focus(id)) {
         return;
@@ -680,7 +692,7 @@ fn handle_composer_word_shortcuts(ctx: &egui::Context, id: egui::Id, text: &mut 
             else {
                 return true;
             };
-            if !modifiers.ctrl {
+            if !word_shortcut_matches(*modifiers) {
                 return true;
             }
             let shortcut = match key {
@@ -1360,12 +1372,23 @@ mod tests {
         sent
     }
 
+    fn send_shortcut_modifiers(shortcut: SendShortcut) -> egui::Modifiers {
+        match shortcut {
+            SendShortcut::Enter => egui::Modifiers::NONE,
+            SendShortcut::CtrlEnter => egui::Modifiers::COMMAND,
+            SendShortcut::ShiftEnter => egui::Modifiers::SHIFT,
+        }
+    }
+
     #[test]
     fn each_send_shortcut_sends_without_inserting_a_newline() {
         let ctx = egui::Context::default();
         for (shortcut, modifiers) in [
             (SendShortcut::Enter, egui::Modifiers::NONE),
-            (SendShortcut::CtrlEnter, egui::Modifiers::CTRL),
+            (
+                SendShortcut::CtrlEnter,
+                send_shortcut_modifiers(SendShortcut::CtrlEnter),
+            ),
             (SendShortcut::ShiftEnter, egui::Modifiers::SHIFT),
         ] {
             let mut draft = "hello".to_owned();
@@ -1446,7 +1469,7 @@ mod tests {
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: egui::Modifiers::CTRL,
+                modifiers: word_shortcut_pattern(),
             }],
             &mut draft,
         );
@@ -1489,7 +1512,7 @@ mod tests {
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: egui::Modifiers::CTRL,
+                modifiers: word_shortcut_pattern(),
             }],
             &mut draft,
         );
@@ -1503,7 +1526,7 @@ mod tests {
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: egui::Modifiers::CTRL,
+                modifiers: word_shortcut_pattern(),
             }],
             &mut draft,
         );

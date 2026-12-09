@@ -146,7 +146,15 @@ pub(crate) fn run(
     loaded: LoadedSettings,
     runtime: Arc<tokio::runtime::Runtime>,
 ) -> ShellResult<()> {
-    let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    let mut event_loop_builder = EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS as _};
+        event_loop_builder
+            .with_activation_policy(ActivationPolicy::Regular)
+            .with_default_menu(false);
+    }
+    let event_loop = event_loop_builder.build()?;
     let proxy = event_loop.create_proxy();
     let ctx = egui::Context::default();
     ctx.set_embed_viewports(false);
@@ -210,6 +218,8 @@ impl Runner {
     }
 
     fn start(&mut self, event_loop: &ActiveEventLoop) -> ShellResult<()> {
+        let ctx = self.ctx.clone();
+        self.app.init_platform_controls(&ctx);
         let wayland = Self::is_wayland(event_loop);
         let builder = self.geometry.viewport();
         let attributes = egui_winit::apply_monitor_to_window_attributes(
@@ -349,6 +359,7 @@ impl Runner {
         self.hidden = true;
         self.app.set_window_hidden(true);
         self.next_repaint = Some(Instant::now());
+        crate::tray::show_dock_icon(false);
         if self.gl.as_ref().is_some_and(|gl| gl.wayland) {
             self.destroy_window();
             self.viewport_info.focused = Some(false);
@@ -361,6 +372,7 @@ impl Runner {
         self.hidden = false;
         self.app.set_window_hidden(false);
         self.next_repaint = Some(Instant::now());
+        crate::tray::show_dock_icon(true);
         if self.window.is_some() {
             if let Some(window) = self.window.as_ref() {
                 window.window.set_visible(true);
