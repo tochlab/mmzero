@@ -2115,6 +2115,7 @@ mod composer_menu_tests {
                     send_label: "Send",
                     send_enabled: true,
                     attach_enabled: false,
+                    enabled: true,
                     show_attach: true,
                     editor_id: None,
                     send_shortcut: crate::settings::SendShortcut::CtrlEnter,

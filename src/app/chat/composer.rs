@@ -5,7 +5,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let in_thread = self.state.thread.selected_thread.is_some();
         let editing = self.edit_post.is_some();
-        let request_focus = !editing && self.focus_composer;
+        let sending = self.state.sending();
+        let request_focus = !editing && self.focus_composer && !sending;
         let hint = if in_thread {
             "Reply in thread…"
         } else if self.state.selected_channel.is_none() {
@@ -36,10 +37,9 @@ impl App {
         } else {
             self.state.selected_channel.is_some()
         };
-        let send_enabled = target_available
-            && !self.state.sending()
-            && (!draft_empty || !selected_files.is_empty());
-        let attach_enabled = !self.state.sending() && reply_channel.is_some();
+        let send_enabled =
+            target_available && !sending && (!draft_empty || !selected_files.is_empty());
+        let attach_enabled = !sending && reply_channel.is_some();
         let mention_channel = if in_thread {
             reply_channel.clone()
         } else {
@@ -47,7 +47,10 @@ impl App {
         };
         self.prepare_mention_channel(mention_channel.as_deref());
         let modal_open = self.has_modal();
-        let secondary_click = (!modal_open)
+        if sending {
+            self.overlays.composer_menu = None;
+        }
+        let secondary_click = (!modal_open && !sending)
             .then(|| context_secondary_click(&ctx))
             .flatten();
         let mut send = false;
@@ -69,7 +72,11 @@ impl App {
                                 edit_outcome =
                                     self.show_edit_composer_row(ui, self.settings.send_shortcut);
                             } else {
-                                remove_files = attachment_chips(ui, &selected_files);
+                                remove_files = ui
+                                    .add_enabled_ui(!sending, |ui| {
+                                        attachment_chips(ui, &selected_files)
+                                    })
+                                    .inner;
                                 let draft = if in_thread {
                                     &mut self.state.thread.thread_draft
                                 } else {
@@ -84,6 +91,7 @@ impl App {
                                         send_label,
                                         send_enabled,
                                         attach_enabled,
+                                        enabled: !sending,
                                         show_attach: true,
                                         editor_id: None,
                                         send_shortcut: self.settings.send_shortcut,
@@ -104,6 +112,7 @@ impl App {
             });
         if !editing
             && !modal_open
+            && !sending
             && let Some(outcome) = row_outcome
         {
             let draft = if in_thread {

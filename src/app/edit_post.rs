@@ -95,29 +95,26 @@ impl App {
         let secondary_click = (!pending)
             .then(|| super::chat::context_secondary_click(ui.ctx()))
             .flatten();
-        let row = ui
-            .add_enabled_ui(!pending, |ui| {
-                ui::composer_row_with_mentions(
-                    ui,
-                    ui::ComposerRow {
-                        draft: &mut edit.draft,
-                        mention_state: mention_input,
-                        hint: "Edit message…",
-                        send_label: "Save",
-                        send_enabled,
-                        attach_enabled: false,
-                        show_attach: false,
-                        editor_id: Some(ui::edit_post_input_id()),
-                        send_shortcut,
-                        users: mention_users,
-                        loading: mention_loading,
-                        error: mention_error,
-                        request_focus,
-                        secondary_click,
-                    },
-                )
-            })
-            .inner;
+        let row = ui::composer_row_with_mentions(
+            ui,
+            ui::ComposerRow {
+                draft: &mut edit.draft,
+                mention_state: mention_input,
+                hint: "Edit message…",
+                send_label: "Save",
+                send_enabled,
+                attach_enabled: false,
+                enabled: !pending,
+                show_attach: false,
+                editor_id: Some(ui::edit_post_input_id()),
+                send_shortcut,
+                users: mention_users,
+                loading: mention_loading,
+                error: mention_error,
+                request_focus,
+                secondary_click,
+            },
+        );
         if !pending {
             super::chat::show_composer_context_menu(
                 &mut self.overlays.composer_menu,

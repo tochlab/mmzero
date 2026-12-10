@@ -254,6 +254,7 @@ pub fn composer_row_with_attach(
             send_label,
             send_enabled,
             attach_enabled,
+            enabled: true,
             show_attach: true,
             editor_id: None,
             send_shortcut,
@@ -280,6 +281,7 @@ pub struct ComposerRow<'a> {
     pub send_label: &'a str,
     pub send_enabled: bool,
     pub attach_enabled: bool,
+    pub enabled: bool,
     pub show_attach: bool,
     pub editor_id: Option<egui::Id>,
     pub send_shortcut: SendShortcut,
@@ -303,6 +305,15 @@ pub struct ComposerOutcome {
 }
 
 pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> ComposerOutcome {
+    if row.enabled {
+        composer_row_content(ui, row)
+    } else {
+        ui.add_enabled_ui(false, |ui| composer_row_content(ui, row))
+            .inner
+    }
+}
+
+fn composer_row_content(ui: &mut egui::Ui, row: ComposerRow<'_>) -> ComposerOutcome {
     let ComposerRow {
         draft,
         mention_state,
@@ -310,6 +321,7 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
         send_label,
         send_enabled,
         attach_enabled,
+        enabled: _,
         show_attach,
         editor_id,
         send_shortcut,
@@ -325,6 +337,11 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
     let mut editor_click = None;
     let mut editor_rect = egui::Rect::NOTHING;
     let editor_id = editor_id.unwrap_or_else(composer_input_id);
+    let enabled = ui.is_enabled();
+    if !enabled {
+        ui.ctx()
+            .memory_mut(|memory| memory.surrender_focus(editor_id));
+    }
     #[cfg(test)]
     let mut input_height = 0.0;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -337,11 +354,12 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
         if show_attach {
             attach_pressed = composer_control(ui, |ui| attach_button(ui, attach_enabled)).clicked();
         }
-        if keyboard_available(ui) {
+        if enabled && keyboard_available(ui) {
             handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
         }
-        let focused =
-            ui.ctx().memory(|memory| memory.has_focus(editor_id)) && keyboard_available(ui);
+        let focused = enabled
+            && ui.ctx().memory(|memory| memory.has_focus(editor_id))
+            && keyboard_available(ui);
 
         let query = focused
             .then(|| mention_query(ui.ctx(), editor_id, draft))
@@ -393,7 +411,7 @@ pub fn composer_row_with_mentions(ui: &mut egui::Ui, row: ComposerRow<'_>) -> Co
             .show(ui);
         let response = output.response.response;
         editor_rect = response.rect;
-        if request_focus {
+        if request_focus && enabled {
             response.request_focus();
         }
         if let Some(click) = secondary_click.filter(|pos| response.rect.contains(*pos)) {
@@ -1227,6 +1245,7 @@ mod tests {
                                             send_label: "Send",
                                             send_enabled: true,
                                             attach_enabled: false,
+                                            enabled: true,
                                             show_attach: true,
                                             editor_id: None,
                                             send_shortcut: SendShortcut::CtrlEnter,
@@ -1322,6 +1341,7 @@ mod tests {
                         send_label: "Send",
                         send_enabled: false,
                         attach_enabled: false,
+                        enabled: true,
                         show_attach: true,
                         editor_id: None,
                         send_shortcut: SendShortcut::CtrlEnter,
@@ -1397,6 +1417,55 @@ mod tests {
             ));
             assert_eq!(draft, "hello");
         }
+    }
+
+    #[test]
+    fn a_disabled_composer_keeps_the_draft_and_ignores_the_send_key() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut draft = "hello".to_owned();
+        let mut mention_state = MentionInputState::default();
+        let mut sent = false;
+        for events in [
+            vec![enter_event(egui::Modifiers::NONE)],
+            vec![
+                egui::Event::Text(" world".to_owned()),
+                key_event(egui::Key::Backspace),
+            ],
+        ] {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_test_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    sent |= composer_row_with_mentions(
+                        ui,
+                        ComposerRow {
+                            draft: &mut draft,
+                            mention_state: &mut mention_state,
+                            hint: "Write…",
+                            send_label: "Send",
+                            send_enabled: true,
+                            attach_enabled: false,
+                            enabled: false,
+                            show_attach: true,
+                            editor_id: None,
+                            send_shortcut: SendShortcut::Enter,
+                            users: &[],
+                            loading: false,
+                            error: None,
+                            request_focus: true,
+                            secondary_click: None,
+                        },
+                    )
+                    .send;
+                });
+            });
+        }
+        assert_eq!(draft, "hello");
+        assert!(!sent, "a disabled composer must not send");
     }
 
     #[test]
@@ -1814,6 +1883,7 @@ mod tests {
                         send_label: "Send",
                         send_enabled: true,
                         attach_enabled: false,
+                        enabled: true,
                         show_attach: true,
                         editor_id: None,
                         send_shortcut: SendShortcut::CtrlEnter,
