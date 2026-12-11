@@ -96,8 +96,7 @@ impl MessageActions {
         post_id: &str,
         channel_id: Option<&str>,
         view_thread_id: Option<&str>,
-        followed: bool,
-        follow_pending: bool,
+        follow: impl FnOnce() -> (bool, bool),
     ) {
         match action {
             MessageAction::None => {}
@@ -115,6 +114,7 @@ impl MessageActions {
                 pinned,
             } => {
                 if let Some(channel_id) = channel_id {
+                    let (followed, follow_pending) = follow();
                     self.menu = Some(ThreadMenu {
                         post_id: post_id.to_owned(),
                         channel_id: channel_id.to_owned(),
@@ -621,8 +621,7 @@ impl App {
                             &root.id,
                             reply_channel.as_deref(),
                             Some(&root_id),
-                            followed,
-                            follow_pending,
+                            || (followed, follow_pending),
                         );
                         ui.add_space(6.0);
                     } else {
@@ -668,8 +667,7 @@ impl App {
                             &post.id,
                             reply_channel.as_deref(),
                             Some(&root_id),
-                            followed,
-                            follow_pending,
+                            || (followed, follow_pending),
                         );
                     }
                     if force_bottom {
@@ -1033,14 +1031,12 @@ impl App {
                         {
                             seen_unread_id = Some(post.id.to_string());
                         }
-                        actions.record(
-                            action,
-                            &post.id,
-                            Some(channel_id),
-                            None,
-                            self.state.is_thread_followed(&post.id),
-                            self.state.is_thread_follow_pending(&post.id),
-                        );
+                        actions.record(action, &post.id, Some(channel_id), None, || {
+                            (
+                                self.state.is_thread_followed(&post.id),
+                                self.state.is_thread_follow_pending(&post.id),
+                            )
+                        });
                     }
                     if force_bottom {
                         ui.scroll_to_cursor_animation(

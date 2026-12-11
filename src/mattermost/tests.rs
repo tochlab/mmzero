@@ -653,6 +653,67 @@ fn post_list_interns_repeated_ids_and_clones_share_message() {
     assert!(posts[0].username.shares_storage_with(&clone.username));
 }
 #[test]
+fn shared_strings_cache_a_content_hash() {
+    use crate::mattermost::models::SharedString;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let hash = |value: &SharedString| {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    };
+
+    let from_str = SharedString::from("hello");
+    let from_string = SharedString::from(String::from("hello"));
+    assert_eq!(from_str, from_string);
+    assert_eq!(from_str.content_hash(), from_string.content_hash());
+    assert_eq!(hash(&from_str), hash(&from_string));
+    assert_ne!(hash(&from_str), hash(&SharedString::from("other")));
+    assert_eq!(SharedString::default(), SharedString::from(""));
+    assert_eq!(
+        SharedString::default().content_hash(),
+        SharedString::from("").content_hash()
+    );
+}
+#[test]
+fn truncating_a_shared_string_refreshes_its_hash() {
+    use crate::mattermost::models::SharedString;
+
+    let mut value = SharedString::from("abcdef");
+    value.truncate_chars(3);
+    assert_eq!(value, "abc");
+    assert_eq!(
+        value.content_hash(),
+        SharedString::from("abc").content_hash()
+    );
+}
+#[test]
+fn deserialized_posts_use_strings_with_consistent_hashes() {
+    use crate::mattermost::models::SharedString;
+
+    let post: Post = serde_json::from_value(serde_json::json!({
+        "id": "p1",
+        "user_id": "u1",
+        "channel_id": "c1",
+        "message": "body",
+        "create_at": 1,
+        "root_id": "",
+        "username": "Alice"
+    }))
+    .unwrap();
+    assert_eq!(
+        post.message.content_hash(),
+        SharedString::from("body").content_hash()
+    );
+    assert_eq!(
+        post.username.content_hash(),
+        SharedString::from("Alice").content_hash()
+    );
+    assert_eq!(post.root_id, SharedString::default());
+}
+
+#[test]
 fn thread_page_excludes_root_and_reports_older_replies() {
     let mut posts = vec![Post {
         id: "root".to_owned().into(),

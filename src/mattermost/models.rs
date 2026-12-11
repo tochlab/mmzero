@@ -440,13 +440,22 @@ pub struct Post {
     pub username: SharedString,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
-#[serde(transparent)]
-pub struct SharedString(Arc<str>);
+#[derive(Clone, Eq)]
+pub struct SharedString(Arc<str>, u64);
 
 impl SharedString {
+    fn with_value(value: Arc<str>) -> Self {
+        let hash = content_hash(&value);
+        Self(value, hash)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn content_hash(&self) -> u64 {
+        self.1
     }
 
     #[cfg(test)]
@@ -458,6 +467,50 @@ impl SharedString {
         if self.chars().count() > max_chars {
             *self = self.chars().take(max_chars).collect::<String>().into();
         }
+    }
+}
+
+fn content_hash(value: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Default for SharedString {
+    fn default() -> Self {
+        Self::from("")
+    }
+}
+
+impl std::fmt::Debug for SharedString {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("SharedString")
+            .field(&self.0)
+            .finish()
+    }
+}
+
+impl PartialEq for SharedString {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl std::hash::Hash for SharedString {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.1);
+    }
+}
+
+impl<'de> Deserialize<'de> for SharedString {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(Self::from(String::deserialize(deserializer)?))
     }
 }
 
@@ -477,25 +530,25 @@ impl AsRef<str> for SharedString {
 
 impl From<String> for SharedString {
     fn from(value: String) -> Self {
-        Self(Arc::from(value))
+        Self::with_value(Arc::from(value))
     }
 }
 
 impl From<&str> for SharedString {
     fn from(value: &str) -> Self {
-        Self(Arc::from(value))
+        Self::with_value(Arc::from(value))
     }
 }
 
 impl From<&String> for SharedString {
     fn from(value: &String) -> Self {
-        Self(Arc::from(value.as_str()))
+        Self::with_value(Arc::from(value.as_str()))
     }
 }
 
 impl From<Arc<str>> for SharedString {
     fn from(value: Arc<str>) -> Self {
-        Self(value)
+        Self::with_value(value)
     }
 }
 
