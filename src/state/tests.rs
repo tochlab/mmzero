@@ -358,6 +358,87 @@ fn tray_unread_state_separates_direct_from_channel_and_group_messages() {
     assert_eq!(state.tray_unread_state(), (true, true));
 }
 #[test]
+fn tray_status_counts_personal_messages_and_mentions() {
+    let mut state = AppState::new(String::new(), String::new());
+    state.set_channels(vec![channel("team", 10)]);
+    state.set_direct_channels(vec![direct_channel("dm", 5), group_channel("gm", 5)]);
+    state.unread.unread.insert(
+        "team".to_owned(),
+        ChannelUnread {
+            msg_count: 2,
+            mention_count: 1,
+            ..ChannelUnread::default()
+        },
+    );
+    state.unread.unread.insert(
+        "dm".to_owned(),
+        ChannelUnread {
+            msg_count: 3,
+            ..ChannelUnread::default()
+        },
+    );
+    state.unread.unread.insert(
+        "gm".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            mention_count: 1,
+            ..ChannelUnread::default()
+        },
+    );
+
+    let status = state.tray_status();
+    assert_eq!(status.badge_count, 5);
+    assert_eq!(status.conversations, 3);
+    assert_eq!(status.mentions, 2);
+    assert!(status.other_unread);
+    assert!(!status.muted);
+    assert!(matches!(
+        status.badge(),
+        Some(TrayBadge::Number {
+            value: 5,
+            plus: false
+        })
+    ));
+    assert_eq!(status.tooltip(), "mmzero (3 unread, 2 mentions)");
+
+    state.unread.muted = ["team", "dm", "gm"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert!(state.tray_status().muted);
+}
+
+#[test]
+fn tray_status_uses_a_dot_for_channel_messages_without_mentions() {
+    let mut state = AppState::new(String::new(), String::new());
+    state.set_channels(vec![channel("team", 10)]);
+    state.unread.unread.insert(
+        "team".to_owned(),
+        ChannelUnread {
+            msg_count: 2,
+            ..ChannelUnread::default()
+        },
+    );
+
+    let status = state.tray_status();
+    assert_eq!(status.badge_count, 0);
+    assert!(status.other_unread);
+    assert_eq!(status.conversations, 1);
+    assert!(matches!(status.badge(), Some(TrayBadge::Dot)));
+    assert_eq!(status.tooltip(), "mmzero (1 unread)");
+}
+
+#[test]
+fn tray_status_treats_a_thread_signal_without_rows_as_other_unread() {
+    let mut state = state_with_channels();
+    state.threads.tray_signal = TraySignal::Unread;
+    let status = state.tray_status();
+    assert!(status.other_unread);
+    assert_eq!(status.conversations, 1);
+    assert!(matches!(status.badge(), Some(TrayBadge::Dot)));
+}
+
+#[test]
 fn direct_tab_count_includes_group_conversations_for_top_level_messages() {
     let mut state = AppState::new(String::new(), String::new());
     state.set_channels(vec![channel("team", 10)]);

@@ -110,6 +110,10 @@ ReactionPickerWidth=400
 ReactionPickerHeight=520
 SendShortcut=ctrl_enter
 HideJoinLeave=false
+ShowTrayIcon=true
+CloseToTray=true
+LaunchMinimized=false
+TrayIconTheme=system
 
 [Window]
 Width=1180
@@ -129,7 +133,11 @@ The password and token are not stored in the file. Comments in the file are not 
 
 `HideJoinLeave` (`true`/`false`, default `false`) hides system messages about members joining, leaving, or being added to or removed from channels and teams in channel and thread history. Other system messages, such as channel header, purpose, or display-name changes, remain visible. The setting only affects rendering: hidden messages stay in the loaded history, so toggling the option takes effect immediately and no messages are re-fetched.
 
-The theme, font size, send shortcut, and hiding of join/leave messages can be changed in the Settings window, opened from the `☰` menu in the chat list panel or on the sign-in screen. Invalid INI values are replaced with defaults with a warning in the bottom status bar; unknown sections and keys are preserved. If the settings file is damaged and later replaced, the original is first copied to `<path>.ini.bak`.
+`ShowTrayIcon` (`true`/`false`, default `true`) controls the tray icon on Windows and Linux and the menu-bar icon on macOS. The change takes effect after restarting mmzero; without a tray icon the close button quits instead of hiding the window. `CloseToTray` (default `true`) keeps mmzero running in the tray (the menu bar on macOS) when the window is closed. `LaunchMinimized` (default `false`) starts mmzero hidden in the tray or menu bar on the next start. `TrayIconTheme` selects the Windows/Linux tray icon color: `system` (the default; follow the app theme), `light`, or `dark`. The macOS menu-bar icon is always a monochrome template image. `TrayNoticeShown` is an internal flag recording whether the first-hide reminder has already been shown.
+
+The tray icon shows a numbered badge for unread direct and group messages and mentions, a dot for other unread activity, and a gray badge when every unread conversation is muted. The tooltip reports the number of unread conversations and mentions, for example `mmzero (3 unread, 2 mentions)`. Left-clicking the icon shows or hides the window; the tray menu contains Open mmzero or Minimize to Tray, Settings, and Quit mmzero. The first time the window is hidden, the status bar records a reminder that mmzero is still running in the background.
+
+The theme, font size, send shortcut, hiding of join/leave messages, and tray settings can be changed in the Settings window, opened from the `☰` menu in the chat list panel or on the sign-in screen. Invalid INI values are replaced with defaults with a warning in the bottom status bar; unknown sections and keys are preserved. If the settings file is damaged and later replaced, the original is first copied to `<path>.ini.bak`.
 
 ## Downloads
 
@@ -147,7 +155,7 @@ HTTP and WebSocket use the system root certificates. This allows connecting to a
 - Images are cached only in memory: previews are limited to roughly 48 MiB of textures and 32 images, the overlay original to a single image. After logging out the cache is cleared; images are not saved between launches.
 - Local history is limited to 2000 channel messages and 1000 thread replies; older messages are not cached between launches.
 - Group DMs are shown as an MVP extension and are not a separate priority.
-- GIF animation and OS notifications are not part of the current slice.
+- GIF animation and OS notifications are not part of the current slice; unread activity is shown through in-app and tray indicators.
 
 ## Checks
 

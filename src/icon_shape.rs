@@ -127,6 +127,173 @@ fn rounded_rect_contains(
     dx * dx + dy * dy <= radius * radius
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Badge {
+    Dot,
+    Number { value: u16, plus: bool },
+}
+
+const BADGE_DIGITS: [[u8; 5]; 11] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111],
+    [0b010, 0b110, 0b010, 0b010, 0b111],
+    [0b111, 0b001, 0b111, 0b100, 0b111],
+    [0b111, 0b001, 0b111, 0b001, 0b111],
+    [0b101, 0b101, 0b111, 0b001, 0b001],
+    [0b111, 0b100, 0b111, 0b001, 0b111],
+    [0b111, 0b100, 0b111, 0b101, 0b111],
+    [0b111, 0b001, 0b010, 0b010, 0b010],
+    [0b111, 0b101, 0b111, 0b101, 0b111],
+    [0b111, 0b101, 0b111, 0b001, 0b111],
+    [0b000, 0b010, 0b111, 0b010, 0b000],
+];
+
+const BADGE_TEXT_SCALE: f64 = 1.5;
+const BADGE_TEXT_PADDING: f64 = 2.0;
+const BADGE_TEXT_GAP: f64 = 1.125;
+const BADGE_RIGHT: f64 = 30.5;
+const BADGE_TOP: f64 = 1.5;
+const BADGE_DOT_CENTER: (f64, f64) = (25.5, 8.5);
+const BADGE_DOT_RADIUS: f64 = 5.0;
+
+pub(crate) fn tray_icon_rgba(
+    size: usize,
+    glyph_color: [u8; 4],
+    badge: Option<Badge>,
+    badge_background: [u8; 4],
+    badge_foreground: [u8; 4],
+) -> Vec<u8> {
+    let base = coverage(size, bubble_contains);
+    let badge_alpha = badge
+        .map(|badge| coverage(size, move |x, y| badge_contains(badge, x, y)))
+        .unwrap_or_else(|| vec![0; size * size]);
+    let text_alpha = badge
+        .and_then(badge_text)
+        .map(|text| coverage(size, move |x, y| badge_text_contains(&text, x, y)))
+        .unwrap_or_else(|| vec![0; size * size]);
+
+    let mut out = vec![0u8; size * size * 4];
+    for (index, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        blend_over(pixel, glyph_color, base[index]);
+        blend_over(pixel, badge_background, badge_alpha[index]);
+        let text = (text_alpha[index] as u32 * badge_alpha[index] as u32 / 255) as u8;
+        blend_over(pixel, badge_foreground, text);
+    }
+    out
+}
+
+pub(crate) fn tray_template_icon_rgba(size: usize, badge: Option<Badge>) -> Vec<u8> {
+    let base = coverage(size, bubble_contains);
+    let badge_alpha = badge
+        .map(|badge| coverage(size, move |x, y| badge_contains(badge, x, y)))
+        .unwrap_or_else(|| vec![0; size * size]);
+    let text_alpha = badge
+        .and_then(badge_text)
+        .map(|text| coverage(size, move |x, y| badge_text_contains(&text, x, y)))
+        .unwrap_or_else(|| vec![0; size * size]);
+
+    let mut out = vec![0u8; size * size * 4];
+    for (index, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let base = base[index] as u32 * (255 - badge_alpha[index] as u32) / 255;
+        let badge = badge_alpha[index] as u32 * (255 - text_alpha[index] as u32) / 255;
+        pixel[3] = base.max(badge) as u8;
+    }
+    out
+}
+
+fn badge_text(badge: Badge) -> Option<String> {
+    match badge {
+        Badge::Dot => None,
+        Badge::Number { value, plus } => Some(format!("{value}{}", if plus { "+" } else { "" })),
+    }
+}
+
+fn badge_contains(badge: Badge, x: f64, y: f64) -> bool {
+    match badge {
+        Badge::Dot => {
+            let dx = x - BADGE_DOT_CENTER.0;
+            let dy = y - BADGE_DOT_CENTER.1;
+            dx * dx + dy * dy <= BADGE_DOT_RADIUS * BADGE_DOT_RADIUS
+        }
+        Badge::Number { .. } => {
+            let (left, top, right, bottom) = badge_rect(badge);
+            let radius = (bottom - top).min(right - left) / 2.0;
+            rounded_rect_contains(x, y, left, top, right, bottom, radius)
+        }
+    }
+}
+
+fn badge_text_contains(text: &str, x: f64, y: f64) -> bool {
+    let (left, top, ..) = badge_rect_for_text(text);
+    let text_left = left + BADGE_TEXT_PADDING;
+    let text_top = top + BADGE_TEXT_PADDING;
+    for (index, character) in text.chars().enumerate() {
+        let origin_x = text_left + index as f64 * (3.0 * BADGE_TEXT_SCALE + BADGE_TEXT_GAP);
+        let local_x = (x - origin_x) / BADGE_TEXT_SCALE;
+        let local_y = (y - text_top) / BADGE_TEXT_SCALE;
+        if !(0.0..3.0).contains(&local_x) || !(0.0..5.0).contains(&local_y) {
+            continue;
+        }
+        let Some(glyph) = badge_glyph(character) else {
+            continue;
+        };
+        let column = local_x.floor() as usize;
+        let row = local_y.floor() as usize;
+        if glyph[row] & (1 << (2 - column)) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn badge_rect(badge: Badge) -> (f64, f64, f64, f64) {
+    let text = badge_text(badge).unwrap_or_default();
+    badge_rect_for_text(&text)
+}
+
+fn badge_rect_for_text(text: &str) -> (f64, f64, f64, f64) {
+    let text_width = if text.is_empty() {
+        0.0
+    } else {
+        text.chars().count() as f64 * 3.0 * BADGE_TEXT_SCALE
+            + text.chars().count().saturating_sub(1) as f64 * BADGE_TEXT_GAP
+    };
+    let width = text_width + 2.0 * BADGE_TEXT_PADDING;
+    let height = 5.0 * BADGE_TEXT_SCALE + 2.0 * BADGE_TEXT_PADDING;
+    (
+        BADGE_RIGHT - width,
+        BADGE_TOP,
+        BADGE_RIGHT,
+        BADGE_TOP + height,
+    )
+}
+
+fn badge_glyph(character: char) -> Option<&'static [u8; 5]> {
+    match character {
+        '0'..='9' => Some(&BADGE_DIGITS[character as usize - '0' as usize]),
+        '+' => Some(&BADGE_DIGITS[10]),
+        _ => None,
+    }
+}
+
+fn blend_over(pixel: &mut [u8; 4], color: [u8; 4], alpha: u8) {
+    let source_alpha = color[3] as u32 * alpha as u32 / 255;
+    if source_alpha == 0 {
+        return;
+    }
+    let destination_alpha = pixel[3] as u32;
+    let out_alpha = source_alpha + destination_alpha * (255 - source_alpha) / 255;
+    if out_alpha == 0 {
+        return;
+    }
+    for channel in 0..3 {
+        pixel[channel] = ((color[channel] as u32 * source_alpha
+            + pixel[channel] as u32 * destination_alpha * (255 - source_alpha) / 255)
+            / out_alpha)
+            .min(255) as u8;
+    }
+    pixel[3] = out_alpha as u8;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +351,65 @@ mod tests {
                 .iter()
                 .any(|pixel| (1..255).contains(&pixel[3])),
             "the rounded corners are antialiased"
+        );
+    }
+
+    #[test]
+    fn tray_badges_render_numbers_and_dots() {
+        let base = tray_icon_rgba(
+            32,
+            [211, 211, 211, 255],
+            None,
+            [200, 50, 50, 255],
+            [255, 255, 255, 255],
+        );
+        let dot = tray_icon_rgba(
+            32,
+            [211, 211, 211, 255],
+            Some(Badge::Dot),
+            [70, 160, 225, 255],
+            [255, 255, 255, 255],
+        );
+        let one = tray_icon_rgba(
+            32,
+            [211, 211, 211, 255],
+            Some(Badge::Number {
+                value: 1,
+                plus: false,
+            }),
+            [200, 50, 50, 255],
+            [255, 255, 255, 255],
+        );
+        let many = tray_icon_rgba(
+            32,
+            [211, 211, 211, 255],
+            Some(Badge::Number {
+                value: 99,
+                plus: true,
+            }),
+            [200, 50, 50, 255],
+            [255, 255, 255, 255],
+        );
+        assert_ne!(base, dot);
+        assert_ne!(dot, one);
+        assert_ne!(one, many);
+        assert!(one.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+    }
+
+    #[test]
+    fn template_tray_badge_keeps_digits_transparent() {
+        let icon = tray_template_icon_rgba(
+            44,
+            Some(Badge::Number {
+                value: 12,
+                plus: false,
+            }),
+        );
+        assert_eq!(icon.len(), 44 * 44 * 4);
+        assert!(icon.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+        assert!(
+            icon.as_chunks::<4>().0.iter().any(|pixel| pixel[3] == 0),
+            "the badge digits must be transparent holes"
         );
     }
 

@@ -301,6 +301,38 @@ impl App {
         self.persist_settings();
     }
 
+    pub(super) fn set_show_tray_icon(&mut self, show: bool) {
+        if self.settings.show_tray_icon == show {
+            return;
+        }
+        self.settings.show_tray_icon = show;
+        self.persist_settings();
+    }
+
+    pub(super) fn set_close_to_tray(&mut self, close: bool) {
+        if self.settings.close_to_tray == close {
+            return;
+        }
+        self.settings.close_to_tray = close;
+        self.persist_settings();
+    }
+
+    pub(super) fn set_launch_minimized(&mut self, launch: bool) {
+        if self.settings.launch_minimized == launch {
+            return;
+        }
+        self.settings.launch_minimized = launch;
+        self.persist_settings();
+    }
+
+    pub(super) fn set_tray_icon_theme(&mut self, theme: crate::settings::TrayIconTheme) {
+        if self.settings.tray_icon_theme == theme {
+            return;
+        }
+        self.settings.tray_icon_theme = theme;
+        self.persist_settings();
+    }
+
     pub(super) fn update_window_geometry(&mut self, ctx: &egui::Context) {
         let previous = self.settings.window;
         let geometry = ctx.input(|input| {

@@ -244,7 +244,11 @@ impl Runner {
             wayland,
         });
         self.attach_window(event_loop, window)?;
-        self.run_frame(event_loop);
+        if self.app.should_start_hidden() {
+            self.hide_window();
+        } else {
+            self.run_frame(event_loop);
+        }
         Ok(())
     }
 

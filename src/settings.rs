@@ -18,6 +18,11 @@ const NAV_WIDTH_KEY: &str = "NavWidthPercent";
 const SEND_SHORTCUT_KEY: &str = "SendShortcut";
 const UNREAD_ONLY_KEY: &str = "UnreadOnly";
 const HIDE_JOIN_LEAVE_KEY: &str = "HideJoinLeave";
+const SHOW_TRAY_ICON_KEY: &str = "ShowTrayIcon";
+const CLOSE_TO_TRAY_KEY: &str = "CloseToTray";
+const LAUNCH_MINIMIZED_KEY: &str = "LaunchMinimized";
+const TRAY_ICON_THEME_KEY: &str = "TrayIconTheme";
+const TRAY_NOTICE_SHOWN_KEY: &str = "TrayNoticeShown";
 const REACTION_PICKER_WIDTH_KEY: &str = "ReactionPickerWidth";
 const REACTION_PICKER_HEIGHT_KEY: &str = "ReactionPickerHeight";
 const WINDOW_SECTION: &str = "Window";
@@ -108,6 +113,41 @@ impl SendShortcut {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrayIconTheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl TrayIconTheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "system" => Some(Self::System),
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowGeometry {
     pub width: f32,
@@ -187,6 +227,11 @@ pub struct SettingsValues {
     pub send_shortcut: SendShortcut,
     pub unread_only: bool,
     pub hide_join_leave: bool,
+    pub show_tray_icon: bool,
+    pub close_to_tray: bool,
+    pub launch_minimized: bool,
+    pub tray_icon_theme: TrayIconTheme,
+    pub tray_notice_shown: bool,
     pub window: Option<WindowGeometry>,
 }
 
@@ -204,6 +249,11 @@ impl Default for SettingsValues {
             send_shortcut: SendShortcut::CtrlEnter,
             unread_only: false,
             hide_join_leave: false,
+            show_tray_icon: true,
+            close_to_tray: true,
+            launch_minimized: false,
+            tray_icon_theme: TrayIconTheme::System,
+            tray_notice_shown: false,
             window: None,
         }
     }
@@ -383,6 +433,23 @@ impl SettingsStore {
         };
         let unread_only = parse_ui_bool(&ini, UNREAD_ONLY_KEY, &mut warning);
         let hide_join_leave = parse_ui_bool(&ini, HIDE_JOIN_LEAVE_KEY, &mut warning);
+        let show_tray_icon = parse_ui_bool_or(&ini, SHOW_TRAY_ICON_KEY, true, &mut warning);
+        let close_to_tray = parse_ui_bool_or(&ini, CLOSE_TO_TRAY_KEY, true, &mut warning);
+        let launch_minimized = parse_ui_bool(&ini, LAUNCH_MINIMIZED_KEY, &mut warning);
+        let tray_icon_theme = match ini.get(UI_SECTION, TRAY_ICON_THEME_KEY) {
+            Some(value) => match TrayIconTheme::parse(&value) {
+                Some(theme) => theme,
+                None => {
+                    push_warning(
+                        &mut warning,
+                        "Invalid [UI] TrayIconTheme; using system".to_owned(),
+                    );
+                    TrayIconTheme::System
+                }
+            },
+            None => TrayIconTheme::System,
+        };
+        let tray_notice_shown = parse_ui_bool(&ini, TRAY_NOTICE_SHOWN_KEY, &mut warning);
         let window = parse_window(&ini, &mut warning);
 
         let values = SettingsValues {
@@ -397,6 +464,11 @@ impl SettingsStore {
             send_shortcut,
             unread_only,
             hide_join_leave,
+            show_tray_icon,
+            close_to_tray,
+            launch_minimized,
+            tray_icon_theme,
+            tray_notice_shown,
             window,
         };
         LoadedSettings {
@@ -439,6 +511,11 @@ impl SettingsStore {
             send_shortcut: values.send_shortcut,
             unread_only: values.unread_only,
             hide_join_leave: values.hide_join_leave,
+            show_tray_icon: values.show_tray_icon,
+            close_to_tray: values.close_to_tray,
+            launch_minimized: values.launch_minimized,
+            tray_icon_theme: values.tray_icon_theme,
+            tray_notice_shown: values.tray_notice_shown,
             window: values.window.map(WindowGeometry::clamped),
         };
         if self.last_saved.as_ref() == Some(&normalized) {
@@ -491,6 +568,47 @@ impl SettingsStore {
             UI_SECTION,
             HIDE_JOIN_LEAVE_KEY,
             Some(if normalized.hide_join_leave {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            SHOW_TRAY_ICON_KEY,
+            Some(if normalized.show_tray_icon {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            CLOSE_TO_TRAY_KEY,
+            Some(if normalized.close_to_tray {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            LAUNCH_MINIMIZED_KEY,
+            Some(if normalized.launch_minimized {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            TRAY_ICON_THEME_KEY,
+            Some(normalized.tray_icon_theme.as_str()),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            TRAY_NOTICE_SHOWN_KEY,
+            Some(if normalized.tray_notice_shown {
                 "true"
             } else {
                 "false"
@@ -569,15 +687,25 @@ fn parse_bool(value: &str) -> Option<bool> {
 }
 
 fn parse_ui_bool(ini: &Ini, key: &str, warning: &mut Option<String>) -> bool {
+    parse_ui_bool_or(ini, key, false, warning)
+}
+
+fn parse_ui_bool_or(ini: &Ini, key: &str, default: bool, warning: &mut Option<String>) -> bool {
     match ini.get(UI_SECTION, key) {
         Some(value) => match parse_bool(&value) {
             Some(flag) => flag,
             None => {
-                push_warning(warning, format!("Invalid [UI] {key}; using off"));
-                false
+                push_warning(
+                    warning,
+                    format!(
+                        "Invalid [UI] {key}; using {}",
+                        if default { "on" } else { "off" }
+                    ),
+                );
+                default
             }
         },
-        None => false,
+        None => default,
     }
 }
 
@@ -961,6 +1089,11 @@ mod tests {
             send_shortcut: SendShortcut::Enter,
             unread_only: true,
             hide_join_leave: true,
+            show_tray_icon: false,
+            close_to_tray: false,
+            launch_minimized: true,
+            tray_icon_theme: TrayIconTheme::Light,
+            tray_notice_shown: true,
             window: Some(WindowGeometry {
                 width: 1280.0,
                 height: 800.0,
@@ -977,6 +1110,11 @@ mod tests {
         assert_eq!(loaded.values.send_shortcut, SendShortcut::Enter);
         assert!(loaded.values.unread_only);
         assert!(loaded.values.hide_join_leave);
+        assert!(!loaded.values.show_tray_icon);
+        assert!(!loaded.values.close_to_tray);
+        assert!(loaded.values.launch_minimized);
+        assert_eq!(loaded.values.tray_icon_theme, TrayIconTheme::Light);
+        assert!(loaded.values.tray_notice_shown);
         let window = loaded.values.window.unwrap();
         assert_eq!(window.width, 1280.0);
         assert_eq!(window.height, 800.0);
@@ -1372,6 +1510,79 @@ mod tests {
     }
 
     #[test]
+    fn tray_settings_default_to_a_running_tray() {
+        let path = test_path("tray-defaults.ini");
+        let loaded = SettingsStore::load_from_path(path);
+        assert!(loaded.values.show_tray_icon);
+        assert!(loaded.values.close_to_tray);
+        assert!(!loaded.values.launch_minimized);
+        assert_eq!(loaded.values.tray_icon_theme, TrayIconTheme::System);
+        assert!(!loaded.values.tray_notice_shown);
+    }
+
+    #[test]
+    fn tray_settings_round_trip() {
+        let path = test_path("tray-settings.ini");
+        let mut store = SettingsStore::at_path(path.clone());
+        let mut saved = values("https://example.org", "user", DEFAULT_FONT_SIZE);
+        saved.show_tray_icon = false;
+        saved.close_to_tray = false;
+        saved.launch_minimized = true;
+        saved.tray_icon_theme = TrayIconTheme::Dark;
+        saved.tray_notice_shown = true;
+        assert!(store.save(&saved).unwrap());
+
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert!(!loaded.values.show_tray_icon);
+        assert!(!loaded.values.close_to_tray);
+        assert!(loaded.values.launch_minimized);
+        assert_eq!(loaded.values.tray_icon_theme, TrayIconTheme::Dark);
+        assert!(loaded.values.tray_notice_shown);
+        let mut parsed = Ini::new_cs();
+        parsed.read(fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            parsed.get(UI_SECTION, SHOW_TRAY_ICON_KEY).as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            parsed.get(UI_SECTION, TRAY_ICON_THEME_KEY).as_deref(),
+            Some("dark")
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn invalid_tray_settings_fall_back_with_a_warning() {
+        let path = test_path("invalid-tray.ini");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "[UI]\nShowTrayIcon = maybe\nCloseToTray = sometimes\nTrayIconTheme = neon\n",
+        )
+        .unwrap();
+        let loaded = SettingsStore::load_from_path(path);
+        assert!(loaded.values.show_tray_icon);
+        assert!(loaded.values.close_to_tray);
+        assert_eq!(loaded.values.tray_icon_theme, TrayIconTheme::System);
+        let warning = loaded.warning.unwrap_or_default();
+        assert!(warning.contains("ShowTrayIcon"));
+        assert!(warning.contains("CloseToTray"));
+        assert!(warning.contains("TrayIconTheme"));
+    }
+
+    #[test]
+    fn tray_icon_theme_names_parse() {
+        assert_eq!(
+            TrayIconTheme::parse(" System "),
+            Some(TrayIconTheme::System)
+        );
+        assert_eq!(TrayIconTheme::parse("LIGHT"), Some(TrayIconTheme::Light));
+        assert_eq!(TrayIconTheme::parse("dark"), Some(TrayIconTheme::Dark));
+        assert_eq!(TrayIconTheme::parse("auto"), None);
+        assert_eq!(TrayIconTheme::System.label(), "System");
+    }
+
+    #[test]
     fn saving_clamps_out_of_range_window_geometry() {
         let path = test_path("clamped.ini");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1388,6 +1599,11 @@ mod tests {
             send_shortcut: SendShortcut::CtrlEnter,
             unread_only: false,
             hide_join_leave: false,
+            show_tray_icon: true,
+            close_to_tray: true,
+            launch_minimized: false,
+            tray_icon_theme: TrayIconTheme::System,
+            tray_notice_shown: false,
             window: Some(WindowGeometry {
                 width: 100.0,
                 height: 100.0,

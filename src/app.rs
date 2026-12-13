@@ -131,6 +131,7 @@ pub struct App {
     tray: Option<crate::tray::SystemTray>,
     shutting_down: bool,
     window_hidden: bool,
+    tray_notice_pending: bool,
 }
 
 impl App {
@@ -224,11 +225,30 @@ impl App {
             tray: None,
             shutting_down: false,
             window_hidden: false,
+            tray_notice_pending: false,
         }
     }
 
     pub(crate) fn init_platform_controls(&mut self, ctx: &egui::Context) {
-        self.tray = crate::tray::SystemTray::new(ctx.clone(), self.runtime.handle());
+        self.tray = crate::tray::SystemTray::new(
+            ctx.clone(),
+            self.runtime.handle(),
+            self.settings.show_tray_icon,
+        );
+    }
+
+    pub(crate) fn should_start_hidden(&self) -> bool {
+        self.settings.launch_minimized
+            && self
+                .tray
+                .as_ref()
+                .is_some_and(crate::tray::SystemTray::is_available)
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        self.window_hidden = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     fn sender(&self) -> EventSender {
@@ -246,6 +266,11 @@ impl App {
     }
 
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        if !self.settings.tray_notice_shown {
+            self.settings.tray_notice_shown = true;
+            self.tray_notice_pending = true;
+            self.persist_settings();
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         self.window_hidden = true;
     }
@@ -262,10 +287,10 @@ impl App {
     }
 
     pub(crate) fn logic(&mut self, ctx: &egui::Context) {
-        let (quit, show, hide, settings, about, tray_available) = match self.tray.as_ref() {
+        let (quit, toggle, hide, settings, about, tray_available) = match self.tray.as_ref() {
             Some(tray) => (
                 tray.take_quit_request(),
-                tray.take_show_request(),
+                tray.take_toggle_request(),
                 tray.take_hide_request(),
                 tray.take_settings_request(),
                 tray.take_about_request(),
@@ -276,25 +301,44 @@ impl App {
         if quit {
             self.request_quit(ctx);
         }
-        if show {
-            self.window_hidden = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        if toggle {
+            if self.state.window_active {
+                self.hide_to_tray(ctx);
+            } else {
+                self.show_window(ctx);
+            }
         }
         if settings {
+            self.show_window(ctx);
             self.overlays.settings_open = true;
         }
         if about {
+            self.show_window(ctx);
             self.overlays.about_open = true;
         }
         if ctx.input(|input| input.viewport().close_requested())
-            && crate::tray::should_hide_on_close(self.shutting_down, tray_available)
+            && crate::tray::should_hide_on_close(
+                self.shutting_down,
+                tray_available,
+                self.settings.close_to_tray,
+            )
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.hide_to_tray(ctx);
         }
         if hide {
-            self.hide_to_tray(ctx);
+            if crate::tray::should_hide_on_close(
+                self.shutting_down,
+                tray_available,
+                self.settings.close_to_tray,
+            ) {
+                self.hide_to_tray(ctx);
+            } else {
+                self.request_quit(ctx);
+            }
+        }
+        if self.window_hidden && !tray_available {
+            self.show_window(ctx);
         }
         self.update_window_geometry(ctx);
 
@@ -311,9 +355,16 @@ impl App {
         self.run_pending_permalink();
         self.run_pending_thread_focus();
         self.run_pending_unread_scroll();
-        let (direct_unread, other_unread) = self.state.tray_unread_state();
+        if self.tray_notice_pending && !self.window_hidden {
+            self.tray_notice_pending = false;
+            self.state
+                .set_status("mmzero is still running in the background. Use Quit mmzero to exit.");
+        }
+        let status = self.state.tray_status();
+        let dark = ctx.global_style().visuals.dark_mode;
         if let Some(tray) = self.tray.as_mut() {
-            tray.set_unread(direct_unread, other_unread);
+            tray.set_status(status, self.settings.tray_icon_theme, dark);
+            tray.set_window_active(self.state.window_active);
         }
         if let Some(action) = self.state.take_pending_refresh_posts() {
             self.handle_action(action);

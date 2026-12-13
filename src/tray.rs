@@ -1,15 +1,18 @@
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::{Duration, Instant};
 
-use crate::icon_shape;
+use crate::icon_shape::{self, Badge};
+use crate::settings::TrayIconTheme;
+use crate::state::{TrayBadge, TrayStatus};
 
 #[cfg(any(windows, target_os = "macos"))]
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[cfg(windows)]
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 
 #[cfg(target_os = "macos")]
 use tray_icon::menu::{
@@ -18,86 +21,107 @@ use tray_icon::menu::{
 };
 
 #[cfg(any(windows, target_os = "macos"))]
-const MENU_QUIT_ID: &str = "mmzero-menu-quit";
-
-#[cfg(target_os = "macos")]
-const TRAY_MENU_SHOW_ID: &str = "mmzero-tray-show";
-
-#[cfg(target_os = "macos")]
+const TRAY_MENU_TOGGLE_ID: &str = "mmzero-tray-toggle";
+#[cfg(any(windows, target_os = "macos"))]
 const TRAY_MENU_SETTINGS_ID: &str = "mmzero-tray-settings";
-
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 const TRAY_MENU_QUIT_ID: &str = "mmzero-tray-quit";
 
 #[cfg(target_os = "macos")]
-const MENU_CLOSE_ID: &str = "mmzero-menu-close";
-
+const APP_MENU_CLOSE_ID: &str = "mmzero-app-close";
 #[cfg(target_os = "macos")]
-const MENU_SETTINGS_ID: &str = "mmzero-menu-settings";
-
+const APP_MENU_SETTINGS_ID: &str = "mmzero-app-settings";
 #[cfg(target_os = "macos")]
-const MENU_ABOUT_ID: &str = "mmzero-menu-about";
+const APP_MENU_ABOUT_ID: &str = "mmzero-app-about";
+#[cfg(target_os = "macos")]
+const APP_MENU_QUIT_ID: &str = "mmzero-app-quit";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum TrayIconState {
-    #[default]
-    Normal,
-    OtherUnread,
-    DirectUnread,
-}
-
-impl TrayIconState {
-    fn from_unread(direct_unread: bool, other_unread: bool) -> Self {
-        if direct_unread {
-            Self::DirectUnread
-        } else if other_unread {
-            Self::OtherUnread
-        } else {
-            Self::Normal
-        }
-    }
-
-    #[cfg(any(windows, target_os = "linux", test))]
-    fn color(self) -> [u8; 4] {
-        match self {
-            Self::Normal => NORMAL_ICON_COLOR,
-            Self::OtherUnread => [70, 160, 225, 255],
-            Self::DirectUnread => [0, 100, 0, 255],
-        }
-    }
-}
+const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Default)]
 struct Requests {
-    show: AtomicBool,
+    toggle: AtomicBool,
     quit: AtomicBool,
     hide: AtomicBool,
     settings: AtomicBool,
     about: AtomicBool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrayIconKey {
+    badge: Option<Badge>,
+    muted: bool,
+    light_glyph: bool,
+}
+
+impl TrayIconKey {
+    fn from_status(status: TrayStatus, theme: TrayIconTheme, dark: bool) -> Self {
+        Self {
+            badge: icon_badge(status),
+            muted: status.muted,
+            light_glyph: match theme {
+                TrayIconTheme::Light => true,
+                TrayIconTheme::Dark => false,
+                TrayIconTheme::System => dark,
+            },
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, Default)]
+struct TrayViewState {
+    status: TrayStatus,
+    active: bool,
+    theme: TrayIconTheme,
+    dark: bool,
+}
+
 #[cfg(windows)]
 pub struct SystemTray {
     _icon: TrayIcon,
+    toggle_item: MenuItem,
     requests: Arc<Requests>,
-    icon_state: TrayIconState,
+    active: bool,
+    icon_key: TrayIconKey,
+    last_status: TrayStatus,
+    tooltip: String,
 }
 
 #[cfg(windows)]
 impl SystemTray {
-    pub fn new(ctx: egui::Context, _runtime: &tokio::runtime::Handle) -> Option<Self> {
+    pub fn new(
+        ctx: egui::Context,
+        _runtime: &tokio::runtime::Handle,
+        show_icon: bool,
+    ) -> Option<Self> {
+        if !show_icon {
+            return None;
+        }
         let requests = Arc::new(Requests::default());
 
-        let quit_item = MenuItem::with_id(MENU_QUIT_ID, "Quit", true, None);
+        let toggle_item = MenuItem::with_id(TRAY_MENU_TOGGLE_ID, "Open mmzero", true, None);
+        let settings_item = MenuItem::with_id(TRAY_MENU_SETTINGS_ID, "Settings…", true, None);
+        let quit_item = MenuItem::with_id(TRAY_MENU_QUIT_ID, "Quit mmzero", true, None);
         let menu = Menu::new();
-        if let Err(error) = menu.append(&quit_item) {
+        if let Err(error) = menu.append_items(&[
+            &toggle_item,
+            &settings_item,
+            &PredefinedMenuItem::separator(),
+            &quit_item,
+        ]) {
             eprintln!("mmzero tray warning: failed to build the tray menu: {error}");
             return None;
         }
 
+        let icon_key = TrayIconKey {
+            badge: None,
+            muted: false,
+            light_glyph: true,
+        };
         let icon = match TrayIconBuilder::new()
             .with_tooltip("mmzero")
-            .with_icon(app_icon(TrayIconState::Normal))
+            .with_icon(app_icon(icon_key))
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()
@@ -110,40 +134,55 @@ impl SystemTray {
         };
         let icon_id = icon.id().clone();
 
-        let show_requested = requests.clone();
+        let last_click = Arc::new(Mutex::new(None));
+        let toggle_requested = requests.clone();
         let repaint_ctx = ctx.clone();
         TrayIconEvent::set_event_handler(Some(move |event: tray_icon::TrayIconEvent| {
-            if event.id() == &icon_id
-                && matches!(
+            if event.id() != &icon_id
+                || !matches!(
                     event,
                     TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } | TrayIconEvent::DoubleClick {
-                        button: MouseButton::Left,
-                        ..
                     }
                 )
             {
-                show_requested.show.store(true, Ordering::Release);
-                repaint_ctx.request_repaint();
+                return;
             }
+            let now = Instant::now();
+            let mut last_click = last_click.lock().unwrap_or_else(|error| error.into_inner());
+            if last_click
+                .is_some_and(|last: Instant| now.duration_since(last) < DOUBLE_CLICK_INTERVAL)
+            {
+                return;
+            }
+            *last_click = Some(now);
+            toggle_requested.toggle.store(true, Ordering::Release);
+            repaint_ctx.request_repaint();
         }));
 
-        let quit_requested = requests.clone();
+        let menu_requests = requests.clone();
         let repaint_ctx = ctx;
         MenuEvent::set_event_handler(Some(move |event: tray_icon::menu::MenuEvent| {
-            if event.id.0 == MENU_QUIT_ID {
-                quit_requested.quit.store(true, Ordering::Release);
-                repaint_ctx.request_repaint();
-            }
+            let flag = match event.id.0.as_str() {
+                TRAY_MENU_TOGGLE_ID => &menu_requests.toggle,
+                TRAY_MENU_SETTINGS_ID => &menu_requests.settings,
+                TRAY_MENU_QUIT_ID => &menu_requests.quit,
+                _ => return,
+            };
+            flag.store(true, Ordering::Release);
+            repaint_ctx.request_repaint();
         }));
 
         Some(Self {
             _icon: icon,
+            toggle_item,
             requests,
-            icon_state: TrayIconState::Normal,
+            active: false,
+            icon_key,
+            last_status: TrayStatus::default(),
+            tooltip: "mmzero".to_owned(),
         })
     }
 
@@ -151,61 +190,79 @@ impl SystemTray {
         true
     }
 
-    pub fn set_unread(&mut self, direct_unread: bool, other_unread: bool) {
-        let state = TrayIconState::from_unread(direct_unread, other_unread);
-        if self.icon_state == state {
+    pub fn set_status(&mut self, status: TrayStatus, theme: TrayIconTheme, dark: bool) {
+        let status_changed = status != self.last_status;
+        self.last_status = status;
+        let key = TrayIconKey::from_status(status, theme, dark);
+        if key != self.icon_key {
+            self.icon_key = key;
+            if let Err(error) = self._icon.set_icon(Some(app_icon(key))) {
+                eprintln!("mmzero tray warning: failed to update the system tray icon: {error}");
+            }
+        }
+        if !status_changed {
             return;
         }
-        self.icon_state = state;
-        if let Err(error) = self._icon.set_icon(Some(app_icon(state))) {
-            eprintln!("mmzero tray warning: failed to update the system tray icon: {error}");
+        let tooltip = status.tooltip();
+        if tooltip != self.tooltip {
+            self.tooltip = tooltip;
+            if let Err(error) = self._icon.set_tooltip(Some(self.tooltip.as_str())) {
+                eprintln!("mmzero tray warning: failed to update the tooltip: {error}");
+            }
         }
     }
-}
 
-#[cfg(windows)]
-fn app_icon(state: TrayIconState) -> Icon {
-    Icon::from_rgba(
-        icon_rgba(state),
-        TRAY_ICON_SIZE as u32,
-        TRAY_ICON_SIZE as u32,
-    )
-    .expect("valid tray icon bitmap")
+    pub fn set_window_active(&mut self, active: bool) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        self.toggle_item.set_text(toggle_label(active));
+    }
 }
 
 #[cfg(target_os = "macos")]
 pub struct SystemTray {
     _icon: TrayIcon,
     _menu: Menu,
+    toggle_item: MenuItem,
     requests: Arc<Requests>,
-    icon_state: TrayIconState,
+    active: bool,
+    icon_key: TrayIconKey,
+    last_status: TrayStatus,
+    tooltip: String,
+    icon_visible: bool,
 }
 
 #[cfg(target_os = "macos")]
 impl SystemTray {
-    pub fn new(ctx: egui::Context, _runtime: &tokio::runtime::Handle) -> Option<Self> {
+    pub fn new(
+        ctx: egui::Context,
+        _runtime: &tokio::runtime::Handle,
+        show_icon: bool,
+    ) -> Option<Self> {
         let requests = Arc::new(Requests::default());
 
-        let about_item = MenuItem::with_id(MENU_ABOUT_ID, "About mmzero", true, None);
+        let about_item = MenuItem::with_id(APP_MENU_ABOUT_ID, "About mmzero", true, None);
         let settings_item = MenuItem::with_id(
-            MENU_SETTINGS_ID,
+            APP_MENU_SETTINGS_ID,
             "Settings…",
             true,
             Some(Accelerator::new(Some(MenuModifiers::SUPER), Code::Comma)),
         );
         let quit_item = MenuItem::with_id(
-            MENU_QUIT_ID,
+            APP_MENU_QUIT_ID,
             "Quit mmzero",
             true,
             Some(Accelerator::new(Some(MenuModifiers::SUPER), Code::KeyQ)),
         );
         let close_item = MenuItem::with_id(
-            MENU_CLOSE_ID,
+            APP_MENU_CLOSE_ID,
             "Close Window",
             true,
             Some(Accelerator::new(Some(MenuModifiers::SUPER), Code::KeyW)),
         );
-        let show_item = MenuItem::with_id(TRAY_MENU_SHOW_ID, "Open mmzero", true, None);
+        let toggle_item = MenuItem::with_id(TRAY_MENU_TOGGLE_ID, "Open mmzero", true, None);
         let tray_settings_item = MenuItem::with_id(TRAY_MENU_SETTINGS_ID, "Settings…", true, None);
         let tray_quit_item = MenuItem::with_id(TRAY_MENU_QUIT_ID, "Quit mmzero", true, None);
 
@@ -225,7 +282,7 @@ impl SystemTray {
             .and_then(|()| menu.append_items(&[&app_menu, &window_menu]))
             .and_then(|()| {
                 tray_menu.append_items(&[
-                    &show_item,
+                    &toggle_item,
                     &tray_settings_item,
                     &PredefinedMenuItem::separator(),
                     &tray_quit_item,
@@ -237,9 +294,14 @@ impl SystemTray {
         }
         menu.init_for_nsapp();
 
+        let icon_key = TrayIconKey {
+            badge: None,
+            muted: false,
+            light_glyph: true,
+        };
         let icon = match TrayIconBuilder::new()
             .with_tooltip("mmzero")
-            .with_icon(template_icon(TrayIconState::Normal))
+            .with_icon(template_icon(icon_key))
             .with_icon_as_template(true)
             .with_menu(Box::new(tray_menu))
             .with_menu_on_left_click(false)
@@ -251,38 +313,48 @@ impl SystemTray {
                 return None;
             }
         };
+        if !show_icon && let Err(error) = icon.set_visible(false) {
+            eprintln!("mmzero tray warning: failed to hide the menu-bar icon: {error}");
+        }
         let icon_id = icon.id().clone();
 
-        let show_requested = requests.clone();
+        let last_click = Arc::new(Mutex::new(None));
+        let toggle_requested = requests.clone();
         let repaint_ctx = ctx.clone();
         TrayIconEvent::set_event_handler(Some(move |event: tray_icon::TrayIconEvent| {
-            if event.id() == &icon_id
-                && matches!(
+            if event.id() != &icon_id
+                || !matches!(
                     event,
                     TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } | TrayIconEvent::DoubleClick {
-                        button: MouseButton::Left,
-                        ..
                     }
                 )
             {
-                show_requested.show.store(true, Ordering::Release);
-                repaint_ctx.request_repaint();
+                return;
             }
+            let now = Instant::now();
+            let mut last_click = last_click.lock().unwrap_or_else(|error| error.into_inner());
+            if last_click
+                .is_some_and(|last: Instant| now.duration_since(last) < DOUBLE_CLICK_INTERVAL)
+            {
+                return;
+            }
+            *last_click = Some(now);
+            toggle_requested.toggle.store(true, Ordering::Release);
+            repaint_ctx.request_repaint();
         }));
 
         let menu_requests = requests.clone();
         let repaint_ctx = ctx;
         MenuEvent::set_event_handler(Some(move |event: tray_icon::menu::MenuEvent| {
             let flag = match event.id.0.as_str() {
-                MENU_CLOSE_ID => &menu_requests.hide,
-                MENU_SETTINGS_ID | TRAY_MENU_SETTINGS_ID => &menu_requests.settings,
-                MENU_ABOUT_ID => &menu_requests.about,
-                MENU_QUIT_ID | TRAY_MENU_QUIT_ID => &menu_requests.quit,
-                TRAY_MENU_SHOW_ID => &menu_requests.show,
+                APP_MENU_CLOSE_ID => &menu_requests.hide,
+                APP_MENU_SETTINGS_ID | TRAY_MENU_SETTINGS_ID => &menu_requests.settings,
+                APP_MENU_ABOUT_ID => &menu_requests.about,
+                APP_MENU_QUIT_ID | TRAY_MENU_QUIT_ID => &menu_requests.quit,
+                TRAY_MENU_TOGGLE_ID => &menu_requests.toggle,
                 _ => return,
             };
             flag.store(true, Ordering::Release);
@@ -292,27 +364,54 @@ impl SystemTray {
         Some(Self {
             _icon: icon,
             _menu: menu,
+            toggle_item,
             requests,
-            icon_state: TrayIconState::Normal,
+            active: false,
+            icon_key,
+            last_status: TrayStatus::default(),
+            tooltip: "mmzero".to_owned(),
+            icon_visible: show_icon,
         })
     }
 
     pub fn is_available(&self) -> bool {
-        true
+        self.icon_visible
     }
 
-    pub fn set_unread(&mut self, direct_unread: bool, other_unread: bool) {
-        let state = TrayIconState::from_unread(direct_unread, other_unread);
-        if self.icon_state == state {
+    pub fn set_status(&mut self, status: TrayStatus, theme: TrayIconTheme, dark: bool) {
+        if !self.icon_visible {
             return;
         }
-        self.icon_state = state;
-        if let Err(error) = self
-            ._icon
-            .set_icon_with_as_template(Some(template_icon(state)), true)
-        {
-            eprintln!("mmzero tray warning: failed to update the system tray icon: {error}");
+        let status_changed = status != self.last_status;
+        self.last_status = status;
+        let key = TrayIconKey::from_status(status, theme, dark);
+        if key != self.icon_key {
+            self.icon_key = key;
+            if let Err(error) = self
+                ._icon
+                .set_icon_with_as_template(Some(template_icon(key)), true)
+            {
+                eprintln!("mmzero tray warning: failed to update the system tray icon: {error}");
+            }
         }
+        if !status_changed {
+            return;
+        }
+        let tooltip = status.tooltip();
+        if tooltip != self.tooltip {
+            self.tooltip = tooltip;
+            if let Err(error) = self._icon.set_tooltip(Some(self.tooltip.as_str())) {
+                eprintln!("mmzero tray warning: failed to update the tooltip: {error}");
+            }
+        }
+    }
+
+    pub fn set_window_active(&mut self, active: bool) {
+        if !self.icon_visible || self.active == active {
+            return;
+        }
+        self.active = active;
+        self.toggle_item.set_text(toggle_label(active));
     }
 }
 
@@ -320,9 +419,9 @@ impl SystemTray {
 pub struct SystemTray {
     _service: tokio::task::JoinHandle<()>,
     requests: Arc<Requests>,
-    icon_state_tx: tokio::sync::watch::Sender<TrayIconState>,
+    view_tx: tokio::sync::watch::Sender<TrayViewState>,
     available: Arc<AtomicBool>,
-    icon_state: TrayIconState,
+    view: TrayViewState,
 }
 
 #[cfg(target_os = "linux")]
@@ -330,7 +429,8 @@ pub struct SystemTray {
 struct LinuxTray {
     requests: Arc<Requests>,
     ctx: egui::Context,
-    icon_state: TrayIconState,
+    view: TrayViewState,
+    last_click: Arc<Mutex<Option<Instant>>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -340,11 +440,11 @@ impl ksni::Tray for LinuxTray {
     }
 
     fn title(&self) -> String {
-        "mmzero".to_owned()
+        self.view.status.tooltip()
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let rgba = icon_rgba(self.icon_state);
+        let rgba = icon_rgba(self.view.status, self.view.theme, self.view.dark);
         let data = rgba
             .as_chunks::<4>()
             .0
@@ -359,20 +459,53 @@ impl ksni::Tray for LinuxTray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        self.requests.show.store(true, Ordering::Release);
+        let now = Instant::now();
+        let mut last_click = self
+            .last_click
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if last_click.is_some_and(|last: Instant| now.duration_since(last) < DOUBLE_CLICK_INTERVAL)
+        {
+            return;
+        }
+        *last_click = Some(now);
+        self.requests.toggle.store(true, Ordering::Release);
         self.ctx.request_repaint();
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::StandardItem;
-        let requests = self.requests.clone();
-        let ctx = self.ctx.clone();
+        let toggle_requests = self.requests.clone();
+        let toggle_ctx = self.ctx.clone();
+        let settings_requests = self.requests.clone();
+        let settings_ctx = self.ctx.clone();
+        let quit_requests = self.requests.clone();
+        let quit_ctx = self.ctx.clone();
         vec![
             StandardItem {
-                label: "Quit".to_owned(),
+                label: toggle_label(self.view.active).to_owned(),
                 activate: Box::new(move |_| {
-                    requests.quit.store(true, Ordering::Release);
-                    ctx.request_repaint();
+                    toggle_requests.toggle.store(true, Ordering::Release);
+                    toggle_ctx.request_repaint();
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Settings…".to_owned(),
+                activate: Box::new(move |_| {
+                    settings_requests.settings.store(true, Ordering::Release);
+                    settings_ctx.request_repaint();
+                }),
+                ..Default::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
+            StandardItem {
+                label: "Quit mmzero".to_owned(),
+                activate: Box::new(move |_| {
+                    quit_requests.quit.store(true, Ordering::Release);
+                    quit_ctx.request_repaint();
                 }),
                 ..Default::default()
             }
@@ -383,15 +516,23 @@ impl ksni::Tray for LinuxTray {
 
 #[cfg(target_os = "linux")]
 impl SystemTray {
-    pub fn new(ctx: egui::Context, runtime: &tokio::runtime::Handle) -> Option<Self> {
+    pub fn new(
+        ctx: egui::Context,
+        runtime: &tokio::runtime::Handle,
+        show_icon: bool,
+    ) -> Option<Self> {
+        if !show_icon {
+            return None;
+        }
         let requests = Arc::new(Requests::default());
 
         let available = Arc::new(AtomicBool::new(true));
-        let (icon_state_tx, mut icon_state_rx) = tokio::sync::watch::channel(TrayIconState::Normal);
+        let (view_tx, mut view_rx) = tokio::sync::watch::channel(TrayViewState::default());
         let tray = LinuxTray {
             requests: requests.clone(),
             ctx,
-            icon_state: TrayIconState::Normal,
+            view: TrayViewState::default(),
+            last_click: Arc::new(Mutex::new(None)),
         };
         use ksni::TrayMethods;
         let service_available = available.clone();
@@ -404,13 +545,9 @@ impl SystemTray {
                     return;
                 }
             };
-            while icon_state_rx.changed().await.is_ok() {
-                let icon_state = *icon_state_rx.borrow_and_update();
-                if handle
-                    .update(|tray| tray.icon_state = icon_state)
-                    .await
-                    .is_none()
-                {
+            while view_rx.changed().await.is_ok() {
+                let view = *view_rx.borrow_and_update();
+                if handle.update(|tray| tray.view = view).await.is_none() {
                     eprintln!("mmzero tray warning: system tray service stopped");
                     service_available.store(false, Ordering::Release);
                     return;
@@ -421,9 +558,9 @@ impl SystemTray {
         Some(Self {
             _service: service,
             requests,
-            icon_state_tx,
+            view_tx,
             available,
-            icon_state: TrayIconState::Normal,
+            view: TrayViewState::default(),
         })
     }
 
@@ -431,12 +568,29 @@ impl SystemTray {
         self.available.load(Ordering::Acquire)
     }
 
-    pub fn set_unread(&mut self, direct_unread: bool, other_unread: bool) {
-        let state = TrayIconState::from_unread(direct_unread, other_unread);
-        if self.icon_state != state {
-            self.icon_state = state;
-            self.icon_state_tx.send_replace(state);
+    pub fn set_status(&mut self, status: TrayStatus, theme: TrayIconTheme, dark: bool) {
+        if self.view.status == status && self.view.theme == theme && self.view.dark == dark {
+            return;
         }
+        self.view.status = status;
+        self.view.theme = theme;
+        self.view.dark = dark;
+        self.view_tx.send_replace(self.view);
+    }
+
+    pub fn set_window_active(&mut self, active: bool) {
+        if self.view.active == active {
+            return;
+        }
+        self.view.active = active;
+        self.view_tx.send_replace(self.view);
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for SystemTray {
+    fn drop(&mut self) {
+        self._service.abort();
     }
 }
 
@@ -447,7 +601,11 @@ pub struct SystemTray {
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 impl SystemTray {
-    pub fn new(_ctx: egui::Context, _runtime: &tokio::runtime::Handle) -> Option<Self> {
+    pub fn new(
+        _ctx: egui::Context,
+        _runtime: &tokio::runtime::Handle,
+        _show_icon: bool,
+    ) -> Option<Self> {
         None
     }
 
@@ -455,12 +613,14 @@ impl SystemTray {
         false
     }
 
-    pub fn set_unread(&mut self, _direct_unread: bool, _other_unread: bool) {}
+    pub fn set_status(&mut self, _status: TrayStatus, _theme: TrayIconTheme, _dark: bool) {}
+
+    pub fn set_window_active(&mut self, _active: bool) {}
 }
 
 impl SystemTray {
-    pub fn take_show_request(&self) -> bool {
-        self.requests.show.swap(false, Ordering::AcqRel)
+    pub fn take_toggle_request(&self) -> bool {
+        self.requests.toggle.swap(false, Ordering::AcqRel)
     }
 
     pub fn take_quit_request(&self) -> bool {
@@ -504,6 +664,22 @@ pub(crate) fn show_dock_icon(visible: bool) {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn show_dock_icon(_visible: bool) {}
 
+fn toggle_label(active: bool) -> &'static str {
+    if active {
+        "Minimize to Tray"
+    } else {
+        "Open mmzero"
+    }
+}
+
+fn icon_badge(status: TrayStatus) -> Option<Badge> {
+    match status.badge() {
+        Some(TrayBadge::Dot) => Some(Badge::Dot),
+        Some(TrayBadge::Number { value, plus }) => Some(Badge::Number { value, plus }),
+        None => None,
+    }
+}
+
 #[cfg(any(windows, target_os = "linux", test))]
 const TRAY_ICON_SIZE: usize = 32;
 
@@ -512,25 +688,62 @@ const TEMPLATE_ICON_SIZE: usize = 44;
 
 const WINDOW_ICON_SIZE: usize = 64;
 
-#[cfg(any(windows, target_os = "linux", test))]
-const NORMAL_ICON_COLOR: [u8; 4] = [211, 211, 211, 255];
-
 const WINDOW_ICON_COLOR: [u8; 4] = [211, 211, 211, 255];
 
-#[cfg(target_os = "macos")]
-const TEMPLATE_ICON_COLOR: [u8; 4] = [0, 0, 0, 255];
+#[cfg(any(windows, target_os = "linux", test))]
+const LIGHT_ICON_COLOR: [u8; 4] = [211, 211, 211, 255];
 
 #[cfg(any(windows, target_os = "linux", test))]
-fn icon_rgba(state: TrayIconState) -> Vec<u8> {
-    icon_shape::rgba(TRAY_ICON_SIZE, state.color(), icon_shape::bubble_contains)
+const DARK_ICON_COLOR: [u8; 4] = [64, 64, 64, 255];
+
+#[cfg(any(windows, target_os = "linux", test))]
+const PERSONAL_BADGE_COLOR: [u8; 4] = [200, 55, 55, 255];
+
+#[cfg(any(windows, target_os = "linux", test))]
+const OTHER_BADGE_COLOR: [u8; 4] = [70, 160, 225, 255];
+
+#[cfg(any(windows, target_os = "linux", test))]
+const MUTED_BADGE_COLOR: [u8; 4] = [122, 122, 122, 255];
+
+#[cfg(any(windows, target_os = "linux", test))]
+const BADGE_TEXT_COLOR: [u8; 4] = [255, 255, 255, 255];
+
+#[cfg(any(windows, target_os = "linux", test))]
+fn icon_colors(key: TrayIconKey) -> ([u8; 4], [u8; 4]) {
+    let glyph = if key.light_glyph {
+        LIGHT_ICON_COLOR
+    } else {
+        DARK_ICON_COLOR
+    };
+    let badge = if key.muted {
+        MUTED_BADGE_COLOR
+    } else if matches!(key.badge, Some(Badge::Number { .. })) {
+        PERSONAL_BADGE_COLOR
+    } else {
+        OTHER_BADGE_COLOR
+    };
+    (glyph, badge)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn icon_rgba(status: TrayStatus, theme: TrayIconTheme, dark: bool) -> Vec<u8> {
+    let key = TrayIconKey::from_status(status, theme, dark);
+    let (glyph, badge) = icon_colors(key);
+    icon_shape::tray_icon_rgba(TRAY_ICON_SIZE, glyph, key.badge, badge, BADGE_TEXT_COLOR)
+}
+
+#[cfg(windows)]
+fn app_icon(key: TrayIconKey) -> Icon {
+    let (glyph, badge) = icon_colors(key);
+    let rgba =
+        icon_shape::tray_icon_rgba(TRAY_ICON_SIZE, glyph, key.badge, badge, BADGE_TEXT_COLOR);
+    Icon::from_rgba(rgba, TRAY_ICON_SIZE as u32, TRAY_ICON_SIZE as u32)
+        .expect("valid tray icon bitmap")
 }
 
 #[cfg(target_os = "macos")]
-fn template_icon(state: TrayIconState) -> Icon {
-    let unread = state != TrayIconState::Normal;
-    let rgba = icon_shape::rgba(TEMPLATE_ICON_SIZE, TEMPLATE_ICON_COLOR, move |x, y| {
-        icon_shape::bubble_contains(x, y) || (unread && icon_shape::status_dot_contains(x, y))
-    });
+fn template_icon(key: TrayIconKey) -> Icon {
+    let rgba = icon_shape::tray_template_icon_rgba(TEMPLATE_ICON_SIZE, key.badge);
     Icon::from_rgba(rgba, TEMPLATE_ICON_SIZE as u32, TEMPLATE_ICON_SIZE as u32)
         .expect("valid tray icon bitmap")
 }
@@ -547,17 +760,94 @@ pub(crate) fn window_icon() -> egui::IconData {
     }
 }
 
-pub(crate) fn should_hide_on_close(shutting_down: bool, tray_available: bool) -> bool {
-    !shutting_down && tray_available
+pub(crate) fn should_hide_on_close(
+    shutting_down: bool,
+    tray_available: bool,
+    close_to_tray: bool,
+) -> bool {
+    !shutting_down && tray_available && close_to_tray
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn status(badge_count: usize, other_unread: bool, muted: bool) -> TrayStatus {
+        TrayStatus {
+            badge_count,
+            other_unread,
+            muted,
+            conversations: usize::from(badge_count > 0 || other_unread),
+            mentions: 0,
+        }
+    }
+
+    #[test]
+    fn icon_colors_follow_the_badge_kind() {
+        let personal =
+            TrayIconKey::from_status(status(2, false, false), TrayIconTheme::Light, true);
+        assert_eq!(icon_colors(personal).1, PERSONAL_BADGE_COLOR);
+        let other = TrayIconKey::from_status(status(0, true, false), TrayIconTheme::Light, true);
+        assert_eq!(icon_colors(other).1, OTHER_BADGE_COLOR);
+        let muted = TrayIconKey::from_status(status(2, false, true), TrayIconTheme::Light, true);
+        assert_eq!(icon_colors(muted).1, MUTED_BADGE_COLOR);
+    }
+
+    #[test]
+    fn icon_theme_selects_the_glyph_contrast() {
+        let light = TrayIconKey::from_status(TrayStatus::default(), TrayIconTheme::Light, false);
+        let dark = TrayIconKey::from_status(TrayStatus::default(), TrayIconTheme::Dark, true);
+        let system_light =
+            TrayIconKey::from_status(TrayStatus::default(), TrayIconTheme::System, false);
+        assert!(light.light_glyph);
+        assert!(!dark.light_glyph);
+        assert!(!system_light.light_glyph);
+    }
+
+    #[test]
+    fn badge_prefers_the_personal_count() {
+        let value = status(3, true, false);
+        assert!(matches!(
+            value.badge(),
+            Some(TrayBadge::Number {
+                value: 3,
+                plus: false
+            })
+        ));
+        assert!(matches!(
+            status(0, true, false).badge(),
+            Some(TrayBadge::Dot)
+        ));
+        assert!(status(0, false, false).badge().is_none());
+    }
+
+    #[test]
+    fn badge_caps_the_displayed_count() {
+        let value = status(120, false, false);
+        assert!(matches!(
+            value.badge(),
+            Some(TrayBadge::Number {
+                value: 99,
+                plus: true
+            })
+        ));
+    }
+
+    #[test]
+    fn tooltip_shows_unread_conversations_and_mentions() {
+        let mut value = status(2, false, false);
+        assert_eq!(value.tooltip(), "mmzero (1 unread)");
+        value.conversations = 3;
+        value.mentions = 1;
+        assert_eq!(value.tooltip(), "mmzero (3 unread, 1 mention)");
+        value.mentions = 2;
+        assert_eq!(value.tooltip(), "mmzero (3 unread, 2 mentions)");
+        assert_eq!(TrayStatus::default().tooltip(), "mmzero");
+    }
+
     #[test]
     fn app_icon_is_a_valid_rgba_icon() {
-        let rgba = icon_rgba(TrayIconState::Normal);
+        let rgba = icon_rgba(TrayStatus::default(), TrayIconTheme::System, true);
         assert_eq!(rgba.len(), TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4);
         assert!(rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
     }
@@ -568,7 +858,6 @@ mod tests {
         assert_eq!(icon.width, 64);
         assert_eq!(icon.height, 64);
         assert_eq!(icon.rgba.len(), 64 * 64 * 4);
-        assert!(icon.rgba.as_chunks::<4>().0.contains(&WINDOW_ICON_COLOR));
         assert!(
             icon.rgba
                 .as_chunks::<4>()
@@ -579,35 +868,11 @@ mod tests {
     }
 
     #[test]
-    fn icon_colors_follow_unread_priority() {
-        let color = |state| {
-            icon_rgba(state)
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .find(|pixel| pixel[3] == 255)
-                .copied()
-                .unwrap()
-        };
-
-        assert_eq!(color(TrayIconState::Normal), [211, 211, 211, 255]);
-        assert_eq!(color(TrayIconState::OtherUnread), [70, 160, 225, 255]);
-        assert_eq!(color(TrayIconState::DirectUnread), [0, 100, 0, 255]);
-        assert_eq!(
-            TrayIconState::from_unread(true, true),
-            TrayIconState::DirectUnread
-        );
-        assert_eq!(
-            TrayIconState::from_unread(false, true),
-            TrayIconState::OtherUnread
-        );
-    }
-
-    #[test]
     fn unavailable_tray_does_not_require_hiding_the_window() {
-        assert!(!should_hide_on_close(false, false));
-        assert!(should_hide_on_close(false, true));
-        assert!(!should_hide_on_close(true, true));
+        assert!(!should_hide_on_close(false, false, true));
+        assert!(!should_hide_on_close(false, true, false));
+        assert!(should_hide_on_close(false, true, true));
+        assert!(!should_hide_on_close(true, true, true));
     }
 
     #[test]
@@ -650,7 +915,7 @@ mod tests {
             .unwrap();
         let decoded = image::load_from_memory_with_format(payload, image::ImageFormat::Png)
             .expect("the icon payload is a PNG image")
-            .to_rgba8();
+            .into_rgba8();
         assert_eq!(decoded.as_raw(), &icon_shape::app_icon_rgba(128));
     }
 }

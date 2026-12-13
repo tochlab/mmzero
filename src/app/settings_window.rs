@@ -1,4 +1,4 @@
-use crate::settings::{MAX_FONT_SIZE, MIN_FONT_SIZE, SendShortcut, Theme};
+use crate::settings::{MAX_FONT_SIZE, MIN_FONT_SIZE, SendShortcut, Theme, TrayIconTheme};
 use crate::ui;
 
 use super::App;
@@ -13,6 +13,13 @@ impl App {
         let mut font_size = self.settings.font_size;
         let mut send_shortcut = self.settings.send_shortcut;
         let mut hide_join_leave = self.settings.hide_join_leave;
+        let mut show_tray_icon = self.settings.show_tray_icon;
+        let mut close_to_tray = self.settings.close_to_tray;
+        let mut launch_minimized = self.settings.launch_minimized;
+        #[cfg(not(target_os = "macos"))]
+        let mut tray_icon_theme = self.settings.tray_icon_theme;
+        #[cfg(target_os = "macos")]
+        let tray_icon_theme = self.settings.tray_icon_theme;
         let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 420.0);
         let modal = egui::Modal::new(egui::Id::unique("settings-modal")).show(ctx, |ui| {
             ui.set_min_width(width);
@@ -45,6 +52,51 @@ impl App {
                 .on_hover_text(
                     "Hide system messages about members joining, leaving, or being added to or removed from channels and teams",
                 );
+            ui.add_space(10.0);
+            let (tray_section, show_icon_label, close_label) = if cfg!(target_os = "macos") {
+                (
+                    "Menu bar",
+                    "Show menu bar icon",
+                    "Keep mmzero running in the menu bar when the window is closed",
+                )
+            } else {
+                (
+                    "Tray",
+                    "Show tray icon",
+                    "Keep mmzero running in the tray when the window is closed",
+                )
+            };
+            ui.label(tray_section);
+            ui.checkbox(&mut show_tray_icon, show_icon_label)
+                .on_hover_text("Takes effect after restarting mmzero");
+            ui.add_enabled_ui(show_tray_icon, |ui| {
+                ui.checkbox(&mut close_to_tray, close_label);
+                ui.checkbox(&mut launch_minimized, "Launch minimized")
+                    .on_hover_text("Takes effect on the next start");
+            });
+            #[cfg(not(target_os = "macos"))]
+            {
+                ui.add_enabled_ui(show_tray_icon, |ui| {
+                    ui.label("Tray icon color");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(
+                            &mut tray_icon_theme,
+                            TrayIconTheme::System,
+                            TrayIconTheme::System.label(),
+                        );
+                        ui.radio_value(
+                            &mut tray_icon_theme,
+                            TrayIconTheme::Light,
+                            TrayIconTheme::Light.label(),
+                        );
+                        ui.radio_value(
+                            &mut tray_icon_theme,
+                            TrayIconTheme::Dark,
+                            TrayIconTheme::Dark.label(),
+                        );
+                    });
+                });
+            }
             ui.add_space(10.0);
             ui.label("Font size");
             ui.horizontal(|ui| {
@@ -80,6 +132,18 @@ impl App {
         }
         if hide_join_leave != self.settings.hide_join_leave {
             self.set_hide_join_leave(hide_join_leave);
+        }
+        if show_tray_icon != self.settings.show_tray_icon {
+            self.set_show_tray_icon(show_tray_icon);
+        }
+        if close_to_tray != self.settings.close_to_tray {
+            self.set_close_to_tray(close_to_tray);
+        }
+        if launch_minimized != self.settings.launch_minimized {
+            self.set_launch_minimized(launch_minimized);
+        }
+        if tray_icon_theme != self.settings.tray_icon_theme {
+            self.set_tray_icon_theme(tray_icon_theme);
         }
     }
 }

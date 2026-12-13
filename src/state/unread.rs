@@ -4,7 +4,124 @@ fn is_direct_conversation(channel: &Channel) -> bool {
     matches!(channel.channel_type.as_str(), "D" | "G")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TrayStatus {
+    pub badge_count: usize,
+    pub other_unread: bool,
+    pub muted: bool,
+    pub conversations: usize,
+    pub mentions: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayBadge {
+    Dot,
+    Number { value: u16, plus: bool },
+}
+
+impl TrayStatus {
+    pub fn has_unread(self) -> bool {
+        self.badge_count > 0 || self.other_unread || self.conversations > 0
+    }
+
+    pub fn badge(self) -> Option<TrayBadge> {
+        if self.badge_count > 0 {
+            Some(TrayBadge::Number {
+                value: self.badge_count.min(99) as u16,
+                plus: self.badge_count > 99,
+            })
+        } else if self.other_unread {
+            Some(TrayBadge::Dot)
+        } else {
+            None
+        }
+    }
+
+    pub fn tooltip(self) -> String {
+        let conversations = self.conversations.max(usize::from(self.has_unread()));
+        if conversations == 0 {
+            return "mmzero".to_owned();
+        }
+        let mut tooltip = format!("mmzero ({conversations} unread");
+        if self.mentions > 0 {
+            tooltip.push_str(&format!(
+                ", {} {}",
+                self.mentions,
+                if self.mentions == 1 {
+                    "mention"
+                } else {
+                    "mentions"
+                }
+            ));
+        }
+        tooltip.push(')');
+        tooltip
+    }
+}
+
 impl AppState {
+    pub fn tray_status(&self) -> TrayStatus {
+        let mut status = TrayStatus::default();
+        let mut unread_seen = false;
+        let mut all_muted = true;
+        let mut threads_counted = false;
+
+        for channel in self.channels.iter().chain(self.direct_channels.iter()) {
+            let Some(unread) = self.unread.unread.get(&channel.id) else {
+                continue;
+            };
+            if !unread.is_unread() {
+                continue;
+            }
+            unread_seen = true;
+            all_muted &= self.is_channel_muted(&channel.id);
+            status.conversations += 1;
+            status.mentions += unread.mention_count.max(0) as usize;
+            if is_direct_conversation(channel) {
+                status.badge_count += unread.msg_count.max(unread.mention_count).max(0) as usize;
+            } else {
+                status.badge_count += unread.mention_count.max(0) as usize;
+                if unread.msg_count > 0 {
+                    status.other_unread = true;
+                }
+            }
+        }
+
+        if !matches!(self.threads.tray_signal, TraySignal::Read) {
+            for thread in &self.threads.threads {
+                if !self.is_thread_unread_visible(thread) {
+                    continue;
+                }
+                threads_counted = true;
+                unread_seen = true;
+                all_muted &= self.is_channel_muted(&thread.post.channel_id);
+                status.conversations += 1;
+                status.mentions += thread.unread_mentions.max(0) as usize;
+                if self.is_one_to_one_channel(&thread.post.channel_id) {
+                    status.badge_count +=
+                        thread.unread_replies.max(thread.unread_mentions).max(0) as usize;
+                } else {
+                    status.badge_count += thread.unread_mentions.max(0) as usize;
+                    if thread.unread_replies > thread.unread_mentions {
+                        status.other_unread = true;
+                    }
+                }
+            }
+        }
+        if matches!(self.threads.tray_signal, TraySignal::Unread) && !threads_counted {
+            unread_seen = true;
+            all_muted = false;
+            status.conversations += 1;
+            status.other_unread = true;
+        }
+
+        status.muted = unread_seen && all_muted;
+        if status.conversations == 0 && status.has_unread() {
+            status.conversations = 1;
+        }
+        status
+    }
+
     fn has_unread(&self, channel_id: &str) -> bool {
         self.unread
             .unread
@@ -22,6 +139,7 @@ impl AppState {
             .count()
     }
 
+    #[cfg(test)]
     pub fn tray_unread_state(&self) -> (bool, bool) {
         let channel_unread = self
             .channels

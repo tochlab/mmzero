@@ -28,7 +28,9 @@ pub use recent_emoji::RecentEmojiState;
 
 #[cfg(test)]
 pub(crate) use recent_emoji::MAX_STORED_RECENT_EMOJI;
-pub(crate) use unread::{UnreadScrollTarget, merge_navigation_times, sort_channel_list};
+pub(crate) use unread::{
+    TrayBadge, TrayStatus, UnreadScrollTarget, merge_navigation_times, sort_channel_list,
+};
 
 pub const MAX_HISTORY_POSTS: usize = 2_000;
 pub const MAX_THREAD_POSTS: usize = 1_000;
