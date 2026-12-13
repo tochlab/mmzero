@@ -11,7 +11,7 @@ configparser = "3.3"
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
 egui_commonmark = { version = "0.26", default-features = false, features = ["pulldown_cmark"] }
 egui-file-dialog = { version = "0.16", default-features = false }
-egui-winit = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "links", "wayland", "x11"] }
+egui-winit = { version = "0.37", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 egui_glow = { version = "0.37", default-features = false }
 egui_system_font_provider = { version = "0.37", default-features = false }
 glow = "0.17"

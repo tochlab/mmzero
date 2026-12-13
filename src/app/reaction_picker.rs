@@ -156,15 +156,8 @@ impl App {
                                     else {
                                         continue;
                                     };
-                                    let accessible = format!(":{}:", choice.name());
-                                    response.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::Role::Button,
-                                            ui.is_enabled(),
-                                            accessible.clone(),
-                                        )
-                                    });
-                                    let response = response.on_hover_text(accessible);
+                                    let label = format!(":{}:", choice.name());
+                                    let response = response.on_hover_text(label);
                                     if response.clicked() {
                                         chosen = Some(choice);
                                     }
@@ -252,15 +245,8 @@ impl App {
                                                     ui.allocate_space(egui::vec2(CELL, CELL));
                                                     continue;
                                                 };
-                                                let accessible = format!(":{}:", choice.name());
-                                                response.widget_info(|| {
-                                                    egui::WidgetInfo::labeled(
-                                                        egui::Role::Button,
-                                                        ui.is_enabled(),
-                                                        accessible.clone(),
-                                                    )
-                                                });
-                                                let response = response.on_hover_text(accessible);
+                                                let label = format!(":{}:", choice.name());
+                                                let response = response.on_hover_text(label);
                                                 if response.clicked() {
                                                     chosen = Some(choice.clone());
                                                 }

@@ -897,14 +897,6 @@ impl App {
                     channel_favorite,
                     star_response.hovered(),
                 );
-                star_response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::Role::Button,
-                        ui.is_enabled(),
-                        channel_favorite,
-                        "Favorite channel",
-                    )
-                });
                 if star_response.on_hover_text(hint).clicked() {
                     toggle_favorite = Some(!channel_favorite);
                 }

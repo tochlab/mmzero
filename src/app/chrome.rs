@@ -41,8 +41,6 @@ impl App {
                 ui.close();
             }
         });
-        menu.response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Menu"));
         menu.response.on_hover_text("Menu");
         action
     }

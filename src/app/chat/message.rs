@@ -281,17 +281,7 @@ fn reaction_row(
                 }),
             };
             let response = match chip {
-                Some(response) => {
-                    let accessible = tooltip.clone();
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            ui.is_enabled(),
-                            accessible.clone(),
-                        )
-                    });
-                    response
-                }
+                Some(response) => response,
                 None => {
                     let label = if group.count > 1 {
                         format!(":{emoji_name}: {}", group.count)

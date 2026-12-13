@@ -297,14 +297,6 @@ impl App {
                     );
                     let unread_response = unread_response
                         .on_hover_text("Show only unread channels and direct messages");
-                    unread_response.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::Role::Button,
-                            ui.is_enabled(),
-                            self.unread_only,
-                            "Unread messages",
-                        )
-                    });
                     if ui.is_rect_visible(unread_rect) {
                         let visuals = ui
                             .style()
@@ -346,9 +338,6 @@ impl App {
                             .frame(false)
                             .min_size(egui::vec2(icon_size, icon_size)),
                     );
-                    clear.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, has_search, "Clear search")
-                    });
                     if clear.on_hover_text("Clear search").clicked() {
                         self.navigation_search.clear();
                         self.highlighted_conversation = None;

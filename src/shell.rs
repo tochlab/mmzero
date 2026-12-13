@@ -18,7 +18,7 @@ use raw_window_handle::{
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
 use crate::app::App;
@@ -39,13 +39,6 @@ type ShellResult<T> = Result<T, Box<dyn std::error::Error>>;
 #[derive(Debug)]
 pub(crate) enum UserEvent {
     Repaint { when: Instant, pass: u64 },
-    AccessKit(egui_winit::accesskit_winit::Event),
-}
-
-impl From<egui_winit::accesskit_winit::Event> for UserEvent {
-    fn from(event: egui_winit::accesskit_winit::Event) -> Self {
-        Self::AccessKit(event)
-    }
 }
 
 struct GlState {
@@ -127,7 +120,6 @@ struct FrameOutcome {
 struct Runner {
     ctx: egui::Context,
     app: App,
-    proxy: EventLoopProxy<UserEvent>,
     gl: Option<GlState>,
     window: Option<WindowState>,
     viewport_info: ViewportInfo,
@@ -181,7 +173,6 @@ pub(crate) fn run(
     let mut runner = Runner {
         ctx,
         app,
-        proxy,
         gl: None,
         window: None,
         viewport_info: ViewportInfo::default(),
@@ -291,7 +282,6 @@ impl Runner {
             Some(max_texture_side),
         );
         egui.set_clipboard_shortcuts(true);
-        egui.init_accesskit(event_loop, &window, self.proxy.clone());
 
         self.viewport_info = ViewportInfo::default();
         egui_winit::update_viewport_info(&mut self.viewport_info, &self.ctx, &window, true);
@@ -672,25 +662,6 @@ impl Runner {
             NonZeroU32::new(size.height).unwrap_or(NonZeroU32::MIN),
         );
     }
-
-    fn handle_accesskit(&mut self, event: egui_winit::accesskit_winit::Event) {
-        let Some(window) = self.window.as_mut() else {
-            return;
-        };
-        match event.window_event {
-            egui_winit::accesskit_winit::WindowEvent::InitialTreeRequested => {
-                self.ctx.enable_accesskit();
-                self.schedule_repaint(Instant::now());
-            }
-            egui_winit::accesskit_winit::WindowEvent::ActionRequested(request) => {
-                window.egui.on_accesskit_action_request(request);
-                self.schedule_repaint(Instant::now());
-            }
-            egui_winit::accesskit_winit::WindowEvent::AccessibilityDeactivated => {
-                self.ctx.disable_accesskit();
-            }
-        }
-    }
 }
 
 impl Drop for Runner {
@@ -781,7 +752,6 @@ impl ApplicationHandler<UserEvent> for Runner {
                     self.schedule_repaint(when);
                 }
             }
-            UserEvent::AccessKit(event) => self.handle_accesskit(event),
         }
         self.check_repaints(event_loop);
     }
