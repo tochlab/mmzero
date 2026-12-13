@@ -15,6 +15,7 @@ mod custom_emoji;
 mod events;
 mod load;
 mod members;
+mod notifications;
 mod pinned;
 mod posts;
 mod recent_emoji;
@@ -23,6 +24,11 @@ mod unread;
 pub use custom_emoji::CustomEmojiState;
 pub use events::{Action, UiEvent};
 pub use members::MembersState;
+#[cfg(test)]
+pub(crate) use notifications::MAX_PENDING_NOTIFICATIONS;
+#[cfg(test)]
+pub(crate) use notifications::message_mentions_me;
+pub use notifications::{NotificationLevel, NotificationPrefs, PendingNotification};
 pub(crate) use posts::{enforce_text_budget, merge_loaded_posts};
 pub use recent_emoji::RecentEmojiState;
 
@@ -205,6 +211,7 @@ pub struct UnreadState {
     pub last_read_request_at: HashMap<String, Instant>,
     pub muted: HashSet<String>,
     pub pending_mute: HashSet<String>,
+    pub notification_levels: HashMap<String, NotificationLevel>,
 }
 
 pub struct Notice {
@@ -311,6 +318,9 @@ pub struct AppState {
 
     pub notices: Notices,
 
+    pub notification_prefs: NotificationPrefs,
+    pub pending_notifications: VecDeque<PendingNotification>,
+
     pub window_active: bool,
 
     pub pending_operations: HashMap<OperationKind, usize>,
@@ -350,6 +360,8 @@ impl AppState {
             recent_emoji: RecentEmojiState::default(),
             unread: UnreadState::default(),
             notices: Notices::default(),
+            notification_prefs: NotificationPrefs::default(),
+            pending_notifications: VecDeque::new(),
 
             window_active: true,
             pending_operations: HashMap::new(),
@@ -687,10 +699,12 @@ impl AppState {
         self.reset_members();
         self.channels.clear();
         self.unread.unread.clear();
+        self.unread.notification_levels.clear();
         self.unread.last_read_post_by_channel.clear();
         self.unread.pending_read_channels.clear();
         self.unread.last_read_request_at.clear();
         self.unread.pending_mute.clear();
+        self.pending_notifications.clear();
         self.threads.threads.clear();
         self.threads.threads_page = 0;
         self.threads.threads_has_more = false;
@@ -989,6 +1003,7 @@ impl AppState {
         self.threads.pending_follows.clear();
         self.favorites.pending.clear();
         self.pinned.pending.clear();
+        self.pending_notifications.clear();
     }
 
     pub(crate) fn clear_session_data(&mut self) {
@@ -1002,6 +1017,7 @@ impl AppState {
         self.draft.clear();
         self.drafts.clear();
         self.unread = UnreadState::default();
+        self.pending_notifications.clear();
         self.posts = PostsState {
             jump_generation: self.posts.jump_generation.wrapping_add(1),
             ..PostsState::default()

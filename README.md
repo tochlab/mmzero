@@ -115,6 +115,12 @@ CloseToTray=true
 LaunchMinimized=false
 TrayIconTheme=system
 
+[Notifications]
+Enabled=true
+ShowPreview=true
+Sound=true
+Attention=true
+
 [Window]
 Width=1180
 Height=760
@@ -135,9 +141,11 @@ The password and token are not stored in the file. Comments in the file are not 
 
 `ShowTrayIcon` (`true`/`false`, default `true`) controls the tray icon on Windows and Linux and the menu-bar icon on macOS. The change takes effect after restarting mmzero; without a tray icon the close button quits instead of hiding the window. `CloseToTray` (default `true`) keeps mmzero running in the tray (the menu bar on macOS) when the window is closed. `LaunchMinimized` (default `false`) starts mmzero hidden in the tray or menu bar on the next start. `TrayIconTheme` selects the Windows/Linux tray icon color: `system` (the default; follow the app theme), `light`, or `dark`. The macOS menu-bar icon is always a monochrome template image. `TrayNoticeShown` is an internal flag recording whether the first-hide reminder has already been shown.
 
-The tray icon shows a numbered badge for unread direct and group messages and mentions, a dot for other unread activity, and a gray badge when every unread conversation is muted. The tooltip reports the number of unread conversations and mentions, for example `mmzero (3 unread, 2 mentions)`. Left-clicking the icon shows or hides the window; the tray menu contains Open mmzero or Minimize to Tray, Settings, and Quit mmzero. The first time the window is hidden, the status bar records a reminder that mmzero is still running in the background.
+The tray icon shows a numbered badge for unread direct and group messages and mentions, a dot for other unread activity, and a gray badge when every unread conversation is muted. The tooltip reports the number of unread conversations and mentions, for example `mmzero (3 unread, 2 mentions)`. Left-clicking the icon shows or hides the window; the tray menu contains Open mmzero or Minimize to Tray, Enable or Disable notifications, Settings, and Quit mmzero. The first time the window is hidden, the status bar records a reminder that mmzero is still running in the background.
 
-The theme, font size, send shortcut, hiding of join/leave messages, and tray settings can be changed in the Settings window, opened from the `☰` menu in the chat list panel or on the sign-in screen. Invalid INI values are replaced with defaults with a warning in the bottom status bar; unknown sections and keys are preserved. If the settings file is damaged and later replaced, the original is first copied to `<path>.ini.bak`.
+`[Notifications] Enabled` (default `true`) turns native desktop notifications on or off; the tray menu and the Settings window toggle the same value. `ShowPreview` (default `true`) includes the sender and message text; when off, notifications only say `New message` or `New reply`. `Sound` (default `true`) requests the system notification sound where the platform exposes a sound hint; `Attention` (default `true`) flashes the taskbar icon on Windows/Linux or bounces the Dock icon on macOS when the window is not focused. Notifications are not shown for the conversation that is already open while the window is active, for your own messages, for edits, or for system messages. Each channel's Mattermost desktop notification setting (`all`, `mention`, or `none`) is honored; `mention` means mentions and direct messages, and an unset value follows the channel's mute state. Notifications from the same conversation are coalesced into one banner with a `N new messages` prefix where the platform allows the previous banner to be closed. Message text never appears in logs or in the settings file.
+
+The theme, font size, send shortcut, hiding of join/leave messages, tray settings, and notification settings can be changed in the Settings window, opened from the `☰` menu in the chat list panel or on the sign-in screen. Invalid INI values are replaced with defaults with a warning in the bottom status bar; unknown sections and keys are preserved. If the settings file is damaged and later replaced, the original is first copied to `<path>.ini.bak`.
 
 ## Downloads
 
@@ -155,7 +163,7 @@ HTTP and WebSocket use the system root certificates. This allows connecting to a
 - Images are cached only in memory: previews are limited to roughly 48 MiB of textures and 32 images, the overlay original to a single image. After logging out the cache is cleared; images are not saved between launches.
 - Local history is limited to 2000 channel messages and 1000 thread replies; older messages are not cached between launches.
 - Group DMs are shown as an MVP extension and are not a separate priority.
-- GIF animation and OS notifications are not part of the current slice; unread activity is shown through in-app and tray indicators.
+- GIF animation is not part of the current slice. Desktop notifications are delivered through the operating system; clicking a notification does not yet open the conversation, the per-user Mattermost desktop preference is not read (only per-channel settings are), and mentions are recognized for the Mattermost username and `@channel`/`@all`/`@here` (plus replies whose root post is loaded), not for custom mention keywords, first names, or nicknames.
 
 ## Checks
 

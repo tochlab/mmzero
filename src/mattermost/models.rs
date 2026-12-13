@@ -97,6 +97,7 @@ pub struct UnreadSnapshot {
     pub states: HashMap<String, ChannelUnread>,
     pub failed: HashSet<String>,
     pub muted: HashSet<String>,
+    pub desktop: HashMap<String, String>,
 
     pub thread_unread: Option<bool>,
 }
@@ -105,6 +106,8 @@ pub struct UnreadSnapshot {
 pub(crate) struct ChannelNotifyProps {
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub(crate) mark_unread: String,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub(crate) desktop: String,
 }
 
 impl ChannelNotifyProps {

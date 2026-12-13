@@ -23,6 +23,8 @@ use tray_icon::menu::{
 #[cfg(any(windows, target_os = "macos"))]
 const TRAY_MENU_TOGGLE_ID: &str = "mmzero-tray-toggle";
 #[cfg(any(windows, target_os = "macos"))]
+const TRAY_MENU_NOTIFICATIONS_ID: &str = "mmzero-tray-notifications";
+#[cfg(any(windows, target_os = "macos"))]
 const TRAY_MENU_SETTINGS_ID: &str = "mmzero-tray-settings";
 #[cfg(any(windows, target_os = "macos"))]
 const TRAY_MENU_QUIT_ID: &str = "mmzero-tray-quit";
@@ -41,6 +43,7 @@ const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 #[derive(Debug, Default)]
 struct Requests {
     toggle: AtomicBool,
+    notifications: AtomicBool,
     quit: AtomicBool,
     hide: AtomicBool,
     settings: AtomicBool,
@@ -73,6 +76,7 @@ impl TrayIconKey {
 struct TrayViewState {
     status: TrayStatus,
     active: bool,
+    notifications: bool,
     theme: TrayIconTheme,
     dark: bool,
 }
@@ -81,8 +85,10 @@ struct TrayViewState {
 pub struct SystemTray {
     _icon: TrayIcon,
     toggle_item: MenuItem,
+    notifications_item: MenuItem,
     requests: Arc<Requests>,
     active: bool,
+    notifications: bool,
     icon_key: TrayIconKey,
     last_status: TrayStatus,
     tooltip: String,
@@ -101,11 +107,19 @@ impl SystemTray {
         let requests = Arc::new(Requests::default());
 
         let toggle_item = MenuItem::with_id(TRAY_MENU_TOGGLE_ID, "Open mmzero", true, None);
+        let notifications_item = MenuItem::with_id(
+            TRAY_MENU_NOTIFICATIONS_ID,
+            notifications_label(true),
+            true,
+            None,
+        );
         let settings_item = MenuItem::with_id(TRAY_MENU_SETTINGS_ID, "Settings…", true, None);
         let quit_item = MenuItem::with_id(TRAY_MENU_QUIT_ID, "Quit mmzero", true, None);
         let menu = Menu::new();
         if let Err(error) = menu.append_items(&[
             &toggle_item,
+            &notifications_item,
+            &PredefinedMenuItem::separator(),
             &settings_item,
             &PredefinedMenuItem::separator(),
             &quit_item,
@@ -167,6 +181,7 @@ impl SystemTray {
         MenuEvent::set_event_handler(Some(move |event: tray_icon::menu::MenuEvent| {
             let flag = match event.id.0.as_str() {
                 TRAY_MENU_TOGGLE_ID => &menu_requests.toggle,
+                TRAY_MENU_NOTIFICATIONS_ID => &menu_requests.notifications,
                 TRAY_MENU_SETTINGS_ID => &menu_requests.settings,
                 TRAY_MENU_QUIT_ID => &menu_requests.quit,
                 _ => return,
@@ -178,8 +193,10 @@ impl SystemTray {
         Some(Self {
             _icon: icon,
             toggle_item,
+            notifications_item,
             requests,
             active: false,
+            notifications: true,
             icon_key,
             last_status: TrayStatus::default(),
             tooltip: "mmzero".to_owned(),
@@ -188,6 +205,15 @@ impl SystemTray {
 
     pub fn is_available(&self) -> bool {
         true
+    }
+
+    pub fn set_notifications_enabled(&mut self, enabled: bool) {
+        if self.notifications == enabled {
+            return;
+        }
+        self.notifications = enabled;
+        self.notifications_item
+            .set_text(notifications_label(enabled));
     }
 
     pub fn set_status(&mut self, status: TrayStatus, theme: TrayIconTheme, dark: bool) {
@@ -226,8 +252,10 @@ pub struct SystemTray {
     _icon: TrayIcon,
     _menu: Menu,
     toggle_item: MenuItem,
+    notifications_item: MenuItem,
     requests: Arc<Requests>,
     active: bool,
+    notifications: bool,
     icon_key: TrayIconKey,
     last_status: TrayStatus,
     tooltip: String,
@@ -263,6 +291,12 @@ impl SystemTray {
             Some(Accelerator::new(Some(MenuModifiers::SUPER), Code::KeyW)),
         );
         let toggle_item = MenuItem::with_id(TRAY_MENU_TOGGLE_ID, "Open mmzero", true, None);
+        let notifications_item = MenuItem::with_id(
+            TRAY_MENU_NOTIFICATIONS_ID,
+            notifications_label(true),
+            true,
+            None,
+        );
         let tray_settings_item = MenuItem::with_id(TRAY_MENU_SETTINGS_ID, "Settings…", true, None);
         let tray_quit_item = MenuItem::with_id(TRAY_MENU_QUIT_ID, "Quit mmzero", true, None);
 
@@ -283,6 +317,8 @@ impl SystemTray {
             .and_then(|()| {
                 tray_menu.append_items(&[
                     &toggle_item,
+                    &notifications_item,
+                    &PredefinedMenuItem::separator(),
                     &tray_settings_item,
                     &PredefinedMenuItem::separator(),
                     &tray_quit_item,
@@ -355,6 +391,7 @@ impl SystemTray {
                 APP_MENU_ABOUT_ID => &menu_requests.about,
                 APP_MENU_QUIT_ID | TRAY_MENU_QUIT_ID => &menu_requests.quit,
                 TRAY_MENU_TOGGLE_ID => &menu_requests.toggle,
+                TRAY_MENU_NOTIFICATIONS_ID => &menu_requests.notifications,
                 _ => return,
             };
             flag.store(true, Ordering::Release);
@@ -365,8 +402,10 @@ impl SystemTray {
             _icon: icon,
             _menu: menu,
             toggle_item,
+            notifications_item,
             requests,
             active: false,
+            notifications: true,
             icon_key,
             last_status: TrayStatus::default(),
             tooltip: "mmzero".to_owned(),
@@ -376,6 +415,15 @@ impl SystemTray {
 
     pub fn is_available(&self) -> bool {
         self.icon_visible
+    }
+
+    pub fn set_notifications_enabled(&mut self, enabled: bool) {
+        if !self.icon_visible || self.notifications == enabled {
+            return;
+        }
+        self.notifications = enabled;
+        self.notifications_item
+            .set_text(notifications_label(enabled));
     }
 
     pub fn set_status(&mut self, status: TrayStatus, theme: TrayIconTheme, dark: bool) {
@@ -477,6 +525,8 @@ impl ksni::Tray for LinuxTray {
         use ksni::menu::StandardItem;
         let toggle_requests = self.requests.clone();
         let toggle_ctx = self.ctx.clone();
+        let notifications_requests = self.requests.clone();
+        let notifications_ctx = self.ctx.clone();
         let settings_requests = self.requests.clone();
         let settings_ctx = self.ctx.clone();
         let quit_requests = self.requests.clone();
@@ -491,6 +541,18 @@ impl ksni::Tray for LinuxTray {
                 ..Default::default()
             }
             .into(),
+            StandardItem {
+                label: notifications_label(self.view.notifications).to_owned(),
+                activate: Box::new(move |_| {
+                    notifications_requests
+                        .notifications
+                        .store(true, Ordering::Release);
+                    notifications_ctx.request_repaint();
+                }),
+                ..Default::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
             StandardItem {
                 label: "Settings…".to_owned(),
                 activate: Box::new(move |_| {
@@ -527,11 +589,15 @@ impl SystemTray {
         let requests = Arc::new(Requests::default());
 
         let available = Arc::new(AtomicBool::new(true));
-        let (view_tx, mut view_rx) = tokio::sync::watch::channel(TrayViewState::default());
+        let initial_view = TrayViewState {
+            notifications: true,
+            ..TrayViewState::default()
+        };
+        let (view_tx, mut view_rx) = tokio::sync::watch::channel(initial_view);
         let tray = LinuxTray {
             requests: requests.clone(),
             ctx,
-            view: TrayViewState::default(),
+            view: initial_view,
             last_click: Arc::new(Mutex::new(None)),
         };
         use ksni::TrayMethods;
@@ -560,7 +626,7 @@ impl SystemTray {
             requests,
             view_tx,
             available,
-            view: TrayViewState::default(),
+            view: initial_view,
         })
     }
 
@@ -583,6 +649,14 @@ impl SystemTray {
             return;
         }
         self.view.active = active;
+        self.view_tx.send_replace(self.view);
+    }
+
+    pub fn set_notifications_enabled(&mut self, enabled: bool) {
+        if self.view.notifications == enabled {
+            return;
+        }
+        self.view.notifications = enabled;
         self.view_tx.send_replace(self.view);
     }
 }
@@ -616,11 +690,17 @@ impl SystemTray {
     pub fn set_status(&mut self, _status: TrayStatus, _theme: TrayIconTheme, _dark: bool) {}
 
     pub fn set_window_active(&mut self, _active: bool) {}
+
+    pub fn set_notifications_enabled(&mut self, _enabled: bool) {}
 }
 
 impl SystemTray {
     pub fn take_toggle_request(&self) -> bool {
         self.requests.toggle.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn take_notifications_request(&self) -> bool {
+        self.requests.notifications.swap(false, Ordering::AcqRel)
     }
 
     pub fn take_quit_request(&self) -> bool {
@@ -669,6 +749,14 @@ fn toggle_label(active: bool) -> &'static str {
         "Minimize to Tray"
     } else {
         "Open mmzero"
+    }
+}
+
+fn notifications_label(enabled: bool) -> &'static str {
+    if enabled {
+        "Disable notifications"
+    } else {
+        "Enable notifications"
     }
 }
 
@@ -865,6 +953,12 @@ mod tests {
                 .iter()
                 .any(|pixel| pixel[3] != 0)
         );
+    }
+
+    #[test]
+    fn notification_labels_follow_the_enabled_flag() {
+        assert_eq!(notifications_label(true), "Disable notifications");
+        assert_eq!(notifications_label(false), "Enable notifications");
     }
 
     #[test]

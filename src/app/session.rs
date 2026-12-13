@@ -1138,6 +1138,11 @@ impl App {
         self.tasks.abort_all();
         self.reset_session_ui();
         self.state.reset_session();
+        self.state.clear_pending_notifications();
+        if let Some(worker) = self.notifications.as_ref() {
+            worker.clear();
+        }
+        self.attention_requested = false;
         match end {
             super::SessionEnd::Expired => {
                 self.state

@@ -20,6 +20,10 @@ impl App {
         let mut tray_icon_theme = self.settings.tray_icon_theme;
         #[cfg(target_os = "macos")]
         let tray_icon_theme = self.settings.tray_icon_theme;
+        let mut notifications_enabled = self.settings.notifications_enabled;
+        let mut notifications_show_preview = self.settings.notifications_show_preview;
+        let mut notifications_sound = self.settings.notifications_sound;
+        let mut notifications_attention = self.settings.notifications_attention;
         let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 420.0);
         let modal = egui::Modal::new(egui::Id::unique("settings-modal")).show(ctx, |ui| {
             ui.set_min_width(width);
@@ -98,6 +102,22 @@ impl App {
                 });
             }
             ui.add_space(10.0);
+            ui.label("Notifications");
+            ui.checkbox(&mut notifications_enabled, "Enable desktop notifications");
+            ui.add_enabled_ui(notifications_enabled, |ui| {
+                ui.checkbox(
+                    &mut notifications_show_preview,
+                    "Show message text in notifications",
+                );
+                ui.checkbox(&mut notifications_sound, "Play a sound");
+                let attention_label = if cfg!(target_os = "macos") {
+                    "Bounce the Dock icon"
+                } else {
+                    "Flash the taskbar icon"
+                };
+                ui.checkbox(&mut notifications_attention, attention_label);
+            });
+            ui.add_space(10.0);
             ui.label("Font size");
             ui.horizontal(|ui| {
                 if ui
@@ -144,6 +164,18 @@ impl App {
         }
         if tray_icon_theme != self.settings.tray_icon_theme {
             self.set_tray_icon_theme(tray_icon_theme);
+        }
+        if notifications_enabled != self.settings.notifications_enabled {
+            self.set_notifications_enabled(notifications_enabled);
+        }
+        if notifications_show_preview != self.settings.notifications_show_preview {
+            self.set_notifications_show_preview(notifications_show_preview);
+        }
+        if notifications_sound != self.settings.notifications_sound {
+            self.set_notifications_sound(notifications_sound);
+        }
+        if notifications_attention != self.settings.notifications_attention {
+            self.set_notifications_attention(notifications_attention);
         }
     }
 }

@@ -439,6 +439,201 @@ fn tray_status_treats_a_thread_signal_without_rows_as_other_unread() {
 }
 
 #[test]
+fn notification_levels_map_desktop_values() {
+    assert_eq!(
+        NotificationLevel::from_desktop("all"),
+        NotificationLevel::All
+    );
+    assert_eq!(
+        NotificationLevel::from_desktop(" MENTION "),
+        NotificationLevel::Mention
+    );
+    assert_eq!(
+        NotificationLevel::from_desktop("none"),
+        NotificationLevel::None
+    );
+    assert_eq!(
+        NotificationLevel::from_desktop("default"),
+        NotificationLevel::Default
+    );
+    assert_eq!(
+        NotificationLevel::from_desktop(""),
+        NotificationLevel::Default
+    );
+}
+
+#[test]
+fn mentions_require_word_boundaries() {
+    assert!(message_mentions_me("hello @alice", "alice"));
+    assert!(message_mentions_me("@alice: hi", "Alice"));
+    assert!(message_mentions_me("thanks @alice.", "alice"));
+    assert!(message_mentions_me("(@alice)", "alice"));
+    assert!(!message_mentions_me("hello @alice2", "alice"));
+    assert!(!message_mentions_me("@alice_b", "alice"));
+    assert!(!message_mentions_me("mail@alice.example", "alice"));
+    assert!(!message_mentions_me("hello", "alice"));
+}
+
+fn notification_state() -> AppState {
+    let mut state = AppState::new(String::new(), String::new());
+    state.set_channels(vec![channel("a", 10)]);
+    state.set_direct_channels(vec![direct_channel("dm", 5)]);
+    state.window_active = false;
+    state
+}
+
+#[test]
+fn inactive_channel_posts_queue_notifications() {
+    let mut state = notification_state();
+    state.apply_realtime_post(post("p1", "a", 30), false);
+
+    let pending = state.take_pending_notifications();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].channel_id, "a");
+    assert_eq!(pending[0].title, "a");
+    assert_eq!(pending[0].body, "User: p1");
+    assert!(pending[0].sound);
+    assert!(pending[0].attention);
+    assert!(state.take_pending_notifications().is_empty());
+}
+
+#[test]
+fn notifications_respect_channel_levels() {
+    let mut state = notification_state();
+    state
+        .unread
+        .notification_levels
+        .insert("a".to_owned(), NotificationLevel::None);
+    state.apply_realtime_post(post("none", "a", 30), false);
+    assert!(state.take_pending_notifications().is_empty());
+
+    state
+        .unread
+        .notification_levels
+        .insert("a".to_owned(), NotificationLevel::Mention);
+    state.apply_realtime_post(post("plain", "a", 40), false);
+    assert!(state.take_pending_notifications().is_empty());
+
+    state.username = "alice".to_owned();
+    state.apply_realtime_post(post("mention", "a", 50), false);
+    assert!(state.take_pending_notifications().is_empty());
+
+    let mut mentioning = post("mention", "a", 60);
+    mentioning.message = "hello @alice".to_owned().into();
+    state.apply_realtime_post(mentioning, false);
+    let pending = state.take_pending_notifications();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].body, "User: hello @alice");
+}
+
+#[test]
+fn direct_messages_ignore_the_mention_only_level() {
+    let mut state = notification_state();
+    state
+        .unread
+        .notification_levels
+        .insert("dm".to_owned(), NotificationLevel::Mention);
+    state.apply_realtime_post(post("dm1", "dm", 30), false);
+    assert_eq!(state.take_pending_notifications().len(), 1);
+}
+
+#[test]
+fn muted_channels_with_the_default_level_do_not_notify() {
+    let mut state = notification_state();
+    state.unread.muted.insert("a".to_owned());
+    state.apply_realtime_post(post("p1", "a", 30), false);
+    assert!(state.take_pending_notifications().is_empty());
+}
+
+#[test]
+fn the_open_chat_does_not_notify_while_the_window_is_active() {
+    let mut state = notification_state();
+    state.window_active = true;
+    state.selected_channel = Some("a".to_owned());
+    state.apply_realtime_post(post("open", "a", 30), false);
+    assert!(state.take_pending_notifications().is_empty());
+
+    state.thread.selected_thread = Some("open-thread".to_owned());
+    state.apply_realtime_post(post("other", "a", 40), false);
+    assert_eq!(state.take_pending_notifications().len(), 1);
+}
+
+#[test]
+fn an_open_thread_suppresses_its_own_replies_only() {
+    let mut state = notification_state();
+    state.window_active = true;
+    state.selected_channel = Some("a".to_owned());
+    state.thread.selected_thread = Some("root".to_owned());
+    state.thread.thread_last_reply_at = 100;
+
+    let mut first_reply = reply("r1", "root", 110);
+    first_reply.channel_id = "a".to_owned().into();
+    state.apply_realtime_post(first_reply, false);
+    assert!(state.take_pending_notifications().is_empty());
+
+    let mut other_reply = reply("r2", "other-root", 120);
+    other_reply.channel_id = "a".to_owned().into();
+    state.apply_realtime_post(other_reply, false);
+    assert_eq!(state.take_pending_notifications().len(), 1);
+}
+
+#[test]
+fn disabled_notifications_and_hidden_previews_are_honoured() {
+    let mut state = notification_state();
+    state.set_notification_prefs(NotificationPrefs {
+        enabled: false,
+        show_preview: true,
+        sound: true,
+        attention: true,
+    });
+    state.apply_realtime_post(post("p1", "a", 30), false);
+    assert!(state.take_pending_notifications().is_empty());
+
+    state.set_notification_prefs(NotificationPrefs {
+        enabled: true,
+        show_preview: false,
+        sound: false,
+        attention: false,
+    });
+    state.apply_realtime_post(post("p2", "a", 40), false);
+    let pending = state.take_pending_notifications();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].body, "New message");
+    assert!(!pending[0].sound);
+    assert!(!pending[0].attention);
+}
+
+#[test]
+fn duplicate_and_system_posts_do_not_notify() {
+    let mut state = notification_state();
+    state.apply_realtime_post(post("p1", "a", 30), false);
+    state.apply_realtime_post(post("p1", "a", 30), false);
+    let pending = state.take_pending_notifications();
+    assert_eq!(pending.len(), 1, "the echo must not notify twice");
+
+    state.apply_realtime_post(system_post("system", "a", 50, "system_join_channel"), false);
+    assert!(state.take_pending_notifications().is_empty());
+
+    state.apply_realtime_post(
+        system_post("header", "a", 60, "system_header_change"),
+        false,
+    );
+    assert!(state.take_pending_notifications().is_empty());
+}
+
+#[test]
+fn the_notification_queue_is_bounded() {
+    let mut state = notification_state();
+    for index in 0..(MAX_PENDING_NOTIFICATIONS + 10) {
+        state.apply_realtime_post(post(&format!("p{index}"), "a", 100 + index as i64), false);
+    }
+    assert_eq!(
+        state.take_pending_notifications().len(),
+        MAX_PENDING_NOTIFICATIONS
+    );
+}
+
+#[test]
 fn direct_tab_count_includes_group_conversations_for_top_level_messages() {
     let mut state = AppState::new(String::new(), String::new());
     state.set_channels(vec![channel("team", 10)]);

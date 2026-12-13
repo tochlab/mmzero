@@ -107,6 +107,10 @@ impl ApiClient {
                         if member.notify_props.is_muted() {
                             snapshot.muted.insert(member.channel_id.clone());
                         }
+                        snapshot.desktop.insert(
+                            member.channel_id.clone(),
+                            member.notify_props.desktop.clone(),
+                        );
                     }
                     if Some(loaded_team_id.as_str()) == team_id {
                         selected_members = Some(members);
@@ -193,14 +197,19 @@ impl ApiClient {
                 }
             }
             match member {
-                Ok(member) if member.notify_props.is_muted() => {
-                    if let Some(unread) = snapshot.states.get_mut(&channel_id) {
-                        unread.msg_count = 0;
+                Ok(member) => {
+                    snapshot
+                        .desktop
+                        .insert(channel_id.clone(), member.notify_props.desktop.clone());
+                    if member.notify_props.is_muted() {
+                        if let Some(unread) = snapshot.states.get_mut(&channel_id) {
+                            unread.msg_count = 0;
+                        }
+                        snapshot.muted.insert(channel_id);
                     }
-                    snapshot.muted.insert(channel_id);
                 }
                 Err(error) if error.is_unauthorized() => return Err(error),
-                Ok(_) | Err(_) => {}
+                Err(_) => {}
             }
         }
         self.exclude_membership_system_posts(&mut snapshot, channels, &current_user_id)

@@ -412,10 +412,11 @@ fn unread_count_uses_the_membership_message_watermark() {
 fn channel_member_parses_mute_notification_props() {
     let member: ChannelMember = serde_json::from_value(serde_json::json!({
         "channel_id": "abc123",
-        "notify_props": { "mark_unread": "mention" },
+        "notify_props": { "mark_unread": "mention", "desktop": "none" },
     }))
     .unwrap();
     assert!(member.notify_props.is_muted());
+    assert_eq!(member.notify_props.desktop, "none");
 
     let member: ChannelMember = serde_json::from_value(serde_json::json!({
         "channel_id": "abc123",
@@ -427,6 +428,7 @@ fn channel_member_parses_mute_notification_props() {
     let member: ChannelMember =
         serde_json::from_value(serde_json::json!({ "channel_id": "abc123" })).unwrap();
     assert!(!member.notify_props.is_muted());
+    assert!(member.notify_props.desktop.is_empty());
 }
 #[test]
 fn post_parses_the_pinned_flag() {

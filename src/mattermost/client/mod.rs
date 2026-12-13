@@ -305,6 +305,10 @@ impl ApiClient {
         self.user_id.as_deref()
     }
 
+    pub fn username(&self) -> Option<&str> {
+        self.username.as_deref()
+    }
+
     pub(crate) async fn get_json<T: for<'de> Deserialize<'de>>(
         &self,
         path: &str,

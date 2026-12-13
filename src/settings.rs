@@ -11,6 +11,11 @@ const SECTION: &str = "server";
 const URL_KEY: &str = "url";
 const USERNAME_KEY: &str = "username";
 const TEAM_ID_KEY: &str = "team_id";
+const NOTIFICATIONS_SECTION: &str = "Notifications";
+const NOTIFICATIONS_ENABLED_KEY: &str = "Enabled";
+const NOTIFICATIONS_SHOW_PREVIEW_KEY: &str = "ShowPreview";
+const NOTIFICATIONS_SOUND_KEY: &str = "Sound";
+const NOTIFICATIONS_ATTENTION_KEY: &str = "Attention";
 const UI_SECTION: &str = "UI";
 const FONT_SIZE_KEY: &str = "FontSize";
 const THEME_KEY: &str = "Theme";
@@ -232,6 +237,10 @@ pub struct SettingsValues {
     pub launch_minimized: bool,
     pub tray_icon_theme: TrayIconTheme,
     pub tray_notice_shown: bool,
+    pub notifications_enabled: bool,
+    pub notifications_show_preview: bool,
+    pub notifications_sound: bool,
+    pub notifications_attention: bool,
     pub window: Option<WindowGeometry>,
 }
 
@@ -254,6 +263,10 @@ impl Default for SettingsValues {
             launch_minimized: false,
             tray_icon_theme: TrayIconTheme::System,
             tray_notice_shown: false,
+            notifications_enabled: true,
+            notifications_show_preview: true,
+            notifications_sound: true,
+            notifications_attention: true,
             window: None,
         }
     }
@@ -450,6 +463,34 @@ impl SettingsStore {
             None => TrayIconTheme::System,
         };
         let tray_notice_shown = parse_ui_bool(&ini, TRAY_NOTICE_SHOWN_KEY, &mut warning);
+        let notifications_enabled = parse_section_bool_or(
+            &ini,
+            NOTIFICATIONS_SECTION,
+            NOTIFICATIONS_ENABLED_KEY,
+            true,
+            &mut warning,
+        );
+        let notifications_show_preview = parse_section_bool_or(
+            &ini,
+            NOTIFICATIONS_SECTION,
+            NOTIFICATIONS_SHOW_PREVIEW_KEY,
+            true,
+            &mut warning,
+        );
+        let notifications_sound = parse_section_bool_or(
+            &ini,
+            NOTIFICATIONS_SECTION,
+            NOTIFICATIONS_SOUND_KEY,
+            true,
+            &mut warning,
+        );
+        let notifications_attention = parse_section_bool_or(
+            &ini,
+            NOTIFICATIONS_SECTION,
+            NOTIFICATIONS_ATTENTION_KEY,
+            true,
+            &mut warning,
+        );
         let window = parse_window(&ini, &mut warning);
 
         let values = SettingsValues {
@@ -469,6 +510,10 @@ impl SettingsStore {
             launch_minimized,
             tray_icon_theme,
             tray_notice_shown,
+            notifications_enabled,
+            notifications_show_preview,
+            notifications_sound,
+            notifications_attention,
             window,
         };
         LoadedSettings {
@@ -516,6 +561,10 @@ impl SettingsStore {
             launch_minimized: values.launch_minimized,
             tray_icon_theme: values.tray_icon_theme,
             tray_notice_shown: values.tray_notice_shown,
+            notifications_enabled: values.notifications_enabled,
+            notifications_show_preview: values.notifications_show_preview,
+            notifications_sound: values.notifications_sound,
+            notifications_attention: values.notifications_attention,
             window: values.window.map(WindowGeometry::clamped),
         };
         if self.last_saved.as_ref() == Some(&normalized) {
@@ -614,6 +663,42 @@ impl SettingsStore {
                 "false"
             }),
         );
+        updated_ini.setstr(
+            NOTIFICATIONS_SECTION,
+            NOTIFICATIONS_ENABLED_KEY,
+            Some(if normalized.notifications_enabled {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        updated_ini.setstr(
+            NOTIFICATIONS_SECTION,
+            NOTIFICATIONS_SHOW_PREVIEW_KEY,
+            Some(if normalized.notifications_show_preview {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        updated_ini.setstr(
+            NOTIFICATIONS_SECTION,
+            NOTIFICATIONS_SOUND_KEY,
+            Some(if normalized.notifications_sound {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        updated_ini.setstr(
+            NOTIFICATIONS_SECTION,
+            NOTIFICATIONS_ATTENTION_KEY,
+            Some(if normalized.notifications_attention {
+                "true"
+            } else {
+                "false"
+            }),
+        );
         match normalized.window {
             Some(window) => {
                 updated_ini.setstr(WINDOW_SECTION, WIDTH_KEY, Some(&window.width.to_string()));
@@ -691,14 +776,24 @@ fn parse_ui_bool(ini: &Ini, key: &str, warning: &mut Option<String>) -> bool {
 }
 
 fn parse_ui_bool_or(ini: &Ini, key: &str, default: bool, warning: &mut Option<String>) -> bool {
-    match ini.get(UI_SECTION, key) {
+    parse_section_bool_or(ini, UI_SECTION, key, default, warning)
+}
+
+fn parse_section_bool_or(
+    ini: &Ini,
+    section: &str,
+    key: &str,
+    default: bool,
+    warning: &mut Option<String>,
+) -> bool {
+    match ini.get(section, key) {
         Some(value) => match parse_bool(&value) {
             Some(flag) => flag,
             None => {
                 push_warning(
                     warning,
                     format!(
-                        "Invalid [UI] {key}; using {}",
+                        "Invalid [{section}] {key}; using {}",
                         if default { "on" } else { "off" }
                     ),
                 );
@@ -1094,6 +1189,10 @@ mod tests {
             launch_minimized: true,
             tray_icon_theme: TrayIconTheme::Light,
             tray_notice_shown: true,
+            notifications_enabled: false,
+            notifications_show_preview: false,
+            notifications_sound: false,
+            notifications_attention: false,
             window: Some(WindowGeometry {
                 width: 1280.0,
                 height: 800.0,
@@ -1115,6 +1214,10 @@ mod tests {
         assert!(loaded.values.launch_minimized);
         assert_eq!(loaded.values.tray_icon_theme, TrayIconTheme::Light);
         assert!(loaded.values.tray_notice_shown);
+        assert!(!loaded.values.notifications_enabled);
+        assert!(!loaded.values.notifications_show_preview);
+        assert!(!loaded.values.notifications_sound);
+        assert!(!loaded.values.notifications_attention);
         let window = loaded.values.window.unwrap();
         assert_eq!(window.width, 1280.0);
         assert_eq!(window.height, 800.0);
@@ -1571,6 +1674,61 @@ mod tests {
     }
 
     #[test]
+    fn notifications_default_to_enabled_with_sound_and_preview() {
+        let path = test_path("notifications-defaults.ini");
+        let loaded = SettingsStore::load_from_path(path);
+        assert!(loaded.values.notifications_enabled);
+        assert!(loaded.values.notifications_show_preview);
+        assert!(loaded.values.notifications_sound);
+        assert!(loaded.values.notifications_attention);
+    }
+
+    #[test]
+    fn notifications_round_trip() {
+        let path = test_path("notifications.ini");
+        let mut store = SettingsStore::at_path(path.clone());
+        let mut saved = values("https://example.org", "user", DEFAULT_FONT_SIZE);
+        saved.notifications_enabled = false;
+        saved.notifications_show_preview = false;
+        saved.notifications_sound = false;
+        saved.notifications_attention = false;
+        assert!(store.save(&saved).unwrap());
+
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert!(!loaded.values.notifications_enabled);
+        assert!(!loaded.values.notifications_show_preview);
+        assert!(!loaded.values.notifications_sound);
+        assert!(!loaded.values.notifications_attention);
+
+        let mut parsed = Ini::new_cs();
+        parsed.read(fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            parsed
+                .get(NOTIFICATIONS_SECTION, NOTIFICATIONS_ENABLED_KEY)
+                .as_deref(),
+            Some("false")
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn invalid_notification_settings_fall_back_with_a_warning() {
+        let path = test_path("invalid-notifications.ini");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "[Notifications]\nEnabled = maybe\nSound = sometimes\n",
+        )
+        .unwrap();
+        let loaded = SettingsStore::load_from_path(path);
+        assert!(loaded.values.notifications_enabled);
+        assert!(loaded.values.notifications_sound);
+        let warning = loaded.warning.unwrap_or_default();
+        assert!(warning.contains("Enabled"));
+        assert!(warning.contains("Sound"));
+    }
+
+    #[test]
     fn tray_icon_theme_names_parse() {
         assert_eq!(
             TrayIconTheme::parse(" System "),
@@ -1604,6 +1762,10 @@ mod tests {
             launch_minimized: false,
             tray_icon_theme: TrayIconTheme::System,
             tray_notice_shown: false,
+            notifications_enabled: true,
+            notifications_show_preview: true,
+            notifications_sound: true,
+            notifications_attention: true,
             window: Some(WindowGeometry {
                 width: 100.0,
                 height: 100.0,

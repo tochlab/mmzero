@@ -153,6 +153,15 @@ impl AppState {
         let is_own = self.current_user_id() == Some(post.user_id.as_str());
         let is_membership_system_post = post.is_membership_system_post();
         let active_channel = self.selected_channel.as_deref() == Some(channel_id.as_str());
+        let already_known = self.post_copy(post.id.as_str()).is_some();
+        let reply_timestamp = if is_root {
+            0
+        } else {
+            self.thread_notification_timestamp(&root_id)
+        };
+        let notification_candidate =
+            (self.notification_prefs.enabled && !edited && !is_own && !post.is_system_post())
+                .then(|| self.build_notification_candidate(&post, is_root));
 
         if edited {
             self.apply_post_edit(&post);
@@ -183,6 +192,15 @@ impl AppState {
 
         if !edited && !is_own && is_new_post && !is_membership_system_post && is_root {
             self.note_unread_post(&channel_id, active_channel);
+        }
+        if let Some(candidate) = notification_candidate {
+            let new_for_notification = !already_known
+                && if is_root {
+                    is_new_post
+                } else {
+                    create_at > reply_timestamp
+                };
+            self.enqueue_notification(candidate, new_for_notification);
         }
     }
 

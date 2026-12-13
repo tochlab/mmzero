@@ -20,6 +20,7 @@ mod emoji_loader;
 mod events;
 mod images;
 mod navigation;
+mod notifications;
 mod permalinks;
 mod profiles;
 mod reaction_picker;
@@ -33,6 +34,7 @@ use create_chat::CreateChat;
 use events::{EventSender, Tasks};
 use images::ImageViewer;
 use navigation::{ConversationMenu, NavigationFilter, NavigationMenu};
+use notifications::NotificationWorker;
 
 const IMAGE_PARALLELISM: usize = 3;
 
@@ -129,6 +131,8 @@ pub struct App {
     last_threads_refresh: Option<std::time::Instant>,
     threads_refresh_due: Option<std::time::Instant>,
     tray: Option<crate::tray::SystemTray>,
+    notifications: Option<NotificationWorker>,
+    attention_requested: bool,
     shutting_down: bool,
     window_hidden: bool,
     tray_notice_pending: bool,
@@ -168,6 +172,12 @@ impl App {
 
         let mut state = AppState::new(values.url.clone(), values.username.clone());
         state.preferred_team_id = values.team_id.clone();
+        state.set_notification_prefs(crate::state::NotificationPrefs {
+            enabled: values.notifications_enabled,
+            show_preview: values.notifications_show_preview,
+            sound: values.notifications_sound,
+            attention: values.notifications_attention,
+        });
         let focus_login_password =
             chrome::should_focus_login_password(&values.url, &values.username);
         Self {
@@ -223,6 +233,8 @@ impl App {
             last_threads_refresh: None,
             threads_refresh_due: None,
             tray: None,
+            notifications: NotificationWorker::new(),
+            attention_requested: false,
             shutting_down: false,
             window_hidden: false,
             tray_notice_pending: false,
@@ -287,19 +299,24 @@ impl App {
     }
 
     pub(crate) fn logic(&mut self, ctx: &egui::Context) {
-        let (quit, toggle, hide, settings, about, tray_available) = match self.tray.as_ref() {
-            Some(tray) => (
-                tray.take_quit_request(),
-                tray.take_toggle_request(),
-                tray.take_hide_request(),
-                tray.take_settings_request(),
-                tray.take_about_request(),
-                tray.is_available(),
-            ),
-            None => (false, false, false, false, false, false),
-        };
+        let (quit, toggle, notifications, hide, settings, about, tray_available) =
+            match self.tray.as_ref() {
+                Some(tray) => (
+                    tray.take_quit_request(),
+                    tray.take_toggle_request(),
+                    tray.take_notifications_request(),
+                    tray.take_hide_request(),
+                    tray.take_settings_request(),
+                    tray.take_about_request(),
+                    tray.is_available(),
+                ),
+                None => (false, false, false, false, false, false, false),
+            };
         if quit {
             self.request_quit(ctx);
+        }
+        if notifications {
+            self.set_notifications_enabled(!self.settings.notifications_enabled);
         }
         if toggle {
             if self.state.window_active {
@@ -355,6 +372,27 @@ impl App {
         self.run_pending_permalink();
         self.run_pending_thread_focus();
         self.run_pending_unread_scroll();
+        let mut attention = false;
+        for notification in self.state.take_pending_notifications() {
+            if notification.attention {
+                attention = true;
+            }
+            if let Some(worker) = self.notifications.as_ref() {
+                worker.send(notification);
+            }
+        }
+        if attention && !self.state.window_active {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+            self.attention_requested = true;
+        }
+        if self.attention_requested && self.state.window_active {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Reset,
+            ));
+            self.attention_requested = false;
+        }
         if self.tray_notice_pending && !self.window_hidden {
             self.tray_notice_pending = false;
             self.state
@@ -365,6 +403,7 @@ impl App {
         if let Some(tray) = self.tray.as_mut() {
             tray.set_status(status, self.settings.tray_icon_theme, dark);
             tray.set_window_active(self.state.window_active);
+            tray.set_notifications_enabled(self.settings.notifications_enabled);
         }
         if let Some(action) = self.state.take_pending_refresh_posts() {
             self.handle_action(action);

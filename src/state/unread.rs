@@ -323,6 +323,16 @@ impl AppState {
             .map(|channel| channel.id.as_str())
             .collect::<HashSet<_>>();
         self.unread.muted = snapshot.muted;
+        self.unread
+            .notification_levels
+            .retain(|channel_id, _| known.contains(channel_id.as_str()));
+        for (channel_id, desktop) in snapshot.desktop {
+            if known.contains(channel_id.as_str()) {
+                self.unread
+                    .notification_levels
+                    .insert(channel_id, NotificationLevel::from_desktop(&desktop));
+            }
+        }
         let previous = self.unread.unread.clone();
         self.unread
             .unread

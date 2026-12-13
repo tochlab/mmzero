@@ -1,6 +1,7 @@
 use crate::settings::{
     DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, SendShortcut, Theme, WindowGeometry,
 };
+use crate::state::NotificationPrefs;
 use crate::ui;
 
 use super::App;
@@ -298,6 +299,57 @@ impl App {
             return;
         }
         self.settings.hide_join_leave = hide;
+        self.persist_settings();
+    }
+
+    pub(super) fn apply_notification_settings(&mut self) {
+        self.state.set_notification_prefs(NotificationPrefs {
+            enabled: self.settings.notifications_enabled,
+            show_preview: self.settings.notifications_show_preview,
+            sound: self.settings.notifications_sound,
+            attention: self.settings.notifications_attention,
+        });
+    }
+
+    pub(super) fn set_notifications_enabled(&mut self, enabled: bool) {
+        if self.settings.notifications_enabled == enabled {
+            return;
+        }
+        self.settings.notifications_enabled = enabled;
+        if !enabled {
+            if let Some(worker) = self.notifications.as_ref() {
+                worker.clear();
+            }
+            self.state.clear_pending_notifications();
+        }
+        self.apply_notification_settings();
+        self.persist_settings();
+    }
+
+    pub(super) fn set_notifications_show_preview(&mut self, show: bool) {
+        if self.settings.notifications_show_preview == show {
+            return;
+        }
+        self.settings.notifications_show_preview = show;
+        self.apply_notification_settings();
+        self.persist_settings();
+    }
+
+    pub(super) fn set_notifications_sound(&mut self, sound: bool) {
+        if self.settings.notifications_sound == sound {
+            return;
+        }
+        self.settings.notifications_sound = sound;
+        self.apply_notification_settings();
+        self.persist_settings();
+    }
+
+    pub(super) fn set_notifications_attention(&mut self, attention: bool) {
+        if self.settings.notifications_attention == attention {
+            return;
+        }
+        self.settings.notifications_attention = attention;
+        self.apply_notification_settings();
         self.persist_settings();
     }
 
