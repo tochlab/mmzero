@@ -1,4 +1,6 @@
-use crate::settings::{MAX_FONT_SIZE, MIN_FONT_SIZE, SendShortcut, Theme, TrayIconTheme};
+#[cfg(not(target_os = "macos"))]
+use crate::settings::TrayIconTheme;
+use crate::settings::{MAX_FONT_SIZE, MIN_FONT_SIZE, SendShortcut, Theme};
 use crate::ui;
 
 use super::App;

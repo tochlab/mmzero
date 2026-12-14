@@ -144,6 +144,7 @@ impl TrayIconTheme {
         }
     }
 
+    #[cfg(any(not(target_os = "macos"), test))]
     pub fn label(self) -> &'static str {
         match self {
             Self::System => "System",
