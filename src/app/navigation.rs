@@ -861,7 +861,13 @@ fn build_conversation_rows(
             target: ConversationTarget::Thread(thread.id.clone()),
         }
     }));
-    rows.sort_by_cached_key(|row| (std::cmp::Reverse(row.timestamp), row.title.to_lowercase()));
+    rows.sort_by_cached_key(|row| {
+        (
+            row.badge.is_none(),
+            std::cmp::Reverse(row.timestamp),
+            row.title.to_lowercase(),
+        )
+    });
     rows
 }
 

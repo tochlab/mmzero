@@ -979,3 +979,98 @@ fn conversation_tabs_sort_chats_by_root_posts_and_threads_by_latest_thread_messa
         ]
     );
 }
+
+#[test]
+fn unread_chats_are_listed_first_and_sorted_by_time_within_the_group() {
+    let mut state = crate::state::AppState::new(String::new(), String::new());
+    let mk_channel = |id: &str, channel_type: &str, last_post_at: i64| crate::mattermost::Channel {
+        id: id.to_owned(),
+        display_name: id.to_owned(),
+        name: id.to_owned(),
+        channel_type: channel_type.to_owned(),
+        last_post_at,
+        last_root_post_at: Some(last_post_at),
+        latest_root_post_at: 0,
+        root_post_time_confirmed: false,
+        total_msg_count: 10,
+        total_msg_count_root: Some(2),
+        peer_name: None,
+        member_names: Vec::new(),
+    };
+    state.set_channels(vec![
+        mk_channel("read-newest", "O", 400),
+        mk_channel("unread-oldest", "O", 100),
+        mk_channel("read-oldest", "O", 50),
+        mk_channel("unread-newest", "O", 300),
+    ]);
+    state.set_direct_channels(vec![
+        mk_channel("dm-read", "D", 350),
+        mk_channel("dm-unread", "D", 150),
+    ]);
+    state.unread.unread.insert(
+        "unread-oldest".to_owned(),
+        crate::mattermost::ChannelUnread {
+            msg_count: 1,
+            ..Default::default()
+        },
+    );
+    state.unread.unread.insert(
+        "unread-newest".to_owned(),
+        crate::mattermost::ChannelUnread {
+            msg_count: 1,
+            ..Default::default()
+        },
+    );
+    state.unread.unread.insert(
+        "dm-unread".to_owned(),
+        crate::mattermost::ChannelUnread {
+            mention_count: 1,
+            ..Default::default()
+        },
+    );
+    let mk_thread = |id: &str, last_reply_at: i64, unread_replies: i64| UserThread {
+        id: id.to_owned(),
+        reply_count: 1,
+        last_reply_at,
+        last_viewed_at: 0,
+        unread_replies,
+        unread_mentions: 0,
+        post: crate::mattermost::Post {
+            id: id.to_owned().into(),
+            user_id: "u1".into(),
+            channel_id: "read-newest".into(),
+            message: id.into(),
+            create_at: 10,
+            edit_at: 0,
+            root_id: "".into(),
+            reply_count: 0,
+            is_pinned: false,
+            file_ids: Vec::new(),
+            metadata: Default::default(),
+            props: Default::default(),
+            post_type: String::new(),
+            username: "Alice".into(),
+        },
+    };
+    state.threads.threads = vec![
+        mk_thread("thread-read-newest", 500, 0),
+        mk_thread("thread-unread", 200, 1),
+    ];
+
+    let previews = crate::preview::PreviewCache::default();
+    let rows = build_conversation_rows(&state, &previews);
+    let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        vec![
+            "unread-newest",
+            "thread-unread",
+            "dm-unread",
+            "unread-oldest",
+            "thread-read-newest",
+            "read-newest",
+            "dm-read",
+            "read-oldest",
+        ]
+    );
+}
