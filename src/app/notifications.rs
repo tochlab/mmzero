@@ -2,7 +2,9 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use notify_rust::{Hint, Notification, NotificationHandle};
+#[cfg(all(unix, not(target_os = "macos")))]
+use notify_rust::Hint;
+use notify_rust::{Notification, NotificationHandle};
 
 use crate::state::PendingNotification;
 
@@ -114,10 +116,6 @@ fn push(active: &mut Vec<Active>, notification: &PendingNotification, count: usi
     if notification.sound {
         builder.sound_name("message-new-instant");
     } else {
-        builder.hint(Hint::SuppressSound(true));
-    }
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
-    if !notification.sound {
         builder.hint(Hint::SuppressSound(true));
     }
     match builder.show() {
