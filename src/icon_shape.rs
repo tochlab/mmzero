@@ -147,9 +147,9 @@ const BADGE_DIGITS: [[u8; 5]; 11] = [
     [0b000, 0b010, 0b111, 0b010, 0b000],
 ];
 
-const BADGE_TEXT_SCALE: f64 = 1.5;
-const BADGE_TEXT_PADDING: f64 = 2.0;
-const BADGE_TEXT_GAP: f64 = 1.125;
+const BADGE_TEXT_SCALE: f64 = 2.4;
+const BADGE_TEXT_PADDING: f64 = 2.4;
+const BADGE_TEXT_GAP: f64 = 1.2;
 const BADGE_RIGHT: f64 = 30.5;
 const BADGE_TOP: f64 = 1.5;
 const BADGE_DOT_CENTER: (f64, f64) = (25.5, 8.5);
