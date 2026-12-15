@@ -123,11 +123,15 @@ impl AppState {
         {
             return;
         }
+        let direct = self.is_direct_channel(&candidate.channel_id);
+        if candidate.is_root && !direct && !candidate.mentions_me {
+            return;
+        }
         let level = self.resolve_notification_level(&candidate.channel_id);
         match level {
             NotificationLevel::None => return,
             NotificationLevel::Mention => {
-                if !self.is_direct_channel(&candidate.channel_id) && !candidate.mentions_me {
+                if !direct && !candidate.mentions_me {
                     return;
                 }
             }

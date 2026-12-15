@@ -485,16 +485,41 @@ fn notification_state() -> AppState {
 #[test]
 fn inactive_channel_posts_queue_notifications() {
     let mut state = notification_state();
-    state.apply_realtime_post(post("p1", "a", 30), false);
+    state.username = "alice".to_owned();
+    let mut mentioning = post("p1", "a", 30);
+    mentioning.message = "hello @alice".to_owned().into();
+    state.apply_realtime_post(mentioning, false);
 
     let pending = state.take_pending_notifications();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].channel_id, "a");
     assert_eq!(pending[0].title, "a");
-    assert_eq!(pending[0].body, "User: p1");
+    assert_eq!(pending[0].body, "User: hello @alice");
     assert!(pending[0].sound);
     assert!(pending[0].attention);
     assert!(state.take_pending_notifications().is_empty());
+}
+
+#[test]
+fn channel_root_posts_require_a_mention_even_at_the_all_level() {
+    let mut state = notification_state();
+    state
+        .unread
+        .notification_levels
+        .insert("a".to_owned(), NotificationLevel::All);
+    state.apply_realtime_post(post("plain", "a", 30), false);
+    assert!(state.take_pending_notifications().is_empty());
+
+    state.username = "alice".to_owned();
+    let mut mentioned = post("mention", "a", 40);
+    mentioned.message = "hello @alice".to_owned().into();
+    state.apply_realtime_post(mentioned, false);
+    assert_eq!(state.take_pending_notifications().len(), 1);
+
+    let mut channel_mention = post("channel", "a", 50);
+    channel_mention.message = "@channel update".to_owned().into();
+    state.apply_realtime_post(channel_mention, false);
+    assert_eq!(state.take_pending_notifications().len(), 1);
 }
 
 #[test]
@@ -548,13 +573,16 @@ fn muted_channels_with_the_default_level_do_not_notify() {
 #[test]
 fn the_open_chat_does_not_notify_while_the_window_is_active() {
     let mut state = notification_state();
+    state.username = "alice".to_owned();
     state.window_active = true;
     state.selected_channel = Some("a".to_owned());
     state.apply_realtime_post(post("open", "a", 30), false);
     assert!(state.take_pending_notifications().is_empty());
 
     state.thread.selected_thread = Some("open-thread".to_owned());
-    state.apply_realtime_post(post("other", "a", 40), false);
+    let mut other = post("other", "a", 40);
+    other.message = "ping @alice".to_owned().into();
+    state.apply_realtime_post(other, false);
     assert_eq!(state.take_pending_notifications().len(), 1);
 }
 
@@ -595,7 +623,10 @@ fn disabled_notifications_and_hidden_previews_are_honoured() {
         sound: false,
         attention: false,
     });
-    state.apply_realtime_post(post("p2", "a", 40), false);
+    state.username = "alice".to_owned();
+    let mut mentioned = post("p2", "a", 40);
+    mentioned.message = "ping @alice".to_owned().into();
+    state.apply_realtime_post(mentioned, false);
     let pending = state.take_pending_notifications();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].body, "New message");
@@ -606,8 +637,11 @@ fn disabled_notifications_and_hidden_previews_are_honoured() {
 #[test]
 fn duplicate_and_system_posts_do_not_notify() {
     let mut state = notification_state();
-    state.apply_realtime_post(post("p1", "a", 30), false);
-    state.apply_realtime_post(post("p1", "a", 30), false);
+    state.username = "alice".to_owned();
+    let mut mentioned = post("p1", "a", 30);
+    mentioned.message = "hello @alice".to_owned().into();
+    state.apply_realtime_post(mentioned.clone(), false);
+    state.apply_realtime_post(mentioned, false);
     let pending = state.take_pending_notifications();
     assert_eq!(pending.len(), 1, "the echo must not notify twice");
 
@@ -624,8 +658,11 @@ fn duplicate_and_system_posts_do_not_notify() {
 #[test]
 fn the_notification_queue_is_bounded() {
     let mut state = notification_state();
+    state.username = "alice".to_owned();
     for index in 0..(MAX_PENDING_NOTIFICATIONS + 10) {
-        state.apply_realtime_post(post(&format!("p{index}"), "a", 100 + index as i64), false);
+        let mut mentioning = post(&format!("p{index}"), "a", 100 + index as i64);
+        mentioning.message = "hi @alice".to_owned().into();
+        state.apply_realtime_post(mentioning, false);
     }
     assert_eq!(
         state.take_pending_notifications().len(),
