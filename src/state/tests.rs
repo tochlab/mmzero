@@ -470,6 +470,11 @@ fn mentions_require_word_boundaries() {
     assert!(message_mentions_me("(@alice)", "alice"));
     assert!(!message_mentions_me("hello @alice2", "alice"));
     assert!(!message_mentions_me("@alice_b", "alice"));
+    assert!(!message_mentions_me("@alice.smith", "alice"));
+    assert!(!message_mentions_me("@alice.smith, hi", "alice"));
+    assert!(message_mentions_me("@alice.smith hi", "alice.smith"));
+    assert!(message_mentions_me("thanks @alice.smith.", "alice.smith"));
+    assert!(message_mentions_me("thanks @alice...", "alice"));
     assert!(!message_mentions_me("mail@alice.example", "alice"));
     assert!(!message_mentions_me("hello", "alice"));
 }

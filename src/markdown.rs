@@ -77,6 +77,7 @@ impl MarkdownCache {
     ) -> Vec<String> {
         let prepared = self.get_or_prepare(text, custom);
         ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
             if ui.visuals().dark_mode {
                 ui.visuals_mut().override_text_color = None;
                 ui.visuals_mut().widgets.noninteractive.fg_stroke.color = DARK_MESSAGE_TEXT_COLOR;
@@ -1098,6 +1099,82 @@ mod tests {
         assert!(!family.text.contains("![](emoji:"));
         let flag = prepare("\u{1F1FA}\u{1F1F8}");
         assert!(!flag.text.contains("![](emoji:"));
+    }
+
+    #[test]
+    fn list_content_stays_aligned_with_its_marker_and_links() {
+        fn collect(
+            shape: &egui::epaint::Shape,
+            text_y: &mut Vec<(String, f32)>,
+            marker_y: &mut Option<f32>,
+            image_y: &mut Option<f32>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    let glyph_y = text
+                        .galley
+                        .rows
+                        .first()
+                        .and_then(|row| row.glyphs.first())
+                        .map(|glyph| text.pos.y + glyph.pos.y)
+                        .unwrap_or(text.pos.y);
+                    text_y.push((text.galley.text().to_owned(), glyph_y));
+                }
+                egui::epaint::Shape::Circle(circle) if marker_y.is_none() => {
+                    *marker_y = Some(circle.center.y);
+                }
+                egui::epaint::Shape::Rect(rect) if rect.brush.is_some() && image_y.is_none() => {
+                    *image_y = Some(rect.rect.center().y);
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, text_y, marker_y, image_y);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let ctx = egui::Context::default();
+        ctx.add_texture_loader(std::sync::Arc::new(StubLoader));
+        let mut cache = MarkdownCache::default();
+        let output = ctx.run_test_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.spacing_mut().interact_size.y = 30.0;
+                cache.render(
+                    ui,
+                    "- \u{1F600} plain [link](https://example.com) tail",
+                    &CustomEmojiState::default(),
+                );
+            },
+        );
+        let mut texts = Vec::new();
+        let mut marker_y = None;
+        let mut image_y = None;
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut texts, &mut marker_y, &mut image_y);
+        }
+        let marker_y = marker_y.unwrap_or_else(|| panic!("no list marker: {texts:?}"));
+        let image_y = image_y.unwrap_or_else(|| panic!("no emoji image: {texts:?}"));
+        let plain_y = texts
+            .iter()
+            .find(|(text, _)| text.contains("plain"))
+            .map(|(_, y)| *y)
+            .unwrap_or_else(|| panic!("no plain text: {texts:?}"));
+        let link_y = texts
+            .iter()
+            .find(|(text, _)| text.contains("link"))
+            .map(|(_, y)| *y)
+            .unwrap_or_else(|| panic!("no link text: {texts:?}"));
+        assert!((plain_y - link_y).abs() <= 1.5, "{texts:?}");
+        assert!((marker_y - image_y).abs() <= 1.0, "{texts:?}");
     }
 
     #[test]

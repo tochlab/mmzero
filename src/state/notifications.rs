@@ -266,9 +266,9 @@ fn contains_mention(message: &str, needle: &str) -> bool {
     while let Some(index) = message[start..].find(needle) {
         let index = start + index;
         let before = message[..index].chars().next_back();
-        let after = message[index + needle.len()..].chars().next();
-        if before.is_none_or(is_mention_start_boundary) && after.is_none_or(is_mention_end_boundary)
-        {
+        let suffix = &message[index + needle.len()..];
+        let end_ok = mention_ends_here(suffix);
+        if before.is_none_or(is_mention_start_boundary) && end_ok {
             return true;
         }
         start = index + needle.len();
@@ -280,6 +280,18 @@ fn is_mention_start_boundary(character: char) -> bool {
     !character.is_ascii_alphanumeric() && !matches!(character, '_' | '-' | '.' | '@')
 }
 
-fn is_mention_end_boundary(character: char) -> bool {
-    !character.is_ascii_alphanumeric() && !matches!(character, '_' | '-')
+fn mention_ends_here(suffix: &str) -> bool {
+    let mut chars = suffix.chars();
+    match chars.next() {
+        None => true,
+        Some('.') => {
+            let rest = suffix.trim_start_matches('.');
+            !rest.chars().next().is_some_and(is_mention_name_char)
+        }
+        Some(character) => !is_mention_name_char(character),
+    }
+}
+
+fn is_mention_name_char(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
 }
