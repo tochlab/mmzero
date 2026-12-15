@@ -2,10 +2,6 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-#[cfg(all(unix, not(target_os = "macos")))]
-use notify_rust::Hint;
-use notify_rust::{Notification, NotificationHandle};
-
 use crate::state::PendingNotification;
 
 const QUEUE_CAPACITY: usize = 16;
@@ -22,7 +18,7 @@ struct Active {
     channel_id: String,
     count: usize,
     shown_at: Instant,
-    handle: NotificationHandle,
+    handle: backend::NotificationHandle,
 }
 
 pub(super) struct NotificationWorker {
@@ -107,18 +103,7 @@ fn show(active: &mut Vec<Active>, notification: &mut PendingNotification) {
 }
 
 fn push(active: &mut Vec<Active>, notification: &PendingNotification, count: usize, now: Instant) {
-    let mut builder = Notification::new();
-    builder
-        .appname("mmzero")
-        .summary(&notification.title)
-        .body(&notification.body);
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if notification.sound {
-        builder.sound_name("message-new-instant");
-    } else {
-        builder.hint(Hint::SuppressSound(true));
-    }
-    match builder.show() {
+    match backend::show(&notification.title, &notification.body, notification.sound) {
         Ok(handle) => active.push(Active {
             channel_id: notification.channel_id.clone(),
             count,
@@ -137,11 +122,8 @@ fn close_all(active: &mut Vec<Active>) {
     }
 }
 
-fn close_handle(handle: NotificationHandle) {
-    #[cfg(all(unix, not(target_os = "macos")))]
-    handle.close();
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
-    drop(handle);
+fn close_handle(handle: backend::NotificationHandle) {
+    backend::close(handle);
 }
 
 fn coalesced_body(count: usize, body: &str) -> String {
@@ -149,6 +131,109 @@ fn coalesced_body(count: usize, body: &str) -> String {
         format!("{count} new messages\n{body}")
     } else {
         body.to_owned()
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod backend {
+    use std::collections::HashMap;
+
+    use zbus::zvariant::Value;
+
+    const DESTINATION: &str = "org.freedesktop.Notifications";
+    const PATH: &str = "/org/freedesktop/Notifications";
+    const INTERFACE: &str = "org.freedesktop.Notifications";
+
+    pub(super) struct NotificationHandle {
+        id: u32,
+        connection: zbus::Connection,
+    }
+
+    pub(super) fn show(title: &str, body: &str, sound: bool) -> Result<NotificationHandle, String> {
+        let (id, connection) =
+            zbus::block_on(show_on_bus(title, body, sound)).map_err(|error| error.to_string())?;
+        Ok(NotificationHandle { id, connection })
+    }
+
+    async fn show_on_bus(
+        title: &str,
+        body: &str,
+        sound: bool,
+    ) -> zbus::Result<(u32, zbus::Connection)> {
+        let connection = zbus::Connection::session().await?;
+        let hints = notification_hints(sound);
+        let actions: Vec<&str> = Vec::new();
+        let reply = connection
+            .call_method(
+                Some(DESTINATION),
+                PATH,
+                Some(INTERFACE),
+                "Notify",
+                &("mmzero", 0u32, "", title, body, actions, hints, -1i32),
+            )
+            .await?;
+        let id: u32 = reply.body().deserialize()?;
+        Ok((id, connection))
+    }
+
+    pub(super) fn notification_hints(sound: bool) -> HashMap<&'static str, Value<'static>> {
+        let mut hints = HashMap::new();
+        if sound {
+            hints.insert("sound-name", Value::from("message-new-instant"));
+        } else {
+            hints.insert("suppress-sound", Value::from(true));
+        }
+        hints
+    }
+
+    pub(super) fn close(handle: NotificationHandle) {
+        let NotificationHandle { id, connection } = handle;
+        let _ = zbus::block_on(async {
+            connection
+                .call_method(
+                    Some(DESTINATION),
+                    PATH,
+                    Some(INTERFACE),
+                    "CloseNotification",
+                    &(id,),
+                )
+                .await
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod backend {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    use notify_rust::Hint;
+    use notify_rust::Notification;
+
+    pub(super) struct NotificationHandle(notify_rust::NotificationHandle);
+
+    pub(super) fn show(title: &str, body: &str, sound: bool) -> Result<NotificationHandle, String> {
+        let _ = sound;
+        let mut builder = Notification::new();
+        builder.appname("mmzero").summary(title).body(body);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if sound {
+            builder.sound_name("message-new-instant");
+        } else {
+            builder.hint(Hint::SuppressSound(true));
+        }
+        builder
+            .show()
+            .map(NotificationHandle)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn close(handle: NotificationHandle) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        handle.0.close();
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        {
+            let NotificationHandle(handle) = handle;
+            drop(handle);
+        }
     }
 }
 
@@ -160,5 +245,22 @@ mod tests {
     fn coalesced_bodies_prefix_the_message_count() {
         assert_eq!(coalesced_body(1, "Alice: hi"), "Alice: hi");
         assert_eq!(coalesced_body(3, "Alice: hi"), "3 new messages\nAlice: hi");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_notification_hints_select_sound_or_suppression() {
+        let with_sound = super::backend::notification_hints(true);
+        assert!(matches!(
+            with_sound.get("sound-name"),
+            Some(zbus::zvariant::Value::Str(name)) if name.as_str() == "message-new-instant"
+        ));
+        assert!(!with_sound.contains_key("suppress-sound"));
+        let muted = super::backend::notification_hints(false);
+        assert!(matches!(
+            muted.get("suppress-sound"),
+            Some(zbus::zvariant::Value::Bool(true))
+        ));
+        assert!(!muted.contains_key("sound-name"));
     }
 }

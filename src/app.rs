@@ -18,6 +18,7 @@ mod download;
 mod edit_post;
 mod emoji_loader;
 mod events;
+mod file_picker;
 mod images;
 mod navigation;
 mod notifications;
@@ -32,6 +33,7 @@ use chat::ThreadMenu;
 use chrome::{apply_font_size, apply_theme, install_navigation_fonts, install_ui_icon_font};
 use create_chat::CreateChat;
 use events::{EventSender, Tasks};
+use file_picker::FilePicker;
 use images::ImageViewer;
 use navigation::{ConversationMenu, NavigationFilter, NavigationMenu};
 use notifications::NotificationWorker;
@@ -94,8 +96,7 @@ pub struct App {
     heights: chat::HeightCache,
     reactions: chat::ReactionCache,
     image_viewer: Option<ImageViewer>,
-    file_dialog: egui_file_dialog::FileDialog,
-    attachment_picker: Option<(u64, String)>,
+    attachment_picker: Option<FilePicker>,
     image_permits: Arc<tokio::sync::Semaphore>,
     downloads_in_flight: HashMap<String, tokio::task::AbortHandle>,
 
@@ -200,7 +201,6 @@ impl App {
             heights: chat::HeightCache::default(),
             reactions: chat::ReactionCache::default(),
             image_viewer: None,
-            file_dialog: new_file_dialog(),
             attachment_picker: None,
             image_permits: Arc::new(tokio::sync::Semaphore::new(IMAGE_PARALLELISM)),
             downloads_in_flight: HashMap::new(),
@@ -296,6 +296,7 @@ impl App {
             || self.overlays.settings_open
             || self.overlays.about_open
             || self.image_viewer.is_some()
+            || self.attachment_picker.is_some()
     }
 
     pub(crate) fn logic(&mut self, ctx: &egui::Context) {
@@ -427,6 +428,7 @@ impl App {
             self.overlays.create_chat = None;
             self.overlays.delete_post = None;
             self.overlays.emoji_picker = None;
+            self.attachment_picker = None;
             self.show_login(ui);
             self.show_settings(&ctx);
             self.show_about(&ctx);
@@ -476,35 +478,7 @@ impl App {
         }
         self.show_settings(&ctx);
         self.show_about(&ctx);
-        self.file_dialog.update(&ctx);
-        match self.file_dialog.state() {
-            egui_file_dialog::DialogState::PickedMultiple(_) => {
-                let paths = self.file_dialog.take_picked_multiple().unwrap_or_default();
-                if let Some((generation, composer_key)) = self.attachment_picker.take()
-                    && generation == self.state.login_generation
-                {
-                    if self.current_composer_key().as_deref() == Some(composer_key.as_str()) {
-                        self.sender().send_app(events::AppEvent::FilesSelected {
-                            composer_key,
-                            paths,
-                        });
-                    } else {
-                        self.state
-                            .set_status("Files were not attached because the conversation changed");
-                    }
-                }
-            }
-            egui_file_dialog::DialogState::Cancelled => {
-                if let Some((generation, composer_key)) = self.attachment_picker.take()
-                    && generation == self.state.login_generation
-                    && self.current_composer_key().as_deref() == Some(composer_key.as_str())
-                {
-                    self.sender()
-                        .send_app(events::AppEvent::AttachmentPickerClosed { composer_key });
-                }
-            }
-            _ => {}
-        }
+        self.show_file_picker(&ctx);
         self.start_queued_image_loads();
         self.request_visible_presence();
         self.request_visible_custom_statuses();
@@ -515,11 +489,4 @@ impl App {
         self.persist_settings();
         self.logout_on_exit();
     }
-}
-
-fn new_file_dialog() -> egui_file_dialog::FileDialog {
-    egui_file_dialog::FileDialog::new()
-        .default_size([760.0, 520.0])
-        .show_pinned_folders(false)
-        .max_selections(chat::MAX_ATTACHMENTS)
 }

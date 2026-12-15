@@ -740,8 +740,10 @@ impl App {
     }
 
     fn pick_attachments(&mut self, composer_key: String) {
-        self.attachment_picker = Some((self.state.login_generation, composer_key));
-        self.file_dialog.pick_multiple();
+        self.attachment_picker = Some(super::FilePicker::new(
+            self.state.login_generation,
+            composer_key,
+        ));
     }
 
     fn attach_pasted_image(&mut self, ctx: &egui::Context, composer_key: Option<&str>) {
@@ -778,7 +780,6 @@ impl App {
         }
         self.attachments.clear();
         self.attachment_picker = None;
-        self.file_dialog = super::new_file_dialog();
 
         let _ = std::fs::remove_dir(pasted_image_dir());
         ui::reset_composer_panel_height(&self.events.ctx);
