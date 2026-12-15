@@ -939,7 +939,7 @@ fn inline_marker_present(core: &[char], marker: &[char]) -> bool {
     let Some(&unit) = marker.first() else {
         return false;
     };
-    if marker.iter().any(|&character| character != unit) {
+    if marker.iter().any(|&character| character != unit) || core.len() < marker.len() * 2 {
         return false;
     }
     let leading = core
@@ -1019,7 +1019,7 @@ fn toggle_inline(
     for (line_start, line_end, core_start, core_end) in segments {
         formatted.extend_from_slice(&characters[line_start..core_start]);
         if core_start < core_end {
-            if unwrap {
+            if unwrap && core_end - core_start >= 2 * len {
                 formatted.extend_from_slice(&characters[core_start + len..core_end - len]);
             } else if inline_marker_present(&characters[core_start..core_end], marker) {
                 formatted.extend_from_slice(&characters[core_start..core_end]);
@@ -1980,6 +1980,21 @@ mod tests {
 
         let (text, _) = formatted("***world***", 3..8, ComposerFormat::Italic).unwrap();
         assert_eq!(text, "**world**");
+    }
+
+    #[test]
+    fn marker_only_selections_never_panic() {
+        for (text, range, format) in [
+            ("*", 0..1, ComposerFormat::Italic),
+            ("**", 0..2, ComposerFormat::Bold),
+            ("~~", 0..2, ComposerFormat::Strikethrough),
+            ("**", 0..2, ComposerFormat::Italic),
+            ("***", 0..3, ComposerFormat::Bold),
+        ] {
+            let mut value = text.to_owned();
+            let result = apply_composer_format(&mut value, range, format);
+            assert!(result.is_some() || value == text);
+        }
     }
 
     #[test]

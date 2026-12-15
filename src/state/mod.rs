@@ -11,6 +11,7 @@ use crate::mattermost::{
     UnreadSnapshot, UserThread,
 };
 
+mod batch;
 mod custom_emoji;
 mod custom_status;
 mod events;
@@ -24,6 +25,7 @@ mod recent_emoji;
 mod unread;
 
 pub use custom_emoji::CustomEmojiState;
+pub(crate) use custom_status::CUSTOM_STATUS_RETRY_COOLDOWN;
 pub use custom_status::CustomStatusState;
 pub use events::{Action, UiEvent};
 pub use members::MembersState;
@@ -33,6 +35,7 @@ pub(crate) use notifications::MAX_PENDING_NOTIFICATIONS;
 pub(crate) use notifications::message_mentions_me;
 pub use notifications::{NotificationLevel, NotificationPrefs, PendingNotification};
 pub(crate) use posts::{enforce_text_budget, merge_loaded_posts};
+pub(crate) use presence::PRESENCE_RETRY_COOLDOWN;
 pub use presence::PresenceState;
 pub use recent_emoji::RecentEmojiState;
 
@@ -1013,6 +1016,8 @@ impl AppState {
         }
         self.posts.open_at_unread = false;
         self.posts.unread_window_loading = false;
+        self.thread.thread_open_at_unread = false;
+        self.thread.thread_unread_pages = 0;
         self.unread.pending_mute.clear();
         self.unread.pending_read_channels.clear();
         self.threads.pending_thread_reads.clear();

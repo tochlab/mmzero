@@ -233,10 +233,19 @@ impl App {
         }
         if !self.state.is_known_channel(&pending.channel_id) {
             self.state
-                .set_error_status("You are not a member of the linked channel");
+                .set_error_status("The linked channel is not available in the current team");
             return;
         }
         self.open_channel_post(pending.channel_id, pending.post_id, pending.root_id);
+    }
+
+    pub(super) fn focus_thread_reply(&mut self, root_id: String, post_id: String) {
+        self.pending_thread_focus = Some(PendingThreadFocus {
+            root_id: root_id.clone(),
+            post_id,
+            pages_remaining: MAX_THREAD_FOCUS_PAGES,
+        });
+        self.load_thread(root_id);
     }
 
     fn open_channel_post(&mut self, channel_id: String, post_id: String, root_id: Option<String>) {
@@ -246,14 +255,7 @@ impl App {
         }
         self.cancel_unread_window(false);
         match root_id {
-            Some(root_id) => {
-                self.pending_thread_focus = Some(PendingThreadFocus {
-                    root_id: root_id.clone(),
-                    post_id,
-                    pages_remaining: MAX_THREAD_FOCUS_PAGES,
-                });
-                self.load_thread(root_id);
-            }
+            Some(root_id) => self.focus_thread_reply(root_id, post_id),
             None => {
                 if !channel_changed {
                     self.close_thread_view();

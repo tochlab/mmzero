@@ -14,6 +14,7 @@ impl App {
         let mut theme = self.settings.theme;
         let mut font_size = self.settings.font_size;
         let mut send_shortcut = self.settings.send_shortcut;
+        let mut unread_on_top = self.settings.unread_on_top;
         let mut hide_join_leave = self.settings.hide_join_leave;
         let mut show_tray_icon = self.settings.show_tray_icon;
         let mut close_to_tray = self.settings.close_to_tray;
@@ -53,6 +54,9 @@ impl App {
                     SendShortcut::ShiftEnter.label(),
                 );
             });
+            ui.add_space(10.0);
+            ui.checkbox(&mut unread_on_top, "Show unread conversations first")
+                .on_hover_text("Keep unread conversations at the top of the list");
             ui.add_space(10.0);
             ui.checkbox(&mut hide_join_leave, "Hide join/leave messages")
                 .on_hover_text(
@@ -151,6 +155,9 @@ impl App {
         }
         if send_shortcut != self.settings.send_shortcut {
             self.set_send_shortcut(send_shortcut);
+        }
+        if unread_on_top != self.settings.unread_on_top {
+            self.set_unread_on_top(unread_on_top);
         }
         if hide_join_leave != self.settings.hide_join_leave {
             self.set_hide_join_leave(hide_join_leave);

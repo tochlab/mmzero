@@ -470,6 +470,7 @@ fn attachment_heading(ui: &mut egui::Ui, text: &str, link: &str, links: &mut Vec
 fn attachment_copy_text(post: &Post) -> String {
     let mut parts = Vec::new();
     for attachment in &post.props.attachments {
+        let start = parts.len();
         for text in [
             attachment.pretext.as_str(),
             attachment.author_name.as_str(),
@@ -490,6 +491,9 @@ fn attachment_copy_text(post: &Post) -> String {
             } else if !field.value.trim().is_empty() {
                 parts.push(&field.value);
             }
+        }
+        if parts.len() == start && !attachment.fallback.trim().is_empty() {
+            parts.push(attachment.fallback.trim());
         }
     }
     parts.join("\n")

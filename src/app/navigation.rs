@@ -484,6 +484,7 @@ impl App {
                             if ui::keyboard_available(ui)
                                 && let Some(pos) = chat::context_secondary_click(ui.ctx())
                                 && response.rect.contains(pos)
+                                && ui.clip_rect().contains(pos)
                             {
                                 let target = match &row.target {
                                     ConversationTarget::Channel { direct } => {
@@ -768,7 +769,7 @@ impl App {
     }
 
     fn conversation_rows(&self) -> Vec<ConversationRow> {
-        build_conversation_rows(&self.state, &self.previews)
+        build_conversation_rows(&self.state, &self.previews, self.unread_on_top)
     }
 
     fn record_navigation_width(&mut self, width: f32, window_width: f32, user_resized: bool) {
@@ -797,6 +798,7 @@ impl App {
 fn build_conversation_rows(
     state: &crate::state::AppState,
     previews: &crate::preview::PreviewCache,
+    unread_on_top: bool,
 ) -> Vec<ConversationRow> {
     let mut rows = state
         .channels
@@ -886,13 +888,17 @@ fn build_conversation_rows(
             target: ConversationTarget::Thread(thread.id.clone()),
         }
     }));
-    rows.sort_by_cached_key(|row| {
-        (
-            row.badge.is_none(),
-            std::cmp::Reverse(row.timestamp),
-            row.title.to_lowercase(),
-        )
-    });
+    if unread_on_top {
+        rows.sort_by_cached_key(|row| {
+            (
+                row.badge.is_none(),
+                std::cmp::Reverse(row.timestamp),
+                row.title.to_lowercase(),
+            )
+        });
+    } else {
+        rows.sort_by_cached_key(|row| (std::cmp::Reverse(row.timestamp), row.title.to_lowercase()));
+    }
     rows
 }
 
@@ -1075,6 +1081,7 @@ fn conversation_button(
                                             if let Some(status) = status {
                                                 if let Some(response) =
                                                     status.emoji_response(ui, status_size)
+                                                    && !status.tooltip.trim().is_empty()
                                                 {
                                                     status_tooltip = Some((
                                                         response.rect,

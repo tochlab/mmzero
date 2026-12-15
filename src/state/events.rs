@@ -401,7 +401,9 @@ impl AppState {
                 match result {
                     Ok(page) => {
                         if let Some(channel_id) = self.selected_channel.clone() {
+                            let has_older = page.has_older;
                             self.merge_refreshed_posts(&channel_id, page);
+                            self.posts.can_load_older = has_older;
                             self.posts.latest_loaded = true;
                         }
                     }
@@ -526,6 +528,9 @@ impl AppState {
                     actions.push(Action::LoadRecentEmoji);
                     if let Some(channel_id) = self.pinned.channel_id.clone() {
                         actions.push(Action::LoadPinned { channel_id });
+                    }
+                    if let Some(root_id) = self.thread.selected_thread.clone() {
+                        actions.push(Action::LoadThread(root_id));
                     }
                 }
                 if let Some(channel_id) = self.selected_channel.clone() {
@@ -864,6 +869,7 @@ impl AppState {
                         self.unread.unread.remove(&channel_id);
                     }
                 }
+                actions.push(Action::RefreshUnread);
             }
             UiEvent::ReadMarkFailed {
                 channel_id,

@@ -1109,7 +1109,7 @@ fn conversation_tabs_sort_chats_by_root_posts_and_threads_by_latest_thread_messa
     ];
 
     let previews = crate::preview::PreviewCache::default();
-    let rows = build_conversation_rows(&state, &previews);
+    let rows = build_conversation_rows(&state, &previews, true);
     let ids_for = |filter: NavigationFilter| {
         rows.iter()
             .filter(|row| row_matches_filter(row, filter, &state.favorites.channels))
@@ -1235,7 +1235,7 @@ fn unread_chats_are_listed_first_and_sorted_by_time_within_the_group() {
     ];
 
     let previews = crate::preview::PreviewCache::default();
-    let rows = build_conversation_rows(&state, &previews);
+    let rows = build_conversation_rows(&state, &previews, true);
     let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
     assert_eq!(
         ids,
@@ -1247,6 +1247,22 @@ fn unread_chats_are_listed_first_and_sorted_by_time_within_the_group() {
             "thread-read-newest",
             "read-newest",
             "dm-read",
+            "read-oldest",
+        ]
+    );
+
+    let rows = build_conversation_rows(&state, &previews, false);
+    let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        vec![
+            "thread-read-newest",
+            "read-newest",
+            "dm-read",
+            "unread-newest",
+            "thread-unread",
+            "dm-unread",
+            "unread-oldest",
             "read-oldest",
         ]
     );

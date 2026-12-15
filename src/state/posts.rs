@@ -159,6 +159,11 @@ impl AppState {
         } else {
             self.thread_notification_timestamp(&root_id)
         };
+        let mentions_me = !edited
+            && !is_own
+            && !post.is_system_post()
+            && is_root
+            && self.post_mentions_me(&post, root_id.as_str());
         let notification_candidate =
             (self.notification_prefs.enabled && !edited && !is_own && !post.is_system_post())
                 .then(|| self.build_notification_candidate(&post, is_root));
@@ -169,13 +174,8 @@ impl AppState {
             if !post.root_id.is_empty() {
                 if self.thread.selected_thread.as_deref() == Some(post.root_id.as_str()) {
                     self.insert_reply(post);
-                } else if let Some(root) = self
-                    .posts
-                    .posts
-                    .iter_mut()
-                    .find(|root| root.id == post.root_id)
-                {
-                    root.reply_count += 1;
+                } else if !already_known {
+                    self.for_each_post_copy_mut(&post.root_id, |root| root.reply_count += 1);
                 }
             } else if self.posts.latest_loaded {
                 self.insert_root_post(post);
@@ -191,7 +191,7 @@ impl AppState {
         };
 
         if !edited && !is_own && is_new_post && !is_membership_system_post && is_root {
-            self.note_unread_post(&channel_id, active_channel);
+            self.note_unread_post(&channel_id, active_channel, mentions_me);
         }
         if let Some(candidate) = notification_candidate {
             let new_for_notification = !already_known

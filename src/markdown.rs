@@ -175,6 +175,7 @@ fn prepare_message(text: &str, custom: &CustomEmojiState) -> PreparedMessage {
             if let Some(state) = image.as_mut() {
                 match event {
                     Event::Text(value) | Event::Code(value) => state.alt.push_str(&value),
+                    Event::SoftBreak | Event::HardBreak => state.alt.push(' '),
                     Event::End(TagEnd::Image) => finished = true,
                     _ => {}
                 }
@@ -457,7 +458,7 @@ fn bare_url_ranges(text: &str) -> Vec<Range<usize>> {
         }
         let end = url_end(&text[start..]);
         let mut url = &text[start..start + end];
-        while url.ends_with(['.', ',', ';', ':', '!', '?', '\'']) {
+        while url.ends_with(['.', ',', ';', ':', '!', '?', '\'', '*', '_']) {
             url = &url[..url.len() - 1];
         }
         if is_allowed_link(url) {
@@ -768,6 +769,19 @@ mod tests {
     fn unsafe_link_schemes_are_not_collected() {
         let prepared = prepare("[run](javascript:alert(1)) and [site](https://ok.test)");
         assert_eq!(prepared.links, vec!["https://ok.test".to_owned()]);
+    }
+
+    #[test]
+    fn multiline_image_alt_keeps_spaces() {
+        let prepared = prepare("![alt\nline](https://example.com/y.png)");
+        assert_eq!(prepared.text, "alt line");
+    }
+
+    #[test]
+    fn emphasis_around_a_bare_url_is_not_part_of_the_link() {
+        let prepared = prepare("*https://example.com*");
+        assert!(prepared.text.contains("<https://example.com>"));
+        assert_eq!(prepared.links, vec!["https://example.com".to_owned()]);
     }
 
     #[test]

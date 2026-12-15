@@ -776,7 +776,13 @@ impl App {
     pub(super) fn clear_attachments(&mut self) {
         for paths in self.attachments.values() {
             for path in paths {
-                delete_pasted_image(path);
+                if !self
+                    .pending_send
+                    .as_ref()
+                    .is_some_and(|pending| pending.files.contains(path))
+                {
+                    delete_pasted_image(path);
+                }
             }
         }
         self.attachments.clear();

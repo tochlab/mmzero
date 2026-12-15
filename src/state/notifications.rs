@@ -127,15 +127,18 @@ impl AppState {
         if candidate.is_root && !direct && !candidate.mentions_me {
             return;
         }
+        let root_team_mention = candidate.is_root && !direct && candidate.mentions_me;
         let level = self.resolve_notification_level(&candidate.channel_id);
-        match level {
-            NotificationLevel::None => return,
-            NotificationLevel::Mention => {
-                if !direct && !candidate.mentions_me {
-                    return;
+        if !root_team_mention {
+            match level {
+                NotificationLevel::None => return,
+                NotificationLevel::Mention => {
+                    if !direct && !candidate.mentions_me {
+                        return;
+                    }
                 }
+                NotificationLevel::All | NotificationLevel::Default => {}
             }
-            NotificationLevel::All | NotificationLevel::Default => {}
         }
         if self.notification_is_visible(&candidate.channel_id, &candidate.root_id) {
             return;
@@ -208,7 +211,7 @@ impl AppState {
         })
     }
 
-    fn post_mentions_me(&self, post: &Post, root_id: &str) -> bool {
+    pub(crate) fn post_mentions_me(&self, post: &Post, root_id: &str) -> bool {
         let username = self
             .api
             .as_ref()

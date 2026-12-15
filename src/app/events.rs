@@ -23,6 +23,11 @@ pub(super) enum AppEvent {
         user_id: String,
         result: Result<Box<UserProfile>, ApiError>,
     },
+    ThreadRootLoaded {
+        generation: u64,
+        root_id: String,
+        result: Result<Post, ApiError>,
+    },
     DirectChatOpened {
         request_id: u64,
         author_name: String,
@@ -74,6 +79,13 @@ pub(super) enum AppEvent {
         request_id: u64,
         target: crate::mattermost::MessagePermalink,
         result: Result<Post, ApiError>,
+    },
+    JumpToReply {
+        data_generation: u64,
+        jump_generation: u64,
+        channel_id: String,
+        root_id: String,
+        reply_id: String,
     },
     UnreadWindowLoaded {
         request_id: u64,
@@ -138,6 +150,7 @@ pub(super) enum TaskKind {
     Posts,
     OlderPosts,
     Thread,
+    ThreadRoot,
     SendPost,
     Threads,
     TrayThreads,
@@ -181,6 +194,7 @@ impl TaskKind {
             | Self::Posts
             | Self::OlderPosts
             | Self::Thread
+            | Self::ThreadRoot
             | Self::Threads
             | Self::TrayThreads
             | Self::RefreshPosts
@@ -363,6 +377,26 @@ impl App {
         }
         self.recover_edit_after_event_overflow();
         self.recover_delete_after_event_overflow();
+        if let Some(pending) = self.pending_send.take() {
+            self.cancel_task(TaskKind::SendPost);
+            if let Some(selected) = self.attachments.get_mut(&pending.composer_key) {
+                for sent in &pending.files {
+                    if let Some(index) = selected.iter().position(|path| path == sent) {
+                        selected.remove(index);
+                    }
+                }
+                if selected.is_empty() {
+                    self.attachments.remove(&pending.composer_key);
+                }
+            }
+            for sent in &pending.files {
+                crate::attachments::delete_pasted_image(sent);
+            }
+            ui::reset_composer_panel_height(&self.events.ctx);
+        }
+        for (_, handle) in self.downloads_in_flight.drain() {
+            handle.abort();
+        }
         self.images.abandon_pending();
         self.state.clear_pending_requests();
         self.pending_permalink = None;
@@ -380,6 +414,11 @@ impl App {
             && let Some(channel_id) = self.state.selected_channel.clone()
         {
             actions.push(Action::RefreshPosts(channel_id));
+        }
+        if self.edit_post.is_none()
+            && let Some(root_id) = self.state.thread.selected_thread.clone()
+        {
+            actions.push(Action::LoadThread(root_id));
         }
         if let Some(channel_id) = self.state.pinned.channel_id.clone() {
             actions.push(Action::LoadPinned { channel_id });
@@ -539,6 +578,9 @@ impl App {
                 _ => {}
             }
 
+            if matches!(&event, UiEvent::PostSent(..)) {
+                self.pending_send = None;
+            }
             if let UiEvent::PostSent(Ok(_), _, composer_key, sent_files) = &event {
                 if let Some(selected) = self.attachments.get_mut(composer_key) {
                     for sent in sent_files {
@@ -551,6 +593,12 @@ impl App {
                     }
                 }
 
+                for sent in sent_files {
+                    crate::attachments::delete_pasted_image(sent);
+                }
+            } else if let UiEvent::PostSent(Err(_), _, composer_key, sent_files) = &event
+                && !self.attachments.contains_key(composer_key)
+            {
                 for sent in sent_files {
                     crate::attachments::delete_pasted_image(sent);
                 }
@@ -574,10 +622,28 @@ impl App {
                 }
                 _ => None,
             };
+            let presence_retry = matches!(
+                &event,
+                UiEvent::UserStatusesLoaded { result: Err(error), .. }
+                    if !error.is_unauthorized()
+            );
+            let custom_status_retry = matches!(
+                &event,
+                UiEvent::UserCustomStatusesLoaded { result: Err(error), .. }
+                    if !error.is_unauthorized()
+            );
             let actions = self.state.apply_event(event);
             if custom_emoji_changed {
                 self.heights.clear();
                 self.markdown.clear();
+            }
+            if presence_retry {
+                self.events
+                    .request_repaint_after(crate::state::PRESENCE_RETRY_COOLDOWN);
+            }
+            if custom_status_retry {
+                self.events
+                    .request_repaint_after(crate::state::CUSTOM_STATUS_RETRY_COOLDOWN);
             }
             if let Some(emoji_name) = recent_emoji_used {
                 self.state.recent_emoji.increment(&emoji_name);
@@ -637,6 +703,29 @@ impl App {
                 }
                 Err(_) => self.profiles.fail(&user_id),
             },
+            AppEvent::ThreadRootLoaded {
+                generation,
+                root_id,
+                result,
+            } => {
+                if generation != self.state.thread.thread_generation
+                    || self.state.thread.selected_thread.as_deref() != Some(root_id.as_str())
+                {
+                    return;
+                }
+                match result {
+                    Ok(root) => {
+                        if self.state.thread.thread_root_post.is_none() {
+                            self.state.thread.thread_root_post = Some(root);
+                        }
+                    }
+                    Err(error) if error.is_unauthorized() => {
+                        let actions = self.state.expire_session();
+                        self.handle_actions(actions);
+                    }
+                    Err(_) => {}
+                }
+            }
             AppEvent::ChannelCreated {
                 request_id,
                 team_id,
@@ -774,6 +863,21 @@ impl App {
                 target,
                 result,
             } => self.complete_permalink(request_id, target, result),
+            AppEvent::JumpToReply {
+                data_generation,
+                jump_generation,
+                channel_id,
+                root_id,
+                reply_id,
+            } => {
+                if data_generation != self.state.data_generation
+                    || jump_generation != self.state.posts.jump_generation
+                    || self.state.selected_channel.as_deref() != Some(channel_id.as_str())
+                {
+                    return;
+                }
+                self.focus_thread_reply(root_id, reply_id);
+            }
             AppEvent::UnreadWindowLoaded {
                 request_id,
                 channel_id,

@@ -381,7 +381,12 @@ impl AppState {
         sort_channel_list(&mut self.direct_channels, &self.channel_labels);
     }
 
-    pub(crate) fn note_unread_post(&mut self, channel_id: &str, active_channel: bool) {
+    pub(crate) fn note_unread_post(
+        &mut self,
+        channel_id: &str,
+        active_channel: bool,
+        mentions_me: bool,
+    ) {
         if active_channel
             && self.window_active
             && self.thread.selected_thread.is_none()
@@ -391,12 +396,21 @@ impl AppState {
         {
             return;
         }
-        if !self.is_known_channel(channel_id) || self.is_channel_muted(channel_id) {
+        if !self.is_known_channel(channel_id) {
+            return;
+        }
+        let muted = self.is_channel_muted(channel_id);
+        if muted && !mentions_me {
             return;
         }
         let entry = self.unread.unread.entry(channel_id.to_owned()).or_default();
 
-        entry.msg_count = entry.msg_count.saturating_add(1);
+        if !muted {
+            entry.msg_count = entry.msg_count.saturating_add(1);
+        }
+        if mentions_me {
+            entry.mention_count = entry.mention_count.saturating_add(1);
+        }
     }
 
     pub fn last_unread_root_id(&self, channel_id: &str, marker: i64) -> Option<String> {

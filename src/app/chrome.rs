@@ -294,6 +294,15 @@ impl App {
         self.persist_settings();
     }
 
+    pub(super) fn set_unread_on_top(&mut self, unread_on_top: bool) {
+        if self.unread_on_top == unread_on_top {
+            return;
+        }
+        self.unread_on_top = unread_on_top;
+        self.settings.unread_on_top = unread_on_top;
+        self.persist_settings();
+    }
+
     pub(super) fn set_hide_join_leave(&mut self, hide: bool) {
         if self.settings.hide_join_leave == hide {
             return;

@@ -382,7 +382,15 @@ impl ApiClient {
                     Ok(ids)
                 }
             }
-            (Err(error), Err(_)) => Err(error),
+            (Err(categories_error), Err(legacy_error)) => {
+                if categories_error.is_unauthorized() {
+                    Err(categories_error)
+                } else if legacy_error.is_unauthorized() {
+                    Err(legacy_error)
+                } else {
+                    Err(categories_error)
+                }
+            }
         }
     }
 

@@ -22,6 +22,7 @@ const THEME_KEY: &str = "Theme";
 const NAV_WIDTH_KEY: &str = "NavWidthPercent";
 const SEND_SHORTCUT_KEY: &str = "SendShortcut";
 const UNREAD_ONLY_KEY: &str = "UnreadOnly";
+const UNREAD_ON_TOP_KEY: &str = "UnreadOnTop";
 const HIDE_JOIN_LEAVE_KEY: &str = "HideJoinLeave";
 const SHOW_TRAY_ICON_KEY: &str = "ShowTrayIcon";
 const CLOSE_TO_TRAY_KEY: &str = "CloseToTray";
@@ -232,6 +233,7 @@ pub struct SettingsValues {
     pub reaction_picker_height: f32,
     pub send_shortcut: SendShortcut,
     pub unread_only: bool,
+    pub unread_on_top: bool,
     pub hide_join_leave: bool,
     pub show_tray_icon: bool,
     pub close_to_tray: bool,
@@ -258,6 +260,7 @@ impl Default for SettingsValues {
             reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::CtrlEnter,
             unread_only: false,
+            unread_on_top: true,
             hide_join_leave: false,
             show_tray_icon: true,
             close_to_tray: true,
@@ -446,6 +449,7 @@ impl SettingsStore {
             None => SendShortcut::CtrlEnter,
         };
         let unread_only = parse_ui_bool(&ini, UNREAD_ONLY_KEY, &mut warning);
+        let unread_on_top = parse_ui_bool_or(&ini, UNREAD_ON_TOP_KEY, true, &mut warning);
         let hide_join_leave = parse_ui_bool(&ini, HIDE_JOIN_LEAVE_KEY, &mut warning);
         let show_tray_icon = parse_ui_bool_or(&ini, SHOW_TRAY_ICON_KEY, true, &mut warning);
         let close_to_tray = parse_ui_bool_or(&ini, CLOSE_TO_TRAY_KEY, true, &mut warning);
@@ -505,6 +509,7 @@ impl SettingsStore {
             reaction_picker_height,
             send_shortcut,
             unread_only,
+            unread_on_top,
             hide_join_leave,
             show_tray_icon,
             close_to_tray,
@@ -556,6 +561,7 @@ impl SettingsStore {
             ),
             send_shortcut: values.send_shortcut,
             unread_only: values.unread_only,
+            unread_on_top: values.unread_on_top,
             hide_join_leave: values.hide_join_leave,
             show_tray_icon: values.show_tray_icon,
             close_to_tray: values.close_to_tray,
@@ -609,6 +615,15 @@ impl SettingsStore {
             UI_SECTION,
             UNREAD_ONLY_KEY,
             Some(if normalized.unread_only {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            UNREAD_ON_TOP_KEY,
+            Some(if normalized.unread_on_top {
                 "true"
             } else {
                 "false"
@@ -1184,6 +1199,7 @@ mod tests {
             reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::Enter,
             unread_only: true,
+            unread_on_top: false,
             hide_join_leave: true,
             show_tray_icon: false,
             close_to_tray: false,
@@ -1209,6 +1225,7 @@ mod tests {
         assert_eq!(loaded.values.theme, Theme::Light);
         assert_eq!(loaded.values.send_shortcut, SendShortcut::Enter);
         assert!(loaded.values.unread_only);
+        assert!(!loaded.values.unread_on_top);
         assert!(loaded.values.hide_join_leave);
         assert!(!loaded.values.show_tray_icon);
         assert!(!loaded.values.close_to_tray);
@@ -1604,6 +1621,39 @@ mod tests {
     }
 
     #[test]
+    fn unread_on_top_defaults_on_and_round_trips() {
+        let default_path = test_path("unread-on-top-default.ini");
+        let loaded = SettingsStore::load_from_path(default_path);
+        assert!(loaded.values.unread_on_top);
+
+        let path = test_path("unread-on-top.ini");
+        let mut store = SettingsStore::at_path(path.clone());
+        let mut saved = values("https://example.org", "user", DEFAULT_FONT_SIZE);
+        saved.unread_on_top = false;
+        assert!(store.save(&saved).unwrap());
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert!(!loaded.values.unread_on_top);
+        let mut parsed = Ini::new_cs();
+        parsed.read(fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            parsed.get(UI_SECTION, UNREAD_ON_TOP_KEY).as_deref(),
+            Some("false")
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn invalid_unread_on_top_falls_back_to_on() {
+        let path = test_path("invalid-unread-on-top.ini");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[UI]\nUnreadOnTop = maybe\n").unwrap();
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert!(loaded.values.unread_on_top);
+        assert!(loaded.warning.unwrap_or_default().contains("UnreadOnTop"));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn invalid_hide_join_leave_falls_back_to_off() {
         let path = test_path("invalid-hide-join-leave.ini");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1757,6 +1807,7 @@ mod tests {
             reaction_picker_height: DEFAULT_REACTION_PICKER_HEIGHT,
             send_shortcut: SendShortcut::CtrlEnter,
             unread_only: false,
+            unread_on_top: true,
             hide_join_leave: false,
             show_tray_icon: true,
             close_to_tray: true,

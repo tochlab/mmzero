@@ -368,7 +368,9 @@ impl Runner {
         self.next_repaint = Some(Instant::now());
         crate::tray::show_dock_icon(true);
         if self.window.is_some() {
-            if let Some(window) = self.window.as_ref() {
+            if self.first_frame {
+                self.run_frame(event_loop);
+            } else if let Some(window) = self.window.as_ref() {
                 window.window.set_visible(true);
                 window.window.focus_window();
                 window.window.request_redraw();
@@ -381,7 +383,9 @@ impl Runner {
             self.app.set_window_hidden(true);
             return;
         }
-        if let Some(window) = self.window.as_ref() {
+        if self.first_frame {
+            self.run_frame(event_loop);
+        } else if let Some(window) = self.window.as_ref() {
             window.window.focus_window();
             window.window.request_redraw();
         }
@@ -396,7 +400,8 @@ impl Runner {
             egui_winit::create_winit_window_attributes(&self.ctx, builder.clone()),
             &builder,
             event_loop,
-        );
+        )
+        .with_visible(false);
         let window = glutin_winit::finalize_window(event_loop, attributes, &gl.config)?;
         egui_winit::apply_viewport_builder_to_window(&self.ctx, &window, &builder);
         self.attach_window(event_loop, window)
@@ -577,6 +582,9 @@ impl Runner {
         if self.first_frame {
             self.first_frame = false;
             window.window.set_visible(true);
+            if !self.hidden {
+                window.window.focus_window();
+            }
         }
 
         let viewport = output.viewport_output.get(&ViewportId::ROOT)?;

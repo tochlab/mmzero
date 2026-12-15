@@ -460,6 +460,7 @@ impl App {
         }
         self.images.cancel_queued();
         let generation = self.state.prepare_load_thread(root_id.clone());
+        let needs_root = self.state.thread.thread_root_post.is_none();
         if newly_opened {
             let thread = self
                 .state
@@ -474,6 +475,19 @@ impl App {
             }
         }
         let events = self.sender();
+        if needs_root {
+            let root_events = self.sender();
+            let root_api = api.clone();
+            let root_id = root_id.clone();
+            self.spawn_task(TaskKind::ThreadRoot, async move {
+                let result = root_api.post(&root_id).await;
+                root_events.send_app(AppEvent::ThreadRootLoaded {
+                    generation,
+                    root_id,
+                    result,
+                });
+            });
+        }
         self.spawn_task(TaskKind::Thread, async move {
             let result = api.thread_posts(&root_id).await;
             events.send(UiEvent::ThreadLoaded {
@@ -800,31 +814,44 @@ impl App {
         }
         let events = self.sender();
         self.spawn_task(TaskKind::JumpPost, async move {
-            let result: Result<(String, PostWindow), ApiError> = async {
-                let mut target = api.post(&post_id).await?;
-                let target_id = if target.root_id.is_empty() {
-                    post_id.clone()
-                } else {
-                    target.root_id.to_string()
-                };
-                if target_id != post_id {
-                    target = api.post(&target_id).await?;
+            let result: Result<(String, Option<PostWindow>), ApiError> = async {
+                let target = api.post(&post_id).await?;
+                if !target.root_id.is_empty() {
+                    return Ok((target.root_id.to_string(), None));
                 }
-                let newer = api.posts_after(&channel_id, &target_id).await?;
-                Ok((target_id, PostWindow { target, newer }))
+                let newer = api.posts_after(&channel_id, &post_id).await?;
+                Ok((post_id.clone(), Some(PostWindow { target, newer })))
             }
             .await;
-            let (target_id, result) = match result {
-                Ok((target_id, window)) => (target_id, Ok(window)),
-                Err(error) => (post_id.clone(), Err(error)),
-            };
-            events.send(UiEvent::PostWindowLoaded {
-                data_generation,
-                jump_generation,
-                channel_id,
-                post_id: target_id,
-                result,
-            });
+            match result {
+                Ok((root_id, None)) => {
+                    events.send_app(AppEvent::JumpToReply {
+                        data_generation,
+                        jump_generation,
+                        channel_id,
+                        root_id,
+                        reply_id: post_id,
+                    });
+                }
+                Ok((target_id, Some(window))) => {
+                    events.send(UiEvent::PostWindowLoaded {
+                        data_generation,
+                        jump_generation,
+                        channel_id,
+                        post_id: target_id,
+                        result: Ok(window),
+                    });
+                }
+                Err(error) => {
+                    events.send(UiEvent::PostWindowLoaded {
+                        data_generation,
+                        jump_generation,
+                        channel_id,
+                        post_id,
+                        result: Err(error),
+                    });
+                }
+            }
         });
     }
 
@@ -1086,6 +1113,10 @@ impl App {
             return;
         };
         self.cancel_task(TaskKind::SendPost);
+        self.pending_send = Some(super::PendingSend {
+            composer_key: composer_key.clone(),
+            files: files.clone(),
+        });
         self.state.begin_operation(OperationKind::SendPost);
         let events = self.sender();
         self.spawn_task(TaskKind::SendPost, async move {
@@ -1109,6 +1140,7 @@ impl App {
 
     pub(super) fn reset_session_ui(&mut self) {
         self.read_markers.clear();
+        self.pending_send = None;
         self.clear_attachments();
         self.mention_channel = None;
         self.mention_users = None;

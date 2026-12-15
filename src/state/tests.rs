@@ -4284,3 +4284,102 @@ fn custom_status_events_update_the_cache_and_stale_responses_are_ignored() {
     assert_eq!(state.custom_statuses.get("u1").unwrap().text, "Working");
     assert_eq!(state.custom_statuses.get("u2").unwrap().text, "On holiday");
 }
+
+#[test]
+fn realtime_mentions_increment_mention_counts_and_muted_channels_keep_them() {
+    let mut state = state_with_channels();
+    state.username = "alice".to_owned();
+    state.selected_channel = Some("b".to_owned());
+    let mut mentioning = post("mention", "a", 30);
+    mentioning.message = "hello @alice".to_owned().into();
+    state.apply_realtime_post(mentioning.clone(), false);
+    let unread = state.unread_for("a").unwrap();
+    assert_eq!(unread.msg_count, 1);
+    assert_eq!(unread.mention_count, 1);
+
+    state.unread.muted.insert("a".to_owned());
+    state.unread.unread.remove("a");
+    mentioning.id = "mention2".to_owned().into();
+    mentioning.create_at = 40;
+    state.apply_realtime_post(mentioning, false);
+    let unread = state.unread_for("a").unwrap();
+    assert_eq!(unread.msg_count, 0);
+    assert_eq!(unread.mention_count, 1);
+}
+
+#[test]
+fn team_channel_root_mentions_notify_even_at_the_none_level() {
+    let mut state = notification_state();
+    state.username = "alice".to_owned();
+    state
+        .unread
+        .notification_levels
+        .insert("a".to_owned(), NotificationLevel::None);
+    let mut mentioning = post("mention", "a", 30);
+    mentioning.message = "hello @alice".to_owned().into();
+    state.apply_realtime_post(mentioning, false);
+    assert_eq!(state.take_pending_notifications().len(), 1);
+}
+
+#[test]
+fn realtime_reply_updates_every_root_copy() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    let root = post("root", "a", 1);
+    state.posts.posts = vec![root.clone()];
+    state.pinned.posts = vec![root.clone()];
+    state.threads.threads = vec![UserThread {
+        id: "root".to_owned(),
+        reply_count: 0,
+        last_reply_at: 1,
+        last_viewed_at: 0,
+        unread_replies: 0,
+        unread_mentions: 0,
+        post: root,
+    }];
+    state.apply_realtime_post(reply("r", "root", 2), false);
+    assert_eq!(state.posts.posts[0].reply_count, 1);
+    assert_eq!(state.pinned.posts[0].reply_count, 1);
+    assert_eq!(state.threads.threads[0].post.reply_count, 1);
+}
+
+#[test]
+fn refreshing_posts_updates_the_older_pages_flag() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.can_load_older = false;
+    let (data_generation, refresh_generation) = state.begin_refresh_posts();
+    state.apply_event(UiEvent::PostsRefreshed {
+        data_generation,
+        refresh_generation,
+        result: Ok(PostsPage {
+            posts: vec![post("p", "a", 20)],
+            has_older: true,
+        }),
+    });
+    assert!(state.posts.can_load_older);
+
+    let (data_generation, refresh_generation) = state.begin_refresh_posts();
+    state.apply_event(UiEvent::PostsRefreshed {
+        data_generation,
+        refresh_generation,
+        result: Ok(PostsPage {
+            posts: vec![post("p", "a", 20)],
+            has_older: false,
+        }),
+    });
+    assert!(!state.posts.can_load_older);
+}
+
+#[test]
+fn successful_read_mark_requests_an_unread_refresh() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("p", "a", 50)];
+    let actions = state.apply_event(UiEvent::ReadMarkSucceeded {
+        channel_id: "a".to_owned(),
+        post_id: "p".to_owned(),
+        create_at: 50,
+    });
+    assert!(actions.contains(&Action::RefreshUnread));
+}

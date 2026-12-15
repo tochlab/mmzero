@@ -51,6 +51,11 @@ pub(super) enum SessionEnd {
     Exit,
 }
 
+pub(super) struct PendingSend {
+    pub(super) composer_key: String,
+    pub(super) files: Vec<std::path::PathBuf>,
+}
+
 #[derive(Default)]
 struct RequestIds {
     mention: u64,
@@ -101,6 +106,7 @@ pub struct App {
     downloads_in_flight: HashMap<String, tokio::task::AbortHandle>,
 
     attachments: HashMap<String, Vec<std::path::PathBuf>>,
+    pending_send: Option<PendingSend>,
 
     profiles: profiles::ProfileCache,
     overlays: Overlays,
@@ -114,6 +120,7 @@ pub struct App {
     mention_input: ui::MentionInputState,
     navigation_filter: NavigationFilter,
     unread_only: bool,
+    unread_on_top: bool,
     navigation_search: String,
     highlighted_conversation: Option<String>,
     focus_search: bool,
@@ -191,6 +198,7 @@ impl App {
             realtime_stop,
             settings_store: store,
             unread_only: values.unread_only,
+            unread_on_top: values.unread_on_top,
             settings: values,
             settings_warning,
             settings_save_error: None,
@@ -205,6 +213,7 @@ impl App {
             image_permits: Arc::new(tokio::sync::Semaphore::new(IMAGE_PARALLELISM)),
             downloads_in_flight: HashMap::new(),
             attachments: HashMap::new(),
+            pending_send: None,
             profiles: profiles::ProfileCache::default(),
             overlays: Overlays::default(),
             requests: RequestIds::default(),

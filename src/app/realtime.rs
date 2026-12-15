@@ -60,7 +60,6 @@ impl App {
                         continue;
                     }
                 };
-                reconnect_delay = Duration::from_secs(1);
                 events.send(UiEvent::WebSocketConnected {
                     reconnect: had_connection,
                 });
