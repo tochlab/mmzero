@@ -1505,6 +1505,24 @@ fn the_message_menu_hides_deletion_for_other_messages() {
 }
 
 #[test]
+fn the_message_menu_copies_a_message_link() {
+    let ctx = egui::Context::default();
+    let mut menu = sample_menu();
+    let texts = open_menu(&ctx, &mut menu);
+    assert!(has_text(&texts, "Copy message link"), "{texts:?}");
+
+    let center = text_rect(&texts, "Copy message link").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, action, _) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert_eq!(
+        action,
+        Some(ThreadMenuAction::CopyMessageLink("post-1".to_owned()))
+    );
+    assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
 fn the_message_menu_copies_only_the_selected_text() {
     let ctx = egui::Context::default();
     let mut menu = sample_menu();

@@ -57,6 +57,32 @@ impl PendingThreadFocus {
 const MAX_THREAD_FOCUS_PAGES: usize = 40;
 
 impl App {
+    pub(super) fn copy_message_permalink(&mut self, post_id: String) {
+        let link = {
+            let Some(api) = self.state.api.as_ref() else {
+                return;
+            };
+            let site_base = api.site_base();
+            let team_name = self
+                .state
+                .selected_team
+                .as_deref()
+                .and_then(|team_id| self.state.teams.iter().find(|team| team.id == team_id))
+                .map(|team| team.name.as_str());
+            crate::mattermost::build_message_permalink(&site_base, team_name, &post_id)
+        };
+        match link {
+            Some(link) => {
+                self.events.ctx.copy_text(link);
+                self.events.ctx.request_repaint();
+                self.state.set_status("Message link copied to clipboard");
+            }
+            None => self
+                .state
+                .set_error_status("Could not create a link to this message"),
+        }
+    }
+
     pub(super) fn handle_message_links(&mut self, ctx: &egui::Context) {
         if let Some(base) = self.state.api.as_ref().map(|api| api.site_base()) {
             let targets =

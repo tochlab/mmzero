@@ -16,7 +16,7 @@ pub use models::{
     MessageAttachment, Post, PostsPage, PresenceStatus, Reaction, RecentEmoji, Team, ThreadPage,
     ThreadsPage, UnreadSnapshot, UserPresence, UserProfile, UserThread,
 };
-pub use permalink::{MessagePermalink, parse_message_permalink};
+pub use permalink::{MessagePermalink, build_message_permalink, parse_message_permalink};
 pub use realtime::{RealtimeEvent, parse_realtime_event};
 
 #[cfg(test)]

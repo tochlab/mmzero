@@ -37,6 +37,28 @@ pub fn parse_message_permalink(url: &str, site_base: &Url) -> Option<MessagePerm
     }
 }
 
+pub fn build_message_permalink(
+    site_base: &Url,
+    team_name: Option<&str>,
+    post_id: &str,
+) -> Option<String> {
+    let team = team_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("_redirect");
+    let mut url = site_base.clone();
+    {
+        let mut segments = url.path_segments_mut().ok()?;
+        segments.pop_if_empty();
+        segments.push(team);
+        segments.push("pl");
+        segments.push(post_id);
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.to_string())
+}
+
 fn is_post_id(value: &str) -> bool {
     value.len() == 26
         && value
@@ -56,6 +78,30 @@ mod tests {
 
     fn permalink(path: &str) -> String {
         format!("https://chat.example.org{path}")
+    }
+
+    #[test]
+    fn builds_team_and_redirect_permalinks() {
+        assert_eq!(
+            build_message_permalink(&base("/"), Some("team"), POST),
+            Some(format!("https://chat.example.org/team/pl/{POST}"))
+        );
+        assert_eq!(
+            build_message_permalink(&base("/mattermost/"), Some("team"), POST),
+            Some(format!(
+                "https://chat.example.org/mattermost/team/pl/{POST}"
+            ))
+        );
+        assert_eq!(
+            build_message_permalink(&base("/mattermost"), None, POST),
+            Some(format!(
+                "https://chat.example.org/mattermost/_redirect/pl/{POST}"
+            ))
+        );
+        assert_eq!(
+            build_message_permalink(&base("/"), Some("  "), POST),
+            Some(format!("https://chat.example.org/_redirect/pl/{POST}"))
+        );
     }
 
     #[test]

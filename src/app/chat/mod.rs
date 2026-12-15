@@ -196,6 +196,7 @@ enum ThreadMenuAction {
         channel_id: String,
     },
     AddReaction(String),
+    CopyMessageLink(String),
     CopyImage(FileAttachment),
     SetPinned {
         channel_id: String,
@@ -1219,6 +1220,9 @@ impl App {
             }
             Some(ThreadMenuAction::AddReaction(post_id)) => {
                 self.open_emoji_picker(post_id);
+            }
+            Some(ThreadMenuAction::CopyMessageLink(post_id)) => {
+                self.copy_message_permalink(post_id);
             }
             Some(ThreadMenuAction::CopyImage(file)) => {
                 self.start_copy_image(file);

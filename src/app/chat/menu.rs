@@ -11,6 +11,7 @@ pub(super) fn thread_context_menu(
     let delete_message = std::cell::Cell::new(false);
     let add_reaction = std::cell::Cell::new(false);
     let copy_text = std::cell::Cell::new(false);
+    let copy_message_link = std::cell::Cell::new(false);
     let pin = std::cell::Cell::new(false);
     let follow = std::cell::Cell::new(None);
     let mut copy_link = None;
@@ -53,6 +54,9 @@ pub(super) fn thread_context_menu(
             };
             if ui.button(copy_label).clicked() {
                 copy_text.set(true);
+            }
+            if ui.button("Copy message link").clicked() {
+                copy_message_link.set(true);
             }
             if current.links.len() == 1 {
                 if ui.button("Copy link").clicked() {
@@ -134,6 +138,11 @@ pub(super) fn thread_context_menu(
         ctx.copy_text(link);
         *menu = None;
         return None;
+    }
+    if copy_message_link.get() {
+        return menu
+            .take()
+            .map(|menu| ThreadMenuAction::CopyMessageLink(menu.post_id));
     }
     if let Some(file) = copy_image {
         *menu = None;
