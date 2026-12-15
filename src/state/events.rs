@@ -84,6 +84,22 @@ pub enum UiEvent {
     UserRemoved {
         user_id: String,
     },
+    UserStatusesLoaded {
+        request_id: u64,
+        result: Result<Vec<(String, crate::mattermost::PresenceStatus)>, ApiError>,
+    },
+    UserStatusChanged {
+        user_id: String,
+        status: crate::mattermost::PresenceStatus,
+    },
+    UserCustomStatusesLoaded {
+        request_id: u64,
+        result: Result<Vec<(String, Option<crate::mattermost::CustomStatus>)>, ApiError>,
+    },
+    UserCustomStatusChanged {
+        user_id: String,
+        custom_status: Option<crate::mattermost::CustomStatus>,
+    },
     ChannelsChanged,
     ThreadsChanged,
     UnreadRefreshed {
@@ -498,6 +514,8 @@ impl AppState {
             }
             UiEvent::WebSocketConnected { reconnect } => {
                 if reconnect {
+                    self.presence.invalidate(Instant::now());
+                    self.custom_statuses.invalidate(Instant::now());
                     if self.selected_team.is_some() {
                         actions.push(Action::RefreshNavigation);
                     } else {
@@ -517,6 +535,36 @@ impl AppState {
                         actions.push(Action::RefreshPosts(channel_id));
                     }
                 }
+            }
+            UiEvent::UserStatusesLoaded { request_id, result } => {
+                if self
+                    .presence
+                    .complete_request(request_id, &result, Instant::now())
+                    && let Err(error) = &result
+                    && error.is_unauthorized()
+                {
+                    actions.extend(self.expire_session());
+                }
+            }
+            UiEvent::UserStatusChanged { user_id, status } => {
+                self.presence.apply_status(&user_id, status, Instant::now());
+            }
+            UiEvent::UserCustomStatusesLoaded { request_id, result } => {
+                if self
+                    .custom_statuses
+                    .complete_request(request_id, &result, Instant::now())
+                    && let Err(error) = &result
+                    && error.is_unauthorized()
+                {
+                    actions.extend(self.expire_session());
+                }
+            }
+            UiEvent::UserCustomStatusChanged {
+                user_id,
+                custom_status,
+            } => {
+                self.custom_statuses
+                    .apply_status(&user_id, custom_status, Instant::now());
             }
             UiEvent::WebSocketDisconnected {
                 message,

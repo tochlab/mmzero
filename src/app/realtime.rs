@@ -146,6 +146,18 @@ impl App {
                             Some(RealtimeEvent::FavoritesChanged) => {
                                 events.send(UiEvent::FavoritesChanged);
                             }
+                            Some(RealtimeEvent::StatusChanged { user_id, status }) => {
+                                events.send(UiEvent::UserStatusChanged { user_id, status });
+                            }
+                            Some(RealtimeEvent::CustomStatusUpdated {
+                                user_id,
+                                custom_status,
+                            }) => {
+                                events.send(UiEvent::UserCustomStatusChanged {
+                                    user_id,
+                                    custom_status,
+                                });
+                            }
                             None => {}
                         },
                         Some(Ok(WsMessage::Ping(payload))) => {

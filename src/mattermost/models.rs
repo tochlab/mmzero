@@ -783,8 +783,33 @@ impl Timezone {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresenceStatus {
+    Online,
+    Away,
+    Dnd,
+    Offline,
+    OutOfOffice,
+    Unknown,
+}
+
+impl PresenceStatus {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "online" => Self::Online,
+            "away" => Self::Away,
+            "dnd" => Self::Dnd,
+            "offline" => Self::Offline,
+            "ooo" => Self::OutOfOffice,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct UserStatus {
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub(crate) user_id: String,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     status: String,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
@@ -793,6 +818,12 @@ pub(crate) struct UserStatus {
     last_activity_at: i64,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     dnd_end_time: i64,
+}
+
+impl UserStatus {
+    pub(crate) fn presence_status(&self) -> PresenceStatus {
+        PresenceStatus::parse(&self.status)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -900,6 +931,18 @@ impl User {
         self.delete_at > 0
     }
 
+    pub(crate) fn custom_status(&self) -> Option<CustomStatus> {
+        self.props
+            .get("customStatus")
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .and_then(|encoded| serde_json::from_str::<CustomStatus>(encoded).ok())
+                    .or_else(|| serde_json::from_value::<CustomStatus>(value.clone()).ok())
+            })
+            .filter(|status| !status.emoji.trim().is_empty() || !status.text.trim().is_empty())
+    }
+
     pub(crate) fn message_author_name(&self) -> String {
         compose_message_author_name(
             &self.first_name,
@@ -939,16 +982,7 @@ impl User {
     pub(crate) fn into_user_profile(self, status: Option<UserStatus>) -> UserProfile {
         let author_name = self.message_author_name();
         let timezone = self.timezone.label();
-        let custom_status = self
-            .props
-            .get("customStatus")
-            .and_then(|value| {
-                value
-                    .as_str()
-                    .and_then(|encoded| serde_json::from_str::<CustomStatus>(encoded).ok())
-                    .or_else(|| serde_json::from_value::<CustomStatus>(value.clone()).ok())
-            })
-            .filter(|status| !status.emoji.trim().is_empty() || !status.text.trim().is_empty());
+        let custom_status = self.custom_status();
         UserProfile {
             id: self.id,
             username: self.username,

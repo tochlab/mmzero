@@ -165,11 +165,15 @@ impl App {
         };
         let url_prefix = channel_url_prefix(&self.state);
         let mut images = std::mem::take(&mut self.images);
+        let mut presence = std::mem::take(&mut self.state.presence);
         let action = match &mut create {
             CreateChat::Channel(draft) => channel_modal(ctx, draft, &url_prefix, escape, enter),
-            CreateChat::Direct(picker) => direct_modal(ctx, picker, &mut images, escape, enter),
+            CreateChat::Direct(picker) => {
+                direct_modal(ctx, picker, &mut images, &mut presence, escape, enter)
+            }
         };
         self.images = images;
+        self.state.presence = presence;
 
         match action {
             None => self.overlays.create_chat = Some(create),
@@ -532,6 +536,7 @@ fn direct_modal(
     ctx: &egui::Context,
     picker: &mut DirectPicker,
     images: &mut ImageCache,
+    presence: &mut crate::state::PresenceState,
     escape: bool,
     enter: bool,
 ) -> Option<CreateChatAction> {
@@ -612,7 +617,8 @@ fn direct_modal(
                 }
                 for user in &picker.users {
                     let selected = picker.selected.as_deref() == Some(user.id.as_str());
-                    let response = direct_user_row(ui, user, selected, images, moved && selected);
+                    let response =
+                        direct_user_row(ui, user, selected, images, presence, moved && selected);
                     if response.clicked() {
                         clicked = Some(user.id.clone());
                     }
@@ -694,6 +700,7 @@ fn direct_user_row(
     user: &MentionUser,
     selected: bool,
     images: &mut ImageCache,
+    presence: &mut crate::state::PresenceState,
     scroll_to: bool,
 ) -> egui::Response {
     let name = user.full_name();
@@ -704,7 +711,7 @@ fn direct_user_row(
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    crate::avatar::user_avatar(ui, &user.id, &name, 24.0, images, false);
+                    crate::avatar::user_avatar(ui, &user.id, &name, 24.0, images, presence, false);
                     let font_id = egui::TextStyle::Body.resolve(ui.style());
                     let mut job = egui::text::LayoutJob::default();
                     job.append(
@@ -1179,9 +1186,10 @@ mod tests {
         picker.loading = false;
         picker.users = vec![user("u1", "alice", "Alice", "Example", "")];
         let mut images = ImageCache::default();
+        let mut presence = crate::state::PresenceState::default();
         let mut action = None;
         let _ = ctx.run_test_ui(modal_input(), |ctx| {
-            action = direct_modal(ctx, &mut picker, &mut images, false, true);
+            action = direct_modal(ctx, &mut picker, &mut images, &mut presence, false, true);
         });
         assert!(matches!(
             action,
@@ -1197,11 +1205,12 @@ mod tests {
         picker.loading = false;
         picker.users = vec![user("u1", "alice", "Alice", "Example", "Ali")];
         let mut images = ImageCache::default();
+        let mut presence = crate::state::PresenceState::default();
         let _ = ctx.run_test_ui(modal_input(), |ctx| {
-            let _ = direct_modal(ctx, &mut picker, &mut images, false, false);
+            let _ = direct_modal(ctx, &mut picker, &mut images, &mut presence, false, false);
         });
         let output = ctx.run_test_ui(modal_input(), |ctx| {
-            let _ = direct_modal(ctx, &mut picker, &mut images, false, false);
+            let _ = direct_modal(ctx, &mut picker, &mut images, &mut presence, false, false);
         });
         let mut labels = Vec::new();
         for clipped in &output.shapes {

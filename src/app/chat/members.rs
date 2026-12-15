@@ -22,6 +22,7 @@ impl App {
         let mut retry = false;
         let mut clicked_member = None;
         let load_images = self.image_viewer.is_none();
+        let mut presence = std::mem::take(&mut self.state.presence);
         {
             let members = &self.state.members;
             let images = &mut self.images;
@@ -78,6 +79,7 @@ impl App {
                                     ui,
                                     &members.members[index],
                                     images,
+                                    &mut presence,
                                     load_images,
                                     row_height,
                                 ) {
@@ -87,6 +89,7 @@ impl App {
                         });
                 });
         }
+        self.state.presence = presence;
         if close {
             self.state.hide_members();
             return;
@@ -111,6 +114,7 @@ pub(super) fn member_row(
     ui: &mut egui::Ui,
     user: &MentionUser,
     images: &mut ImageCache,
+    presence: &mut crate::state::PresenceState,
     load_images: bool,
     row_height: f32,
 ) -> Option<(String, egui::Rect, String)> {
@@ -128,6 +132,7 @@ pub(super) fn member_row(
         &name,
         MEMBER_AVATAR_SIZE,
         images,
+        presence,
         load_images,
     );
     child.add_space(2.0);

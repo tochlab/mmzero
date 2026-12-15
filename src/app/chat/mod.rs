@@ -6,7 +6,7 @@ use crate::display;
 use crate::emoji::{self, EmojiTextures};
 use crate::images::{ImageCache, ImageKey, ImageSlot, fit_attachment_size};
 use crate::markdown::MarkdownCache;
-use crate::mattermost::{CustomStatus, FileAttachment, Post, UserProfile};
+use crate::mattermost::{FileAttachment, Post, UserProfile};
 use crate::reactions::{self, ReactionGroup};
 use crate::settings::DEFAULT_FONT_SIZE;
 use crate::state::{Action, CustomEmojiState};
@@ -538,6 +538,7 @@ impl App {
         let emoji_textures = &mut self.emoji_textures;
         let heights = &mut self.heights;
         let reactions = &mut self.reactions;
+        let mut presence = std::mem::take(&mut self.state.presence);
         let mut caches = CardCaches {
             images,
             markdown,
@@ -549,6 +550,7 @@ impl App {
         let mut card_context = CardContext {
             current_user_id: current_user_id.as_deref(),
             caches: &mut caches,
+            presence: &mut presence,
             load_images,
         };
         egui::CentralPanel::default().show(ui, |ui| {
@@ -691,6 +693,7 @@ impl App {
             reached_latest = output.state.clamped_offset().y + output.inner_rect.height()
                 >= output.content_size.y - 12.0;
         });
+        self.state.presence = presence;
         if let Some(offset) = thread_offset {
             self.thread_scroll_offset = Some(offset);
         }
@@ -783,6 +786,11 @@ impl App {
 
     pub(super) fn show_channel(&mut self, ui: &mut egui::Ui) {
         let channel_id = self.state.selected_channel.clone();
+        let direct_peer_id = channel_id.as_deref().and_then(|channel_id| {
+            self.state
+                .direct_peer_user_id(channel_id)
+                .map(str::to_owned)
+        });
         let mut actions = MessageActions::default();
         let mut load_older = false;
         let mut jump_to_latest = false;
@@ -861,6 +869,8 @@ impl App {
         let emoji_textures = &mut self.emoji_textures;
         let heights = &mut self.heights;
         let reactions = &mut self.reactions;
+        let mut presence = std::mem::take(&mut self.state.presence);
+        let mut custom_statuses = std::mem::take(&mut self.state.custom_statuses);
 
         egui::CentralPanel::default().show(ui, |ui| {
             let Some(channel_id) = channel_id.as_deref() else {
@@ -901,6 +911,22 @@ impl App {
                     toggle_favorite = Some(!channel_favorite);
                 }
                 ui.label(egui::RichText::new(&label).size(title_size));
+                if let Some(user_id) = direct_peer_id.as_deref() {
+                    custom_statuses.mark_visible(user_id);
+                    if let Some(custom) = custom_statuses.get(user_id)
+                        && let Some(display) =
+                            crate::custom_status::CustomStatusDisplay::new(custom, custom_emoji)
+                    {
+                        display.emoji_response(ui, title_size);
+                        if !display.text.is_empty() {
+                            ui.label(egui::RichText::new(&display.text).weak());
+                        }
+                        if let Some(expiry) = &display.expiry {
+                            ui.weak(format!("until {expiry}"));
+                        }
+                        display.request_expiry_repaint(ui.ctx());
+                    }
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if show_pinned && ui.button(format!("📌 Pinned ({pinned_count})")).clicked() {
                         toggle_pinned = true;
@@ -973,6 +999,7 @@ impl App {
                     let mut card_context = CardContext {
                         current_user_id: current_user_id.as_deref(),
                         caches: &mut caches,
+                        presence: &mut presence,
                         load_images,
                     };
                     for post in posts {
@@ -1051,6 +1078,8 @@ impl App {
             reached_latest = output.state.clamped_offset().y + output.inner_rect.height()
                 >= output.content_size.y - 12.0;
         });
+        self.state.presence = presence;
+        self.state.custom_statuses = custom_statuses;
         if let Some(offset) = history_offset {
             self.history_scroll_offset = Some(offset);
         }

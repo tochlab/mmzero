@@ -1,5 +1,6 @@
 use super::*;
 use crate::reactions::ReactionGroup;
+use crate::state::PresenceState;
 
 pub(super) fn message_card(
     ui: &mut egui::Ui,
@@ -30,6 +31,7 @@ fn message_card_view(
 ) -> MessageAction {
     let current_user_id = context.current_user_id;
     let load_images = context.load_images;
+    let presence = &mut *context.presence;
     let caches = &mut *context.caches;
     let images = &mut *caches.images;
     let markdown = &mut *caches.markdown;
@@ -79,6 +81,7 @@ fn message_card_view(
                         author,
                         avatar_size,
                         images,
+                        presence,
                         load_images,
                     );
                     ui.vertical(|ui| {
@@ -586,6 +589,7 @@ pub(super) struct CardCaches<'a> {
 pub(super) struct CardContext<'a, 'b> {
     pub(super) current_user_id: Option<&'a str>,
     pub(super) caches: &'b mut CardCaches<'a>,
+    pub(super) presence: &'b mut PresenceState,
     pub(super) load_images: bool,
 }
 

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::custom_status::CustomStatusDisplay;
 use crate::display;
 use crate::images::ImageCache;
 use crate::mattermost::{ChannelUnread, UserThread};
@@ -47,6 +48,7 @@ struct ConversationRow {
     subtitle: ConversationSubtitle,
     timestamp: i64,
     badge: Option<ConversationBadge>,
+    custom_status: Option<CustomStatusDisplay>,
     muted: bool,
     selected: bool,
     target: ConversationTarget,
@@ -234,6 +236,8 @@ impl App {
         let teams = self.state.teams.clone();
         let filter = self.navigation_filter;
         let mut images = std::mem::take(&mut self.images);
+        let mut presence = std::mem::take(&mut self.state.presence);
+        let mut custom_statuses = std::mem::take(&mut self.state.custom_statuses);
         let load_images = self.image_viewer.is_none();
 
         let panel = egui::Panel::left("navigation")
@@ -459,8 +463,21 @@ impl App {
                                 .highlighted_conversation
                                 .as_deref()
                                 .is_some_and(|id| id == row.id);
-                            let response =
-                                conversation_button(ui, row, cursor, &mut images, load_images);
+                            let response = conversation_button(
+                                ui,
+                                row,
+                                cursor,
+                                &mut images,
+                                &mut presence,
+                                filter == NavigationFilter::Direct,
+                                load_images,
+                            );
+                            if filter == NavigationFilter::Direct
+                                && let Some(user_id) = row.avatar_user_id.as_deref()
+                                && ui.clip_rect().intersects(response.rect)
+                            {
+                                custom_statuses.mark_visible(user_id);
+                            }
                             if cursor && keys.moved {
                                 response.scroll_to_me(None);
                             }
@@ -517,6 +534,8 @@ impl App {
                     });
             });
         self.images = images;
+        self.state.presence = presence;
+        self.state.custom_statuses = custom_statuses;
         let resizing = ctx
             .read_response(navigation_panel_id(&ctx).with("__resize"))
             .is_some_and(|response| response.dragged());
@@ -809,6 +828,10 @@ fn build_conversation_rows(
                     ..ConversationSubtitle::default()
                 });
             let avatar_user_id = direct_avatar_user_id(channel, state.current_user_id());
+            let custom_status = avatar_user_id
+                .as_deref()
+                .and_then(|user_id| state.custom_statuses.get(user_id))
+                .and_then(|custom| CustomStatusDisplay::new(custom, &state.custom_emoji));
             ConversationRow {
                 id: channel.id.clone(),
                 avatar: crate::avatar::text(&title),
@@ -819,6 +842,7 @@ fn build_conversation_rows(
                 badge: state
                     .unread_for(&channel.id)
                     .and_then(|unread| unread_badge(unread, channel.channel_type == "D")),
+                custom_status,
                 muted: state.is_channel_muted(&channel.id),
                 selected: state.thread.selected_thread.is_none()
                     && state.selected_channel.as_deref() == Some(channel.id.as_str()),
@@ -856,6 +880,7 @@ fn build_conversation_rows(
                 state.is_thread_unread_visible(thread),
                 state.is_one_to_one_channel(&thread.post.channel_id),
             ),
+            custom_status: None,
             muted: false,
             selected: state.thread.selected_thread.as_deref() == Some(thread.id.as_str()),
             target: ConversationTarget::Thread(thread.id.clone()),
@@ -910,6 +935,8 @@ fn conversation_button(
     row: &ConversationRow,
     cursor: bool,
     images: &mut ImageCache,
+    presence: &mut crate::state::PresenceState,
+    show_custom_status: bool,
     load_images: bool,
 ) -> egui::Response {
     let body_size = ui
@@ -926,6 +953,7 @@ fn conversation_button(
         .min(f32::from(u8::MAX)) as u8;
     let avatar_font_size = ROW_AVATAR_FONT_SIZE * avatar_scale;
     let meta_font_size = body_size * 11.0 / DEFAULT_FONT_SIZE;
+    let mut status_tooltip: Option<(egui::Rect, String)> = None;
     let response = ui.push_id(("conversation-row", &row.id), |ui| {
         let background = ui.painter().add(egui::Shape::Noop);
         let response = egui::Frame::new()
@@ -940,6 +968,7 @@ fn conversation_button(
                             &row.title,
                             avatar_size,
                             images,
+                            presence,
                             load_images,
                         );
                     } else {
@@ -981,24 +1010,79 @@ fn conversation_button(
                                         .weak()
                                         .size(meta_font_size),
                                     );
-                                    if let Some(badge) = row.badge.as_ref() {
-                                        let color =
-                                            unread_badge_color(ui.visuals(), badge.personal);
-                                        ui.label(
-                                            egui::RichText::new(&badge.text).strong().color(color),
-                                        );
-                                    }
-
                                     ui.with_layout(
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
-                                            let title = conversation_title(
-                                                &row.title,
-                                                row.badge.is_some(),
-                                                row.muted,
-                                                ui.visuals(),
+                                            let status = show_custom_status
+                                                .then_some(row.custom_status.as_ref())
+                                                .flatten()
+                                                .filter(|status| status.emoji.is_some());
+                                            let status_size =
+                                                (line_height * 0.85).clamp(12.0, 20.0);
+                                            let spacing = ui.spacing().item_spacing.x;
+                                            let font_id = egui::TextStyle::Body.resolve(ui.style());
+                                            let badge_width = row
+                                                .badge
+                                                .as_ref()
+                                                .map(|badge| {
+                                                    let color = unread_badge_color(
+                                                        ui.visuals(),
+                                                        badge.personal,
+                                                    );
+                                                    ui.painter()
+                                                        .layout_no_wrap(
+                                                            badge.text.clone(),
+                                                            font_id.clone(),
+                                                            color,
+                                                        )
+                                                        .size()
+                                                        .x
+                                                })
+                                                .unwrap_or(0.0);
+                                            let mut reserved = badge_width;
+                                            if status.is_some() {
+                                                reserved += status_size + spacing;
+                                            }
+                                            if row.badge.is_some() {
+                                                reserved += spacing;
+                                            }
+                                            let title_width =
+                                                (ui.available_width() - reserved).max(0.0);
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(title_width, line_height),
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    let title = conversation_title(
+                                                        &row.title,
+                                                        row.badge.is_some(),
+                                                        row.muted,
+                                                        ui.visuals(),
+                                                    );
+                                                    ui.add(egui::Label::new(title).truncate());
+                                                },
                                             );
-                                            ui.add(egui::Label::new(title).truncate());
+                                            if let Some(badge) = row.badge.as_ref() {
+                                                let color = unread_badge_color(
+                                                    ui.visuals(),
+                                                    badge.personal,
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(&badge.text)
+                                                        .strong()
+                                                        .color(color),
+                                                );
+                                            }
+                                            if let Some(status) = status {
+                                                if let Some(response) =
+                                                    status.emoji_response(ui, status_size)
+                                                {
+                                                    status_tooltip = Some((
+                                                        response.rect,
+                                                        status.tooltip.clone(),
+                                                    ));
+                                                }
+                                                status.request_expiry_repaint(ui.ctx());
+                                            }
                                         },
                                     );
                                 },
@@ -1045,7 +1129,22 @@ fn conversation_button(
         );
         response
     });
-    response.inner
+    let response = response.inner;
+    if let Some((rect, tooltip)) = status_tooltip
+        && response.hovered()
+        && ui.rect_contains_pointer(rect)
+    {
+        egui::Tooltip::always_open(
+            ui.ctx().clone(),
+            response.layer_id,
+            response.id.with("custom-status-tooltip"),
+            rect,
+        )
+        .show(|ui| {
+            ui.label(tooltip);
+        });
+    }
+    response
 }
 
 fn direct_avatar_user_id(

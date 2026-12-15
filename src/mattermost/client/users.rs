@@ -1,4 +1,5 @@
 use super::*;
+use crate::mattermost::CustomStatus;
 
 const MAX_SEARCH_LIMIT: usize = 200;
 
@@ -270,6 +271,55 @@ impl ApiClient {
         users.dedup_by(|first, second| first.id == second.id);
         Ok(users)
     }
+    pub async fn user_custom_statuses(
+        &self,
+        user_ids: &[String],
+    ) -> Result<Vec<(String, Option<CustomStatus>)>, ApiError> {
+        let user_ids = user_ids
+            .iter()
+            .filter(|user_id| !user_id.is_empty())
+            .cloned()
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        if user_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let users = self.fetch_users_by_ids(&user_ids).await?;
+        Ok(users
+            .into_iter()
+            .map(|user| {
+                let custom_status = user.custom_status();
+                (user.id, custom_status)
+            })
+            .collect())
+    }
+
+    pub async fn user_statuses(
+        &self,
+        user_ids: &[String],
+    ) -> Result<Vec<(String, PresenceStatus)>, ApiError> {
+        let user_ids = user_ids
+            .iter()
+            .filter(|user_id| !user_id.is_empty())
+            .cloned()
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        if user_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let statuses: Vec<UserStatus> = self
+            .post_json_retrying("users/status/ids", &user_ids)
+            .await?;
+        Ok(statuses
+            .into_iter()
+            .filter(|status| !status.user_id.is_empty())
+            .map(|status| (status.user_id.clone(), status.presence_status()))
+            .filter(|(_, status)| *status != PresenceStatus::Unknown)
+            .collect())
+    }
+
     pub async fn user_profile(&self, user_id: &str) -> Result<UserProfile, ApiError> {
         let profile_path = format!("users/{user_id}");
         let status_path = format!("users/{user_id}/status");

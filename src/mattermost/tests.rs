@@ -1294,6 +1294,58 @@ fn ignores_other_websocket_events() {
 }
 
 #[test]
+fn status_change_events_are_parsed_and_unknown_statuses_are_ignored() {
+    assert_eq!(
+        parse_realtime_event(r#"{"event":"status_change","data":{"user_id":"u1","status":"dnd"}}"#),
+        Some(RealtimeEvent::StatusChanged {
+            user_id: "u1".to_owned(),
+            status: PresenceStatus::Dnd,
+        })
+    );
+    assert_eq!(
+        parse_realtime_event(r#"{"event":"status_change","data":{"user_id":"u1","status":"ooo"}}"#),
+        Some(RealtimeEvent::StatusChanged {
+            user_id: "u1".to_owned(),
+            status: PresenceStatus::OutOfOffice,
+        })
+    );
+    assert!(
+        parse_realtime_event(
+            r#"{"event":"status_change","data":{"user_id":"u1","status":"mystery"}}"#
+        )
+        .is_none()
+    );
+    assert!(
+        parse_realtime_event(
+            r#"{"event":"status_change","data":{"user_id":"","status":"online"}}"#
+        )
+        .is_none()
+    );
+    assert_eq!(
+        parse_realtime_event(
+            r#"{"event":"custom_status_updated","data":{"user_id":"u1","custom_status":"{\"emoji\":\"palm_tree\",\"text\":\"On holiday\",\"expires_at\":\"\"}"}}"#
+        ),
+        Some(RealtimeEvent::CustomStatusUpdated {
+            user_id: "u1".to_owned(),
+            custom_status: Some(CustomStatus {
+                emoji: "palm_tree".to_owned(),
+                text: "On holiday".to_owned(),
+                expires_at: String::new(),
+            }),
+        })
+    );
+    assert_eq!(
+        parse_realtime_event(
+            r#"{"event":"custom_status_updated","data":{"user_id":"u1","custom_status":null}}"#
+        ),
+        Some(RealtimeEvent::CustomStatusUpdated {
+            user_id: "u1".to_owned(),
+            custom_status: None,
+        })
+    );
+}
+
+#[test]
 fn post_metadata_reactions_are_parsed() {
     let post: Post = serde_json::from_value(serde_json::json!({
         "id": "post-id",
@@ -1621,6 +1673,120 @@ mod test_server {
             targets
                 .iter()
                 .any(|target| target == "/api/v4/users/u1/status")
+        );
+    }
+
+    #[tokio::test]
+    async fn user_statuses_posts_unique_ids_and_maps_presence() {
+        let (base, captured) = serve_capturing(
+            [Response::ok(
+                serde_json::json!([
+                    {"user_id": "u1", "status": "online"},
+                    {"user_id": "u2", "status": "ooo"},
+                    {"user_id": "u3", "status": "weird"},
+                ])
+                .to_string()
+                .into_bytes(),
+            )],
+            1,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let ids = vec![
+            "u1".to_owned(),
+            "u2".to_owned(),
+            "u1".to_owned(),
+            String::new(),
+        ];
+        let mut statuses = client.user_statuses(&ids).await.unwrap();
+        statuses.sort_by(|first, second| first.0.cmp(&second.0));
+        assert_eq!(
+            statuses,
+            vec![
+                ("u1".to_owned(), PresenceStatus::Online),
+                ("u2".to_owned(), PresenceStatus::OutOfOffice),
+            ]
+        );
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        let mut lines = request.lines();
+        assert_eq!(
+            lines.next().unwrap().split_whitespace().nth(1),
+            Some("/api/v4/users/status/ids")
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .starts_with("post /api/v4/users/status/ids")
+        );
+        let body = request.split("\r\n\r\n").nth(1).unwrap();
+        let mut body: Vec<String> = serde_json::from_str(body).unwrap();
+        body.sort();
+        assert_eq!(body, vec!["u1".to_owned(), "u2".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn user_custom_statuses_loads_users_and_parses_props() {
+        let (base, captured) = serve_capturing(
+            [Response::ok(
+                serde_json::json!([
+                    {
+                        "id": "u1",
+                        "username": "alice",
+                        "props": {
+                            "customStatus": "{\"emoji\":\"palm_tree\",\"text\":\"On holiday\",\"expires_at\":\"2999-01-01T00:00:00Z\"}"
+                        }
+                    },
+                    {
+                        "id": "u2",
+                        "username": "bob",
+                        "props": {}
+                    }
+                ])
+                .to_string()
+                .into_bytes(),
+            )],
+            1,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let mut statuses = client
+            .user_custom_statuses(&["u1".to_owned(), "u2".to_owned(), "u1".to_owned()])
+            .await
+            .unwrap();
+        statuses.sort_by(|first, second| first.0.cmp(&second.0));
+        assert_eq!(statuses.len(), 2);
+        let first = statuses[0].1.as_ref().expect("u1 has a custom status");
+        assert_eq!(first.emoji, "palm_tree");
+        assert_eq!(first.text, "On holiday");
+        assert!(statuses[1].1.is_none());
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(request.starts_with("POST /api/v4/users/ids"));
+        let body = request.split("\r\n\r\n").nth(1).unwrap();
+        let mut body: Vec<String> = serde_json::from_str(body).unwrap();
+        body.sort();
+        assert_eq!(body, vec!["u1".to_owned(), "u2".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn user_custom_statuses_skips_the_request_for_no_ids() {
+        let base = serve([], 0).await;
+        let client = test_client(&base, fast_timeouts());
+        assert!(client.user_custom_statuses(&[]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn user_statuses_skips_the_request_for_no_ids() {
+        let base = serve([], 0).await;
+        let client = test_client(&base, fast_timeouts());
+        assert!(client.user_statuses(&[]).await.unwrap().is_empty());
+        assert!(
+            client
+                .user_statuses(&["".to_owned()])
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 

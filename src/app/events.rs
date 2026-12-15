@@ -158,6 +158,8 @@ pub(super) enum TaskKind {
     RecentEmojiLoad,
     RecentEmojiSave,
     Profile,
+    Presence,
+    CustomStatuses,
     Mute,
     Pin,
     Reaction,
@@ -208,6 +210,8 @@ impl TaskKind {
             | Self::RecentEmojiLoad
             | Self::RecentEmojiSave
             | Self::Profile
+            | Self::Presence
+            | Self::CustomStatuses
             | Self::Reaction
             | Self::EditPost
             | Self::DeletePost

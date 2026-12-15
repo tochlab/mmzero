@@ -4182,3 +4182,68 @@ fn clear_pending_requests_releases_stuck_controls() {
     assert!(!state.posts_loading());
     assert!(!state.is_busy());
 }
+
+#[test]
+fn presence_events_update_statuses_and_stale_responses_are_ignored() {
+    use crate::mattermost::PresenceStatus;
+    use std::time::Instant;
+
+    let mut state = state_with_channels();
+    state.apply_event(UiEvent::UserStatusChanged {
+        user_id: "u1".to_owned(),
+        status: PresenceStatus::Away,
+    });
+    assert_eq!(state.presence.status("u1"), Some(PresenceStatus::Away));
+
+    state.presence.mark_visible("u2");
+    let (request_id, ids) = state.presence.take_request(Instant::now()).unwrap();
+    assert_eq!(ids, vec!["u2".to_owned()]);
+    let stale = UiEvent::UserStatusesLoaded {
+        request_id: request_id.wrapping_sub(1),
+        result: Ok(vec![("u2".to_owned(), PresenceStatus::Dnd)]),
+    };
+    state.apply_event(stale);
+    assert_eq!(state.presence.status("u2"), None);
+
+    state.apply_event(UiEvent::UserStatusesLoaded {
+        request_id,
+        result: Ok(vec![("u2".to_owned(), PresenceStatus::Online)]),
+    });
+    assert_eq!(state.presence.status("u2"), Some(PresenceStatus::Online));
+    assert_eq!(state.presence.status("u1"), Some(PresenceStatus::Away));
+}
+
+#[test]
+fn custom_status_events_update_the_cache_and_stale_responses_are_ignored() {
+    use crate::mattermost::CustomStatus;
+    use std::time::Instant;
+
+    let status = |text: &str| {
+        Some(CustomStatus {
+            emoji: "palm_tree".to_owned(),
+            text: text.to_owned(),
+            expires_at: String::new(),
+        })
+    };
+    let mut state = state_with_channels();
+    state.apply_event(UiEvent::UserCustomStatusChanged {
+        user_id: "u2".to_owned(),
+        custom_status: status("On holiday"),
+    });
+    assert_eq!(state.custom_statuses.get("u2").unwrap().text, "On holiday");
+
+    state.custom_statuses.mark_visible("u1");
+    let (request_id, ids) = state.custom_statuses.take_request(Instant::now()).unwrap();
+    assert_eq!(ids, vec!["u1".to_owned()]);
+    state.apply_event(UiEvent::UserCustomStatusesLoaded {
+        request_id: request_id.wrapping_sub(1),
+        result: Ok(vec![("u1".to_owned(), status("Stale"))]),
+    });
+    assert!(state.custom_statuses.get("u1").is_none());
+    state.apply_event(UiEvent::UserCustomStatusesLoaded {
+        request_id,
+        result: Ok(vec![("u1".to_owned(), status("Working"))]),
+    });
+    assert_eq!(state.custom_statuses.get("u1").unwrap().text, "Working");
+    assert_eq!(state.custom_statuses.get("u2").unwrap().text, "On holiday");
+}

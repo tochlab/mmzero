@@ -25,6 +25,7 @@ impl App {
             let emoji_textures = &mut self.emoji_textures;
             let heights = &mut self.heights;
             let reactions = &mut self.reactions;
+            let mut presence = std::mem::take(&mut self.state.presence);
             let mut caches = CardCaches {
                 images,
                 markdown,
@@ -36,6 +37,7 @@ impl App {
             let mut card_context = CardContext {
                 current_user_id: current_user_id.as_deref(),
                 caches: &mut caches,
+                presence: &mut presence,
                 load_images,
             };
             egui::Panel::right("pinned-messages")
@@ -115,6 +117,7 @@ impl App {
                             }
                         });
                 });
+            self.state.presence = presence;
         }
         if close {
             self.state.hide_pinned();

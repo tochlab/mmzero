@@ -1,5 +1,5 @@
 use crate::mattermost::models::{
-    CustomEmoji, MAX_POST_MESSAGE_CHARS, Post, Reaction, parse_nested,
+    CustomEmoji, CustomStatus, MAX_POST_MESSAGE_CHARS, Post, PresenceStatus, Reaction, parse_nested,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +23,14 @@ pub enum RealtimeEvent {
     },
     ThreadsChanged,
     FavoritesChanged,
+    StatusChanged {
+        user_id: String,
+        status: PresenceStatus,
+    },
+    CustomStatusUpdated {
+        user_id: String,
+        custom_status: Option<CustomStatus>,
+    },
 }
 
 pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
@@ -69,6 +77,30 @@ pub fn parse_realtime_event(text: &str) -> Option<RealtimeEvent> {
         }
         "thread_updated" | "thread_follow_changed" | "thread_read_changed" => {
             Some(RealtimeEvent::ThreadsChanged)
+        }
+        "status_change" => {
+            let user_id = data?.get("user_id")?.as_str()?.to_owned();
+            let status = PresenceStatus::parse(data?.get("status")?.as_str()?);
+            (!user_id.is_empty() && status != PresenceStatus::Unknown)
+                .then_some(RealtimeEvent::StatusChanged { user_id, status })
+        }
+        "custom_status_updated" => {
+            let user_id = data?.get("user_id")?.as_str()?.to_owned();
+            let value = data?
+                .get("custom_status")
+                .or_else(|| data?.get("customStatus"))?;
+            let custom_status = if value.is_null() {
+                None
+            } else if let Some(encoded) = value.as_str() {
+                serde_json::from_str::<CustomStatus>(encoded).ok()
+            } else {
+                serde_json::from_value::<CustomStatus>(value.clone()).ok()
+            }
+            .filter(|status| !status.emoji.trim().is_empty() || !status.text.trim().is_empty());
+            (!user_id.is_empty()).then_some(RealtimeEvent::CustomStatusUpdated {
+                user_id,
+                custom_status,
+            })
         }
         "preference_changed" | "preferences_changed" | "preferences_deleted" => {
             preference_event_touches_favorites(data).then_some(RealtimeEvent::FavoritesChanged)

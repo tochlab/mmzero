@@ -12,16 +12,19 @@ use crate::mattermost::{
 };
 
 mod custom_emoji;
+mod custom_status;
 mod events;
 mod load;
 mod members;
 mod notifications;
 mod pinned;
 mod posts;
+mod presence;
 mod recent_emoji;
 mod unread;
 
 pub use custom_emoji::CustomEmojiState;
+pub use custom_status::CustomStatusState;
 pub use events::{Action, UiEvent};
 pub use members::MembersState;
 #[cfg(test)]
@@ -30,6 +33,7 @@ pub(crate) use notifications::MAX_PENDING_NOTIFICATIONS;
 pub(crate) use notifications::message_mentions_me;
 pub use notifications::{NotificationLevel, NotificationPrefs, PendingNotification};
 pub(crate) use posts::{enforce_text_budget, merge_loaded_posts};
+pub use presence::PresenceState;
 pub use recent_emoji::RecentEmojiState;
 
 #[cfg(test)]
@@ -314,6 +318,9 @@ pub struct AppState {
 
     pub recent_emoji: RecentEmojiState,
 
+    pub presence: PresenceState,
+    pub custom_statuses: CustomStatusState,
+
     pub unread: UnreadState,
 
     pub notices: Notices,
@@ -358,6 +365,8 @@ impl AppState {
             members: MembersState::default(),
             custom_emoji: CustomEmojiState::default(),
             recent_emoji: RecentEmojiState::default(),
+            presence: PresenceState::default(),
+            custom_statuses: CustomStatusState::default(),
             unread: UnreadState::default(),
             notices: Notices::default(),
             notification_prefs: NotificationPrefs::default(),
@@ -667,6 +676,13 @@ impl AppState {
     pub(crate) fn is_one_to_one_channel(&self, channel_id: &str) -> bool {
         self.direct_channel(channel_id)
             .is_some_and(|channel| channel.channel_type == "D")
+    }
+
+    pub fn direct_peer_user_id(&self, channel_id: &str) -> Option<&str> {
+        let current_user_id = self.current_user_id()?;
+        self.direct_channel(channel_id)
+            .filter(|channel| channel.channel_type == "D")
+            .and_then(|channel| channel.peer_id(current_user_id))
     }
 
     fn direct_channel(&self, channel_id: &str) -> Option<&Channel> {
@@ -1003,6 +1019,8 @@ impl AppState {
         self.threads.pending_follows.clear();
         self.favorites.pending.clear();
         self.pinned.pending.clear();
+        self.presence.clear_pending();
+        self.custom_statuses.clear_pending();
         self.pending_notifications.clear();
     }
 
@@ -1026,6 +1044,8 @@ impl AppState {
         self.members = MembersState::default();
         self.custom_emoji = CustomEmojiState::default();
         self.recent_emoji = RecentEmojiState::default();
+        self.presence = PresenceState::default();
+        self.custom_statuses = CustomStatusState::default();
         self.thread = ThreadState {
             thread_generation: self.thread.thread_generation.wrapping_add(1),
             ..ThreadState::default()

@@ -12,9 +12,10 @@ use crate::mattermost::PAGE_SIZE;
 use crate::mattermost::error::{ApiError, MAX_RETRIES, checked, decode, read_limited, retry_delay};
 use crate::mattermost::models::{
     Channel, ChannelMember, ChannelUnread, ChannelUnreadResponse, CustomEmoji, FileAttachment,
-    MentionUser, Post, PostList, PostsPage, Preference, Reaction, RecentEmoji, SharedString, Team,
-    ThreadPage, ThreadsPage, ThreadsResponse, UnreadSnapshot, User, UserProfile, UserStatus,
-    UserThread, count_unread_root_posts, intern_posts, thread_page, unread_count,
+    MentionUser, Post, PostList, PostsPage, Preference, PresenceStatus, Reaction, RecentEmoji,
+    SharedString, Team, ThreadPage, ThreadsPage, ThreadsResponse, UnreadSnapshot, User,
+    UserProfile, UserStatus, UserThread, count_unread_root_posts, intern_posts, thread_page,
+    unread_count,
 };
 use crate::mattermost::realtime::clamp_post_message;
 

@@ -70,7 +70,7 @@ mod attachment_tests {
     }
 }
 
-use crate::mattermost::{CustomEmoji, Reaction, UserPresence};
+use crate::mattermost::{CustomEmoji, CustomStatus, Reaction, UserPresence};
 use crate::ui::TestContextExt;
 
 fn sample_post(reply_count: i64) -> Post {
@@ -357,6 +357,7 @@ fn message_frame_with_owner(
     let mut emoji_textures = EmojiTextures::default();
     let mut heights = HeightCache::default();
     let mut reactions = ReactionCache::default();
+    let mut presence = crate::state::PresenceState::default();
     let mut caches = CardCaches {
         images,
         markdown: &mut markdown,
@@ -368,6 +369,7 @@ fn message_frame_with_owner(
     let mut card_context = CardContext {
         current_user_id: Some("me"),
         caches: &mut caches,
+        presence: &mut presence,
         load_images,
     };
     let action = std::cell::RefCell::new(MessageAction::None);
@@ -602,6 +604,7 @@ fn show_test_profile_popup(
     );
     let id = root_id.with_salt(egui::IdSalt::new("author-profile-popup"));
     let mut images = ImageCache::default();
+    let mut presence = crate::state::PresenceState::default();
     if let Some(popup) = egui::Popup::new(id, ctx.clone(), anchor, layer_id)
         .open(true)
         .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
@@ -613,6 +616,7 @@ fn show_test_profile_popup(
                 profiles.get(&user_id),
                 &name,
                 &mut images,
+                &mut presence,
                 false,
             )
         })
@@ -652,9 +656,10 @@ fn profile_card_shows_selected_profile_fields_and_presence() {
         egui::vec2(480.0, 700.0),
     ));
     let mut images = ImageCache::default();
+    let mut presence = crate::state::PresenceState::default();
     let output = ctx.run_test_ui(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            profile_details(ui, &profile, &mut images, false);
+            profile_details(ui, &profile, &mut images, &mut presence, false);
         });
     });
     let texts = rendered_texts(&output);
@@ -1743,6 +1748,7 @@ fn render_cull_frame(
     let content_height = std::cell::Cell::new(0.0);
     let mut emoji_textures = EmojiTextures::default();
     let mut reactions = ReactionCache::default();
+    let mut presence = crate::state::PresenceState::default();
     let custom_emoji = CustomEmojiState::default();
     let output = ctx.run_test_ui(raw_input(Vec::new()), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1771,6 +1777,7 @@ fn render_cull_frame(
                     let mut card_context = CardContext {
                         current_user_id: None,
                         caches: &mut caches,
+                        presence: &mut presence,
                         load_images: true,
                     };
                     for post in posts {
@@ -1997,9 +2004,17 @@ fn member_frame(
     events: Vec<egui::Event>,
 ) -> (Option<(String, egui::Rect, String)>, Vec<RenderedText>) {
     let clicked = std::cell::RefCell::new(None);
+    let mut presence = crate::state::PresenceState::default();
     let output = ctx.run_test_ui(raw_input(events), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            clicked.replace(super::members::member_row(ui, user, images, true, 40.0));
+            clicked.replace(super::members::member_row(
+                ui,
+                user,
+                images,
+                &mut presence,
+                true,
+                40.0,
+            ));
         });
     });
     (clicked.into_inner(), rendered_texts(&output))
@@ -2017,9 +2032,10 @@ fn a_member_row_renders_the_chat_author_name() {
         nickname: "Ali".to_owned(),
     };
     let mut images = ImageCache::default();
+    let mut presence = crate::state::PresenceState::default();
     let output = ctx.run_test_ui(raw_input(Vec::new()), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            super::members::member_row(ui, &user, &mut images, true, 40.0);
+            super::members::member_row(ui, &user, &mut images, &mut presence, true, 40.0);
         });
     });
     let texts = rendered_texts(&output);
@@ -2063,6 +2079,34 @@ fn clicking_a_member_row_targets_the_profile_card() {
         "the name must be laid out inside the row: {name:?} vs {:?}",
         clicked.1
     );
+}
+
+#[test]
+fn live_presence_overrides_the_profile_status_snapshot() {
+    use crate::mattermost::PresenceStatus;
+
+    let ctx = egui::Context::default();
+    let profile = sample_profile();
+    let mut input = raw_input(Vec::new());
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(480.0, 700.0),
+    ));
+    let mut images = ImageCache::default();
+    let mut presence = crate::state::PresenceState::default();
+    presence.apply_status(
+        &profile.id,
+        PresenceStatus::OutOfOffice,
+        std::time::Instant::now(),
+    );
+    let output = ctx.run_test_ui(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            profile_details(ui, &profile, &mut images, &mut presence, false);
+        });
+    });
+    let texts = rendered_texts(&output);
+    assert!(has_text(&texts, "Out of office"), "{texts:?}");
+    assert!(!has_text(&texts, "Online"), "{texts:?}");
 }
 
 mod composer_menu_tests {

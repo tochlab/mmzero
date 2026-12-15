@@ -1,5 +1,6 @@
 use super::*;
-use crate::mattermost::UserPresence;
+use crate::mattermost::{PresenceStatus, UserPresence};
+use crate::state::PresenceState;
 
 pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
     if app.overlays.profile_card.is_none() {
@@ -21,6 +22,7 @@ pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
     let entry = app.profiles.get(&user_id);
     let load_images = app.image_viewer.is_none();
     let images = &mut app.images;
+    let mut presence = std::mem::take(&mut app.state.presence);
     let close_clicked = std::cell::Cell::new(false);
     let open_direct_chat = std::cell::Cell::new(false);
     let root_id = ctx.viewport_id().root_ui_id();
@@ -30,7 +32,7 @@ pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
     );
     let popup_id = root_id.with_salt(egui::IdSalt::new("author-profile-popup"));
     let popup_width = (ctx.content_rect().width() - 32.0).clamp(240.0, 360.0);
-    if let Some(popup) = egui::Popup::new(popup_id, ctx.clone(), anchor, layer_id)
+    let popup_result = egui::Popup::new(popup_id, ctx.clone(), anchor, layer_id)
         .open(true)
         .align(egui::RectAlign::TOP_START)
         .align_alternatives(&[egui::RectAlign::BOTTOM_START, egui::RectAlign::TOP_END])
@@ -42,7 +44,15 @@ pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
                     .max_height(520.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        profile_card(ui, &user_id, entry, &fallback_name, images, load_images)
+                        profile_card(
+                            ui,
+                            &user_id,
+                            entry,
+                            &fallback_name,
+                            images,
+                            &mut presence,
+                            load_images,
+                        )
                     });
                 ui.horizontal(|ui| {
                     if user_id != app.state.current_user_id().unwrap_or_default()
@@ -55,8 +65,9 @@ pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
                     }
                 });
             });
-        })
-    {
+        });
+    app.state.presence = presence;
+    if let Some(popup) = popup_result {
         if open_direct_chat.get() {
             app.overlays.profile_card = None;
             let author_name = match entry {
@@ -93,12 +104,13 @@ pub(super) fn profile_card(
     entry: Option<&ProfileEntry>,
     fallback_name: &str,
     images: &mut ImageCache,
+    presence: &mut PresenceState,
     load_images: bool,
 ) {
     ui.set_max_width(360.0);
     match entry {
         Some(ProfileEntry::Loaded(profile)) => {
-            profile_details(ui, profile, images, load_images);
+            profile_details(ui, profile, images, presence, load_images);
         }
         Some(ProfileEntry::Failed { .. }) => {
             ui.horizontal_top(|ui| {
@@ -108,6 +120,7 @@ pub(super) fn profile_card(
                     fallback_name,
                     avatar::PROFILE_SIZE,
                     images,
+                    presence,
                     load_images,
                 );
                 ui.vertical(|ui| {
@@ -124,6 +137,7 @@ pub(super) fn profile_card(
                     fallback_name,
                     avatar::PROFILE_SIZE,
                     images,
+                    presence,
                     load_images,
                 );
                 ui.vertical(|ui| {
@@ -139,8 +153,10 @@ pub(super) fn profile_details(
     ui: &mut egui::Ui,
     profile: &UserProfile,
     images: &mut ImageCache,
+    presence: &mut PresenceState,
     load_images: bool,
 ) {
+    let live_status = presence.status(&profile.id);
     ui.horizontal_top(|ui| {
         avatar::user_avatar(
             ui,
@@ -148,6 +164,7 @@ pub(super) fn profile_details(
             &profile.author_name,
             avatar::PROFILE_SIZE,
             images,
+            presence,
             load_images,
         );
         ui.vertical(|ui| {
@@ -165,13 +182,13 @@ pub(super) fn profile_details(
                 ui.colored_label(ui.visuals().warn_fg_color, "Deactivated account");
             }
             if let Some(custom) = &profile.custom_status
-                && custom_status_is_active(custom)
+                && crate::custom_status::is_active(custom)
             {
-                let text = custom_status_text(custom);
+                let text = crate::custom_status::status_text(custom);
                 if !text.is_empty() {
                     ui.horizontal(|ui| {
                         ui.label(text);
-                        if let Some(expires) = custom_status_expiry(custom) {
+                        if let Some(expires) = crate::custom_status::expiry_label(custom) {
                             ui.weak(format!("until {expires}"));
                         }
                     });
@@ -212,7 +229,18 @@ pub(super) fn profile_details(
             if let Some(service) = auth_service_label(&profile.auth_service) {
                 profile_field(ui, "Sign-in", service);
             }
-            if let Some(status) = &profile.status {
+            if let Some(status) = live_status {
+                profile_field(ui, "Status", presence_status_label(status));
+                if let Some(status) = &profile.status
+                    && status.last_activity_at > 0
+                {
+                    profile_field(
+                        ui,
+                        "Last activity",
+                        display::format_full_local(status.last_activity_at),
+                    );
+                }
+            } else if let Some(status) = &profile.status {
                 profile_field(ui, "Status", presence_label(status));
                 if status.last_activity_at > 0 {
                     profile_field(
@@ -243,6 +271,18 @@ fn profile_field(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
     ui.label(egui::RichText::new(label).weak());
     ui.add(egui::Label::new(value.into()).wrap());
     ui.end_row();
+}
+
+fn presence_status_label(status: PresenceStatus) -> String {
+    match status {
+        PresenceStatus::Online => "Online",
+        PresenceStatus::Away => "Away",
+        PresenceStatus::Dnd => "Do not disturb",
+        PresenceStatus::Offline => "Offline",
+        PresenceStatus::OutOfOffice => "Out of office",
+        PresenceStatus::Unknown => "Unknown",
+    }
+    .to_owned()
 }
 
 fn presence_label(status: &UserPresence) -> String {
@@ -302,42 +342,6 @@ fn auth_service_label(service: &str) -> Option<&str> {
         "oauth" => "OAuth",
         _ => service,
     })
-}
-
-fn custom_status_is_active(custom: &CustomStatus) -> bool {
-    custom_status_expiry_at(custom).is_none_or(|expires_at| expires_at > chrono::Utc::now())
-}
-
-fn custom_status_expiry(custom: &CustomStatus) -> Option<String> {
-    custom_status_expiry_at(custom)
-        .map(|expires_at| display::format_full_local(expires_at.timestamp_millis()))
-}
-
-fn custom_status_expiry_at(custom: &CustomStatus) -> Option<chrono::DateTime<chrono::FixedOffset>> {
-    let expires_at = custom.expires_at.trim();
-    if expires_at.is_empty() {
-        return None;
-    }
-    chrono::DateTime::parse_from_rfc3339(expires_at).ok()
-}
-
-fn custom_status_text(custom: &CustomStatus) -> String {
-    let emoji = custom.emoji.trim();
-
-    let emoji = if !emoji.is_empty()
-        && emoji.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == '-'
-        }) {
-        format!(":{emoji}:")
-    } else {
-        emoji.to_owned()
-    };
-    match (emoji.is_empty(), custom.text.trim().is_empty()) {
-        (true, true) => String::new(),
-        (true, false) => custom.text.trim().to_owned(),
-        (false, true) => emoji,
-        (false, false) => format!("{emoji} {}", custom.text.trim()),
-    }
 }
 
 #[cfg(test)]

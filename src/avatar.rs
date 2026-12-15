@@ -1,4 +1,6 @@
 use crate::images::{ImageCache, ImageKey, ImageSlot};
+use crate::mattermost::PresenceStatus;
+use crate::state::PresenceState;
 
 pub const MESSAGE_SIZE: f32 = 32.0;
 pub const PINNED_SIZE: f32 = 24.0;
@@ -35,18 +37,56 @@ pub fn color(value: &str) -> egui::Color32 {
     PALETTE[hash % PALETTE.len()]
 }
 
+pub fn presence_color(status: PresenceStatus) -> Option<egui::Color32> {
+    match status {
+        PresenceStatus::Online => Some(egui::Color32::from_rgb(61, 184, 135)),
+        PresenceStatus::Away => Some(egui::Color32::from_rgb(255, 188, 66)),
+        PresenceStatus::Dnd => Some(egui::Color32::from_rgb(210, 75, 78)),
+        PresenceStatus::Offline => Some(egui::Color32::from_rgb(143, 155, 168)),
+        PresenceStatus::OutOfOffice => Some(egui::Color32::from_rgb(61, 137, 226)),
+        PresenceStatus::Unknown => None,
+    }
+}
+
+pub fn presence_dot_geometry(rect: egui::Rect, size: f32) -> (egui::Pos2, f32) {
+    let radius = (size * 0.16).clamp(3.0, 9.0);
+    let center = rect.max - egui::vec2(radius * 0.95, radius * 0.95);
+    (center, radius)
+}
+
+fn paint_presence_dot(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    size: f32,
+    status: PresenceStatus,
+    background: egui::Color32,
+) {
+    let Some(color) = presence_color(status) else {
+        return;
+    };
+    let (center, radius) = presence_dot_geometry(rect, size);
+    painter.circle_filled(center, radius + 1.5, background);
+    painter.circle_filled(center, radius, color);
+}
+
 pub fn user_avatar(
     ui: &mut egui::Ui,
     user_id: &str,
     name: &str,
     size: f32,
     images: &mut ImageCache,
+    presence: &mut PresenceState,
     load_images: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     let key = ImageKey::user_avatar(user_id);
-    let visible =
-        load_images && !user_id.is_empty() && ui.clip_rect().intersects(rect.expand(size));
+    let on_screen = !user_id.is_empty() && ui.clip_rect().intersects(rect.expand(size));
+    if on_screen {
+        presence.mark_visible(user_id);
+    }
+    let status = presence.status(user_id);
+    let background = ui.visuals().faint_bg_color;
+    let visible = load_images && on_screen;
     let (texture, request) = if visible {
         match images.slot(&key) {
             ImageSlot::Ready(texture) => (Some(texture.id()), false),
@@ -84,6 +124,9 @@ pub fn user_avatar(
             egui::Color32::WHITE,
         );
     }
+    if let Some(status) = status {
+        paint_presence_dot(ui.painter(), rect, size, status, background);
+    }
     response
 }
 
@@ -111,6 +154,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut images = ImageCache::default();
+        let mut presence = PresenceState::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -124,7 +168,15 @@ mod tests {
                 let rect =
                     egui::Rect::from_min_size(ui.next_widget_position(), egui::vec2(72.0, 72.0));
                 avatar_center = Some(rect.center());
-                user_avatar(ui, "user-1", "Maksim Romanovskiy", 72.0, &mut images, false);
+                user_avatar(
+                    ui,
+                    "user-1",
+                    "Maksim Romanovskiy",
+                    72.0,
+                    &mut images,
+                    &mut presence,
+                    false,
+                );
             });
         });
         let text = output
@@ -139,5 +191,130 @@ mod tests {
         let galley_width = text.galley.size().x;
         let center_offset = (text.pos.x + galley_width * 0.5 - avatar_center.unwrap().x).abs();
         assert!(center_offset < 1.0, "text is not centered: {text:?}");
+    }
+
+    #[test]
+    fn presence_dots_use_the_mattermost_status_colors() {
+        assert_eq!(
+            presence_color(PresenceStatus::Online),
+            Some(egui::Color32::from_rgb(61, 184, 135))
+        );
+        assert_eq!(
+            presence_color(PresenceStatus::Away),
+            Some(egui::Color32::from_rgb(255, 188, 66))
+        );
+        assert_eq!(
+            presence_color(PresenceStatus::Dnd),
+            Some(egui::Color32::from_rgb(210, 75, 78))
+        );
+        assert_eq!(
+            presence_color(PresenceStatus::Offline),
+            Some(egui::Color32::from_rgb(143, 155, 168))
+        );
+        assert_eq!(
+            presence_color(PresenceStatus::OutOfOffice),
+            Some(egui::Color32::from_rgb(61, 137, 226))
+        );
+        assert_eq!(presence_color(PresenceStatus::Unknown), None);
+    }
+
+    #[test]
+    fn presence_dot_is_painted_at_the_bottom_right_corner() {
+        use crate::ui::TestContextExt;
+
+        let ctx = egui::Context::default();
+        let mut images = ImageCache::default();
+        let mut presence = PresenceState::default();
+        presence.apply_status("user-1", PresenceStatus::Online, std::time::Instant::now());
+        let mut avatar_rect = None;
+        let output = ctx.run_test_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let rect = egui::Rect::from_min_size(
+                        ui.next_widget_position(),
+                        egui::vec2(72.0, 72.0),
+                    );
+                    avatar_rect = Some(rect);
+                    user_avatar(
+                        ui,
+                        "user-1",
+                        "Alice Example",
+                        72.0,
+                        &mut images,
+                        &mut presence,
+                        false,
+                    );
+                });
+            },
+        );
+        let rect = avatar_rect.unwrap();
+        let (center, radius) = presence_dot_geometry(rect, 72.0);
+        let dot = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Circle(circle)
+                    if circle.fill == egui::Color32::from_rgb(61, 184, 135) =>
+                {
+                    Some(circle)
+                }
+                _ => None,
+            });
+        let dot = dot.expect("online presence dot");
+        assert_eq!(dot.center, center);
+        assert_eq!(dot.radius, radius);
+        assert!(dot.center.x > rect.center().x);
+        assert!(dot.center.y > rect.center().y);
+    }
+
+    #[test]
+    fn presence_is_requested_for_visible_avatars_only() {
+        use crate::ui::TestContextExt;
+        use std::time::Instant;
+
+        let ctx = egui::Context::default();
+        let mut images = ImageCache::default();
+        let mut presence = PresenceState::default();
+        ctx.run_test_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(40.0, 40.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    user_avatar(
+                        ui,
+                        "visible",
+                        "Alice",
+                        24.0,
+                        &mut images,
+                        &mut presence,
+                        false,
+                    );
+                    ui.add_space(200.0);
+                    user_avatar(
+                        ui,
+                        "offscreen",
+                        "Bob",
+                        24.0,
+                        &mut images,
+                        &mut presence,
+                        false,
+                    );
+                });
+            },
+        );
+        let (_, ids) = presence.take_request(Instant::now()).unwrap();
+        assert_eq!(ids, vec!["visible".to_owned()]);
     }
 }

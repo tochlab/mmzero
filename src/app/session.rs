@@ -91,6 +91,42 @@ impl App {
         });
     }
 
+    pub(super) fn request_visible_custom_statuses(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            self.state.custom_statuses.discard_visible();
+            return;
+        };
+        let Some((request_id, user_ids)) = self
+            .state
+            .custom_statuses
+            .take_request(std::time::Instant::now())
+        else {
+            return;
+        };
+        let events = self.sender();
+        self.spawn_tracked_task(TaskKind::CustomStatuses, async move {
+            let result = api.user_custom_statuses(&user_ids).await;
+            events.send(UiEvent::UserCustomStatusesLoaded { request_id, result });
+        });
+    }
+
+    pub(super) fn request_visible_presence(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            self.state.presence.discard_visible();
+            return;
+        };
+        let Some((request_id, user_ids)) =
+            self.state.presence.take_request(std::time::Instant::now())
+        else {
+            return;
+        };
+        let events = self.sender();
+        self.spawn_tracked_task(TaskKind::Presence, async move {
+            let result = api.user_statuses(&user_ids).await;
+            events.send(UiEvent::UserStatusesLoaded { request_id, result });
+        });
+    }
+
     pub(super) fn login(&mut self) {
         let url = self.state.server_url.clone();
         let username = self.state.username.clone();

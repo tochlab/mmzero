@@ -512,6 +512,7 @@ fn sample_row() -> ConversationRow {
             text: "●".to_owned(),
             personal: false,
         }),
+        custom_status: None,
         muted: false,
         selected: false,
         target: ConversationTarget::Channel { direct: false },
@@ -611,7 +612,9 @@ fn hovering_a_row_paints_its_background() {
         let output = ctx.run_test_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut images = ImageCache::default();
-                let _ = conversation_button(ui, &row, false, &mut images, false);
+                let mut presence = crate::state::PresenceState::default();
+                let _ =
+                    conversation_button(ui, &row, false, &mut images, &mut presence, false, false);
             });
         });
         fills.extend(
@@ -662,7 +665,9 @@ fn a_cursor_row_still_reports_a_click() {
         let _ = ctx.run_test_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut images = ImageCache::default();
-                let response = conversation_button(ui, &row, true, &mut images, false);
+                let mut presence = crate::state::PresenceState::default();
+                let response =
+                    conversation_button(ui, &row, true, &mut images, &mut presence, false, false);
                 if index == 2 {
                     clicked = response.clicked();
                 }
@@ -702,8 +707,9 @@ fn conversation_title_starts_at_the_left_edge() {
     let row = sample_row();
     let mut panel_left = 0.0;
     let mut title_x = None;
+    let mut title_width = 0.0;
     let mut subtitle_x = None;
-    let mut timestamp_x = None;
+    let mut badge_x = None;
     let input = egui::RawInput {
         screen_rect: Some(screen),
         ..Default::default()
@@ -712,33 +718,203 @@ fn conversation_title_starts_at_the_left_edge() {
         egui::CentralPanel::default().show(ctx, |ui| {
             panel_left = ui.min_rect().min.x;
             let mut images = ImageCache::default();
-            let _ = conversation_button(ui, &row, false, &mut images, false);
+            let mut presence = crate::state::PresenceState::default();
+            let _ = conversation_button(ui, &row, false, &mut images, &mut presence, false, false);
         });
     });
     for clipped in &output.shapes {
         if let egui::epaint::Shape::Text(text) = &clipped.shape {
             match text.galley.text() {
-                "Общий канал" => title_x = Some(text.pos.x),
+                "Общий канал" => {
+                    title_x = Some(text.pos.x);
+                    title_width = text.galley.size().x;
+                }
                 "alice: последнее сообщение" => subtitle_x = Some(text.pos.x),
-                "●" => timestamp_x = Some(text.pos.x),
+                "●" => badge_x = Some(text.pos.x),
                 _ => {}
             }
         }
     }
     let title_x = title_x.expect("title was not rendered");
     let subtitle_x = subtitle_x.expect("subtitle was not rendered");
-    let timestamp_x = timestamp_x.expect("badge was not rendered");
+    let badge_x = badge_x.expect("badge was not rendered");
     assert!(
         title_x < panel_left + 150.0,
         "title looks right-aligned: x={title_x}, panel left={panel_left}"
     );
     assert!(
-        timestamp_x > title_x + 100.0,
-        "meta should stay on the right: badge x={timestamp_x}, title x={title_x}"
+        badge_x >= title_x + title_width,
+        "badge must follow the name: badge x={badge_x}, title end={}",
+        title_x + title_width
+    );
+    assert!(
+        badge_x < title_x + title_width + 40.0,
+        "badge must stay next to the name: badge x={badge_x}, title x={title_x}, width={title_width}"
     );
     assert!(
         (subtitle_x - title_x).abs() < 1.0,
         "subtitle must start at the same left edge as the title: subtitle x={subtitle_x}, title x={title_x}"
+    );
+}
+
+#[test]
+fn direct_rows_show_custom_status_emoji_only_when_requested() {
+    fn labels(output: &egui::FullOutput) -> Vec<String> {
+        fn collect(shape: &egui::epaint::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut labels = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut labels);
+        }
+        labels
+    }
+
+    let mut row = sample_row();
+    row.title = "Alice".to_owned();
+    row.avatar_user_id = Some("peer".to_owned());
+    row.target = ConversationTarget::Channel { direct: true };
+    row.custom_status = Some(
+        crate::custom_status::CustomStatusDisplay::new(
+            &crate::mattermost::CustomStatus {
+                emoji: "🌴".to_owned(),
+                text: "On holiday".to_owned(),
+                expires_at: String::new(),
+            },
+            &crate::state::CustomEmojiState::default(),
+        )
+        .expect("active custom status"),
+    );
+    let render = |show_custom_status: bool| {
+        let ctx = egui::Context::default();
+        let output = ctx.run_test_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 140.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut images = ImageCache::default();
+                    let mut presence = crate::state::PresenceState::default();
+                    let _ = conversation_button(
+                        ui,
+                        &row,
+                        false,
+                        &mut images,
+                        &mut presence,
+                        show_custom_status,
+                        false,
+                    );
+                });
+            },
+        );
+        labels(&output)
+    };
+    assert!(
+        render(true).iter().any(|label| label == "🌴"),
+        "the Direct filter must show the custom status emoji"
+    );
+    assert!(
+        !render(false).iter().any(|label| label == "🌴"),
+        "other filters must not show custom statuses"
+    );
+}
+
+#[test]
+fn hovering_the_direct_status_emoji_shows_the_status_tooltip() {
+    fn labels(output: &egui::FullOutput) -> Vec<String> {
+        fn collect(shape: &egui::epaint::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut labels = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut labels);
+        }
+        labels
+    }
+
+    let mut row = sample_row();
+    row.title = "Alice".to_owned();
+    row.avatar_user_id = Some("peer".to_owned());
+    row.target = ConversationTarget::Channel { direct: true };
+    row.badge = None;
+    row.custom_status = Some(
+        crate::custom_status::CustomStatusDisplay::new(
+            &crate::mattermost::CustomStatus {
+                emoji: "🌴".to_owned(),
+                text: "On holiday".to_owned(),
+                expires_at: String::new(),
+            },
+            &crate::state::CustomEmojiState::default(),
+        )
+        .expect("active custom status"),
+    );
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 140.0));
+    let mut emoji_center = None;
+    let output = ctx.run_test_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut images = ImageCache::default();
+                let mut presence = crate::state::PresenceState::default();
+                let _ =
+                    conversation_button(ui, &row, false, &mut images, &mut presence, true, false);
+            });
+        },
+    );
+    for clipped in &output.shapes {
+        if let egui::epaint::Shape::Text(text) = &clipped.shape
+            && text.galley.text() == "🌴"
+        {
+            emoji_center =
+                Some(text.pos + egui::vec2(text.galley.size().x, text.galley.size().y) * 0.5);
+        }
+    }
+    let pos = emoji_center.expect("custom status emoji was not rendered");
+    let mut output = None;
+    for _ in 0..2 {
+        let mut input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        input.events.push(egui::Event::PointerMoved(pos));
+        output = Some(ctx.run_test_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut images = ImageCache::default();
+                let mut presence = crate::state::PresenceState::default();
+                let _ =
+                    conversation_button(ui, &row, false, &mut images, &mut presence, true, false);
+            });
+        }));
+    }
+    let output = output.expect("hover frame");
+    let labels = labels(&output);
+    assert!(
+        labels.iter().any(|label| label == "On holiday"),
+        "the emoji tooltip must show only the status text: {labels:?}"
     );
 }
 
@@ -756,7 +932,8 @@ fn preview_author_is_blue_and_the_dark_title_is_brighter() {
     let output = ctx.run_test_ui(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let mut images = ImageCache::default();
-            let _ = conversation_button(ui, &row, false, &mut images, false);
+            let mut presence = crate::state::PresenceState::default();
+            let _ = conversation_button(ui, &row, false, &mut images, &mut presence, false, false);
         });
     });
     let mut title = None;
