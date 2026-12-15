@@ -245,6 +245,12 @@ impl AppState {
         let create_at = post.create_at;
         let root_id = post.root_id.clone();
         let is_root = root_id.is_empty();
+        let thread_id = if is_root {
+            post.id.to_string()
+        } else {
+            root_id.to_string()
+        };
+        self.threads.followed_threads.insert(thread_id);
         if !is_root {
             if self.selected_channel.as_deref() == Some(channel_id.as_str())
                 && self.thread.selected_thread.as_deref() == Some(root_id.as_str())

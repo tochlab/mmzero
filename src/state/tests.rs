@@ -598,6 +598,11 @@ fn an_open_thread_suppresses_its_own_replies_only() {
     state.selected_channel = Some("a".to_owned());
     state.thread.selected_thread = Some("root".to_owned());
     state.thread.thread_last_reply_at = 100;
+    state.threads.followed_threads.insert("root".to_owned());
+    state
+        .threads
+        .followed_threads
+        .insert("other-root".to_owned());
 
     let mut first_reply = reply("r1", "root", 110);
     first_reply.channel_id = "a".to_owned().into();
@@ -608,6 +613,62 @@ fn an_open_thread_suppresses_its_own_replies_only() {
     other_reply.channel_id = "a".to_owned().into();
     state.apply_realtime_post(other_reply, false);
     assert_eq!(state.take_pending_notifications().len(), 1);
+}
+
+#[test]
+fn unfollowed_thread_replies_do_not_notify() {
+    let mut state = notification_state();
+    state.username = "alice".to_owned();
+    state
+        .unread
+        .notification_levels
+        .insert("a".to_owned(), NotificationLevel::All);
+    state.apply_realtime_post(reply("r1", "root", 30), false);
+    assert!(state.take_pending_notifications().is_empty());
+
+    state.threads.followed_threads.insert("root".to_owned());
+    state.apply_realtime_post(reply("r2", "root", 40), false);
+    assert_eq!(state.take_pending_notifications().len(), 1);
+}
+
+#[test]
+fn unfollowed_thread_replies_notify_when_mentioned() {
+    let mut state = notification_state();
+    state.username = "alice".to_owned();
+    state
+        .unread
+        .notification_levels
+        .insert("a".to_owned(), NotificationLevel::Mention);
+    let mut mentioned = reply("r1", "root", 30);
+    mentioned.message = "ping @alice".to_owned().into();
+    state.apply_realtime_post(mentioned, false);
+    let pending = state.take_pending_notifications();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].body, "Reply from User: ping @alice");
+}
+
+#[test]
+fn unfollowed_direct_thread_replies_do_not_notify() {
+    let mut state = notification_state();
+    state
+        .unread
+        .notification_levels
+        .insert("dm".to_owned(), NotificationLevel::All);
+    let mut dm_reply = reply("r1", "root", 30);
+    dm_reply.channel_id = "dm".to_owned().into();
+    state.apply_realtime_post(dm_reply, false);
+    assert!(state.take_pending_notifications().is_empty());
+}
+
+#[test]
+fn own_posts_mark_their_thread_as_followed() {
+    let mut state = state_with_channels();
+    state.apply_own_post(post("root", "a", 10));
+    assert!(state.is_thread_followed("root"));
+
+    state.selected_channel = Some("a".to_owned());
+    state.apply_own_post(reply("reply", "other-root", 20));
+    assert!(state.is_thread_followed("other-root"));
 }
 
 #[test]

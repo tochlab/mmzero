@@ -127,6 +127,12 @@ impl AppState {
         if candidate.is_root && !direct && !candidate.mentions_me {
             return;
         }
+        if !candidate.is_root
+            && !candidate.mentions_me
+            && !self.is_thread_followed(&candidate.root_id)
+        {
+            return;
+        }
         let root_team_mention = candidate.is_root && !direct && candidate.mentions_me;
         let level = self.resolve_notification_level(&candidate.channel_id);
         if !root_team_mention {
