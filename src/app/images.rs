@@ -402,20 +402,13 @@ impl App {
                             .paint_at(ui, image_rect);
                         ui.set_clip_rect(clip);
                         if total > 1 {
-                            navigate = image_nav_buttons(ui, rect, side);
+                            navigate = image_nav_buttons(ui, screen);
                         }
                     } else if let Some(placeholder) = placeholder {
                         ui.add_space(24.0);
                         ui.weak(placeholder);
                         if total > 1 {
-                            ui.horizontal(|ui| {
-                                if ui.button("‹").on_hover_text("Previous image").clicked() {
-                                    navigate = -1;
-                                }
-                                if ui.button("›").on_hover_text("Next image").clicked() {
-                                    navigate = 1;
-                                }
-                            });
+                            navigate = image_nav_buttons(ui, screen);
                         }
                     }
                 });
@@ -434,8 +427,8 @@ impl App {
     }
 }
 
-fn image_nav_buttons(ui: &mut egui::Ui, viewport: egui::Rect, side: f32) -> i64 {
-    let (left, right) = image_nav_positions(viewport, side);
+fn image_nav_buttons(ui: &mut egui::Ui, window: egui::Rect) -> i64 {
+    let (left, right) = image_nav_positions(window);
     let mut direction = 0;
     if ui
         .put(left, egui::Button::new(egui::RichText::new("‹").size(24.0)))
@@ -457,24 +450,19 @@ fn image_nav_buttons(ui: &mut egui::Ui, viewport: egui::Rect, side: f32) -> i64 
     direction
 }
 
-fn image_nav_positions(viewport: egui::Rect, side: f32) -> (egui::Rect, egui::Rect) {
+fn image_nav_positions(window: egui::Rect) -> (egui::Rect, egui::Rect) {
     let size = egui::vec2(34.0, 52.0);
-    let gap = 8.0;
-    let center_y = viewport.center().y;
-    let (left_x, right_x) = if side >= size.x + gap {
-        (
-            viewport.left() - gap - size.x * 0.5,
-            viewport.right() + gap + size.x * 0.5,
-        )
-    } else {
-        (
-            viewport.left() + gap + size.x * 0.5,
-            viewport.right() - gap - size.x * 0.5,
-        )
-    };
+    let margin = 16.0;
+    let center_y = window.center().y;
     (
-        egui::Rect::from_center_size(egui::pos2(left_x, center_y), size),
-        egui::Rect::from_center_size(egui::pos2(right_x, center_y), size),
+        egui::Rect::from_center_size(
+            egui::pos2(window.left() + margin + size.x * 0.5, center_y),
+            size,
+        ),
+        egui::Rect::from_center_size(
+            egui::pos2(window.right() - margin - size.x * 0.5, center_y),
+            size,
+        ),
     )
 }
 
@@ -728,23 +716,15 @@ mod tests {
     }
 
     #[test]
-    fn navigation_buttons_sit_outside_the_image_when_there_is_room() {
-        let viewport = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(400.0, 300.0));
-        let (left, right) = image_nav_positions(viewport, 60.0);
-        assert!((left.max.x - (viewport.left() - 8.0)).abs() < 0.01);
-        assert!((right.min.x - (viewport.right() + 8.0)).abs() < 0.01);
-        assert!((left.center().y - viewport.center().y).abs() < 0.01);
-        assert!((right.center().y - viewport.center().y).abs() < 0.01);
-    }
-
-    #[test]
-    fn navigation_buttons_overlay_the_image_when_side_padding_is_small() {
-        let viewport = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(400.0, 300.0));
-        let (left, right) = image_nav_positions(viewport, 0.0);
-        assert!((left.min.x - (viewport.left() + 8.0)).abs() < 0.01);
-        assert!((right.max.x - (viewport.right() - 8.0)).abs() < 0.01);
-        assert!(viewport.contains(left.min) && viewport.contains(left.max));
-        assert!(viewport.contains(right.min) && viewport.contains(right.max));
+    fn navigation_buttons_are_anchored_to_the_window_edges() {
+        let window = egui::Rect::from_min_size(egui::pos2(30.0, 20.0), egui::vec2(900.0, 600.0));
+        let (left, right) = image_nav_positions(window);
+        assert!((left.min.x - (window.left() + 16.0)).abs() < 0.01);
+        assert!((right.max.x - (window.right() - 16.0)).abs() < 0.01);
+        assert!((left.center().y - window.center().y).abs() < 0.01);
+        assert!((right.center().y - window.center().y).abs() < 0.01);
+        assert_eq!(left.size(), egui::vec2(34.0, 52.0));
+        assert_eq!(right.size(), egui::vec2(34.0, 52.0));
     }
 
     #[test]
