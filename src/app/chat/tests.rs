@@ -1816,6 +1816,70 @@ fn render_cull_frame(
     (rendered_texts(&output), content_height.get())
 }
 
+fn collect_filled_rects(
+    shape: &egui::epaint::Shape,
+    fill: egui::Color32,
+    rects: &mut Vec<egui::Rect>,
+) {
+    match shape {
+        egui::epaint::Shape::Rect(rect) if rect.fill == fill => rects.push(rect.rect),
+        egui::epaint::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_filled_rects(shape, fill, rects);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn message_cards_fill_the_available_width() {
+    let ctx = egui::Context::default();
+    let post = sample_post(0);
+    let available = std::cell::Cell::new(0.0);
+    let mut images = ImageCache::default();
+    let mut markdown = MarkdownCache::default();
+    let mut emoji_textures = EmojiTextures::default();
+    let mut heights = HeightCache::default();
+    let mut reactions = ReactionCache::default();
+    let mut presence = crate::state::PresenceState::default();
+    let custom_emoji = CustomEmojiState::default();
+    let output = ctx.run_test_ui(raw_input(Vec::new()), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            available.set(ui.available_width());
+            let mut caches = CardCaches {
+                images: &mut images,
+                markdown: &mut markdown,
+                emoji_textures: &mut emoji_textures,
+                custom_emoji: &custom_emoji,
+                heights: &mut heights,
+                reactions: &mut reactions,
+            };
+            let mut card_context = CardContext {
+                current_user_id: Some("me"),
+                caches: &mut caches,
+                presence: &mut presence,
+                load_images: true,
+            };
+            let _ = message_card(ui, &post, true, false, &mut card_context);
+        });
+    });
+    let fill = ctx.global_style().visuals.faint_bg_color;
+    let mut rects = Vec::new();
+    for clipped in &output.shapes {
+        collect_filled_rects(&clipped.shape, fill, &mut rects);
+    }
+    let width = rects
+        .iter()
+        .map(|rect| rect.width())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        width >= available.get() - 1.0,
+        "card width {width} must fill available width {}",
+        available.get()
+    );
+}
+
 #[test]
 fn culling_preserves_content_height_and_hides_offscreen_cards() {
     let posts = many_posts(400);

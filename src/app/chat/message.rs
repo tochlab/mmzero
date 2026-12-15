@@ -74,6 +74,7 @@ fn message_card_view(
             .corner_radius(egui::CornerRadius::same(10))
             .inner_margin(egui::Margin::symmetric(10, 7))
             .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.horizontal_top(|ui| {
                     avatar::user_avatar(
                         ui,
