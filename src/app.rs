@@ -369,14 +369,13 @@ impl App {
         }
         self.update_window_geometry(ctx);
 
-        if self.window_hidden && ctx.input(|input| input.viewport().focused == Some(true)) {
-            self.window_hidden = false;
-        }
-        self.state.window_active = !self.window_hidden
-            && ctx.input(|input| {
+        self.state.window_active = window_active(
+            self.window_hidden,
+            ctx.input(|input| {
                 let viewport = input.viewport();
-                viewport.focused == Some(true) && viewport.minimized != Some(true)
-            });
+                (viewport.focused, viewport.minimized)
+            }),
+        );
         self.drain_events();
         self.settle_tasks();
         self.run_pending_permalink();
@@ -497,5 +496,28 @@ impl App {
     pub(crate) fn on_exit(&mut self) {
         self.persist_settings();
         self.logout_on_exit();
+    }
+}
+
+fn window_active(hidden: bool, viewport: (Option<bool>, Option<bool>)) -> bool {
+    !hidden && viewport.0 == Some(true) && viewport.1 != Some(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_window_is_inactive_even_with_stale_focus() {
+        assert!(!window_active(true, (Some(true), Some(false))));
+        assert!(!window_active(true, (Some(false), Some(false))));
+    }
+
+    #[test]
+    fn active_window_requires_visible_focus_and_not_minimized() {
+        assert!(window_active(false, (Some(true), Some(false))));
+        assert!(!window_active(false, (Some(false), Some(false))));
+        assert!(!window_active(false, (Some(true), Some(true))));
+        assert!(!window_active(false, (None, Some(false))));
     }
 }
