@@ -433,8 +433,11 @@ fn composer_row_content(ui: &mut egui::Ui, row: ComposerRow<'_>) -> ComposerOutc
                 .memory_mut(|memory| memory.request_focus(editor_id));
             editor_click = Some(click);
         }
+        if focused && !response.has_focus() {
+            ui.ctx().request_repaint();
+        }
         if let Some(active) = mention_query(ui.ctx(), editor_id, draft)
-            .filter(|_| response.has_focus() && keyboard_available(ui))
+            .filter(|_| (focused || response.has_focus()) && keyboard_available(ui))
         {
             if mention_state.dismissed.as_deref() != Some(&active.raw) {
                 mention_active = true;
@@ -480,6 +483,9 @@ fn composer_row_content(ui: &mut egui::Ui, row: ComposerRow<'_>) -> ComposerOutc
                                                     &active,
                                                     user,
                                                 );
+                                                ui.ctx().memory_mut(|memory| {
+                                                    memory.request_focus(editor_id)
+                                                });
                                                 mention_state.dismissed = None;
                                             }
                                         }

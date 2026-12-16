@@ -55,6 +55,7 @@ impl App {
         self.mention_input = ui::MentionInputState::default();
         ui::clear_text_edit_state(&self.events.ctx, ui::edit_post_input_id());
         self.prepare_mention_channel(Some(&channel_id));
+        ui::reset_composer_panel_height(&self.events.ctx);
         self.events.ctx.request_repaint();
     }
 
@@ -64,6 +65,7 @@ impl App {
         send_shortcut: SendShortcut,
     ) -> EditComposerOutcome {
         let mut outcome = EditComposerOutcome::default();
+        let modal_open = self.has_modal();
         let Some(edit) = self.edit_post.as_mut() else {
             return outcome;
         };
@@ -92,7 +94,7 @@ impl App {
         let mention_users = self.mention_users.as_deref().unwrap_or_default();
         let mention_loading = self.mention_loading;
         let mention_error = self.mention_error.as_deref();
-        let secondary_click = (!pending)
+        let secondary_click = (!pending && !modal_open)
             .then(|| super::chat::context_secondary_click(ui.ctx()))
             .flatten();
         let row = ui::composer_row_with_mentions(
@@ -115,7 +117,7 @@ impl App {
                 secondary_click,
             },
         );
-        if !pending {
+        if !pending && !modal_open {
             super::chat::show_composer_context_menu(
                 &mut self.overlays.composer_menu,
                 ui.ctx(),

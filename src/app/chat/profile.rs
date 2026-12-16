@@ -3,8 +3,16 @@ use crate::mattermost::{PresenceStatus, UserPresence};
 use crate::state::PresenceState;
 
 pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
-    if app.overlays.profile_card.is_none() {
+    let Some(user_id) = app
+        .overlays
+        .profile_card
+        .as_ref()
+        .map(|card| card.user_id.clone())
+    else {
         return;
+    };
+    if app.profiles.get(&user_id).is_none() {
+        app.load_user_profile(user_id);
     }
     let esc = !app.has_modal()
         && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));

@@ -82,6 +82,14 @@ impl ProfileCache {
         self.loading = 0;
     }
 
+    pub(super) fn abandon_loading(&mut self) {
+        self.entries
+            .retain(|_, entry| !matches!(entry, ProfileEntry::Loading));
+        self.order
+            .retain(|user_id| self.entries.contains_key(user_id));
+        self.loading = 0;
+    }
+
     fn make_room(&mut self) -> bool {
         if self.entries.len() < MAX_CACHED_PROFILES {
             return true;
@@ -207,5 +215,24 @@ mod tests {
         cache.clear();
         assert!(cache.get("u1").is_none());
         assert_eq!(cache.loading, 0);
+    }
+
+    #[test]
+    fn abandoning_loading_requests_releases_slots_without_dropping_cached_profiles() {
+        let mut cache = ProfileCache::default();
+        assert!(cache.begin_load("loaded"));
+        cache.complete("loaded", profile("loaded"));
+        for index in 0..MAX_CONCURRENT_PROFILE_LOADS {
+            assert!(cache.begin_load(&format!("pending{index}")));
+        }
+
+        cache.abandon_loading();
+
+        assert_eq!(cache.loading, 0);
+        assert!(cache.get("loaded").is_some());
+        for index in 0..MAX_CONCURRENT_PROFILE_LOADS {
+            assert!(cache.get(&format!("pending{index}")).is_none());
+            assert!(cache.begin_load(&format!("pending{index}")));
+        }
     }
 }

@@ -151,6 +151,36 @@ impl App {
         self.requests.direct_chat = self.requests.direct_chat.wrapping_add(1);
     }
 
+    pub(super) fn recover_create_chat_after_event_overflow(&mut self) {
+        let mut cancel_direct_chat = false;
+        match self.overlays.create_chat.as_mut() {
+            Some(CreateChat::Channel(draft)) if draft.submitting => {
+                draft.submitting = false;
+                draft.request_id = None;
+                draft.error = Some(
+                    "The channel creation result was lost; check whether the channel exists before trying again"
+                        .to_owned(),
+                );
+            }
+            Some(CreateChat::Direct(picker)) => {
+                if picker.loading {
+                    picker.loading = false;
+                    picker.pending_search = None;
+                    picker.error = Some("The people search result was lost; try again".to_owned());
+                }
+                if picker.pending_request.is_some() {
+                    picker.pending_request = None;
+                    picker.error = Some("The direct chat result was lost; try again".to_owned());
+                    cancel_direct_chat = true;
+                }
+            }
+            _ => {}
+        }
+        if cancel_direct_chat {
+            self.cancel_task(TaskKind::DirectChat);
+        }
+    }
+
     pub(super) fn show_create_chat(&mut self, ctx: &egui::Context) {
         if self.overlays.create_chat.is_none() {
             return;

@@ -348,7 +348,7 @@ impl App {
                     egui::TextEdit::singleline(&mut picker.path_input).desired_width(path_width),
                 );
                 let enter =
-                    response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 if enter || ui.button("Go").clicked() {
                     picker.navigate_from_input();
                 }

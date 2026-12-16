@@ -373,10 +373,12 @@ impl App {
             return;
         }
         if self.state.api.is_none() {
+            self.state.clear_pending_requests();
             return;
         }
         self.recover_edit_after_event_overflow();
         self.recover_delete_after_event_overflow();
+        self.recover_create_chat_after_event_overflow();
         if let Some(pending) = self.pending_send.take() {
             self.cancel_task(TaskKind::SendPost);
             if let Some(selected) = self.attachments.get_mut(&pending.composer_key) {
@@ -398,6 +400,17 @@ impl App {
             handle.abort();
         }
         self.images.abandon_pending();
+        self.cancel_task(TaskKind::Profile);
+        self.profiles.abandon_loading();
+        if let Some(card) = self.overlays.profile_card.as_ref() {
+            let user_id = card.user_id.clone();
+            self.load_user_profile(user_id);
+        }
+        self.cancel_task(TaskKind::Mentions);
+        self.mention_loading = false;
+        self.mention_error = Some("Could not load chat members".to_owned());
+        self.mention_error_at = None;
+        self.requests.mention = self.requests.mention.wrapping_add(1);
         self.state.clear_pending_requests();
         self.pending_permalink = None;
         self.pending_thread_focus = None;
@@ -409,6 +422,8 @@ impl App {
             Action::RefreshUnread,
             Action::RefreshThreads,
             Action::LoadFavorites,
+            Action::LoadCustomEmoji,
+            Action::LoadRecentEmoji,
         ];
         if self.state.posts.latest_loaded
             && let Some(channel_id) = self.state.selected_channel.clone()

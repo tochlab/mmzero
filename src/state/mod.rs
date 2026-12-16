@@ -73,6 +73,29 @@ pub struct LoginData {
     pub direct_channels: Vec<Channel>,
 }
 
+const MAX_RECENT_POST_IDS: usize = 4_096;
+
+#[derive(Default)]
+pub struct RecentPostIds {
+    ids: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl RecentPostIds {
+    pub fn remember(&mut self, post_id: &str) -> bool {
+        if !self.ids.insert(post_id.to_owned()) {
+            return false;
+        }
+        self.order.push_back(post_id.to_owned());
+        while self.order.len() > MAX_RECENT_POST_IDS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.ids.remove(&oldest);
+            }
+        }
+        true
+    }
+}
+
 pub struct PostsState {
     pub posts: Vec<Post>,
     pub can_load_older: bool,
@@ -90,6 +113,9 @@ pub struct PostsState {
     pub seen_unread_id: Option<String>,
 
     pub pending_refresh_posts: Option<String>,
+
+    deleted_posts: RecentPostIds,
+    counted_replies: RecentPostIds,
 }
 
 pub struct PostWindow {
@@ -113,6 +139,8 @@ impl Default for PostsState {
             unread_window_latest_at: 0,
             seen_unread_id: None,
             pending_refresh_posts: None,
+            deleted_posts: RecentPostIds::default(),
+            counted_replies: RecentPostIds::default(),
         }
     }
 }
@@ -707,6 +735,7 @@ impl AppState {
         self.previous_channel = None;
         self.data_generation = self.data_generation.wrapping_add(1);
         self.unread_generation = self.unread_generation.wrapping_add(1);
+        self.navigation_generation = self.navigation_generation.wrapping_add(1);
         self.threads.threads_generation = self.threads.threads_generation.wrapping_add(1);
         self.close_thread();
         self.posts.posts.clear();
@@ -1024,8 +1053,12 @@ impl AppState {
         self.threads.pending_follows.clear();
         self.favorites.pending.clear();
         self.pinned.pending.clear();
+        self.pinned.loading = false;
+        self.members.loading = false;
         self.presence.clear_pending();
         self.custom_statuses.clear_pending();
+        self.custom_emoji.load.clear_pending();
+        self.recent_emoji.load.clear_pending();
         self.pending_notifications.clear();
     }
 

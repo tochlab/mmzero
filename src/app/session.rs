@@ -142,11 +142,7 @@ impl App {
                 events.send_app(AppEvent::CredentialsAccepted);
                 let teams = client.teams().await?;
 
-                let direct_channels = match client.direct_channels().await {
-                    Ok(channels) => channels,
-                    Err(error) if error.is_unauthorized() => return Err(error),
-                    Err(_) => Vec::new(),
-                };
+                let direct_channels = client.direct_channels().await?;
                 Ok::<_, ApiError>(LoginData {
                     api: client,
                     teams,
@@ -234,12 +230,12 @@ impl App {
             TaskKind::JumpPost,
             TaskKind::RefreshPosts,
             TaskKind::UnreadWindow,
-            TaskKind::Members,
         ] {
             self.cancel_task(kind);
         }
         let channel_changed = self.state.selected_channel.as_deref() != Some(channel_id.as_str());
         if channel_changed {
+            self.cancel_task(TaskKind::Members);
             self.focus_composer = true;
         }
 
@@ -1140,7 +1136,11 @@ impl App {
 
     pub(super) fn reset_session_ui(&mut self) {
         self.read_markers.clear();
-        self.pending_send = None;
+        if let Some(pending) = self.pending_send.take() {
+            for sent in &pending.files {
+                crate::attachments::delete_pasted_image(sent);
+            }
+        }
         self.clear_attachments();
         self.mention_channel = None;
         self.mention_users = None;

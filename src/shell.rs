@@ -372,6 +372,7 @@ impl Runner {
                 self.run_frame(event_loop);
             } else if let Some(window) = self.window.as_ref() {
                 window.window.set_visible(true);
+                window.window.set_minimized(false);
                 window.window.focus_window();
                 window.window.request_redraw();
             }
@@ -422,6 +423,7 @@ impl Runner {
                 }
                 ViewportCommand::Focus => {
                     if let Some(window) = self.window.as_ref() {
+                        window.window.set_minimized(false);
                         window.window.focus_window();
                     }
                 }

@@ -153,7 +153,7 @@ impl MessageActions {
 }
 
 pub(super) struct ProfileCardState {
-    user_id: String,
+    pub(super) user_id: String,
     anchor: egui::Rect,
     fallback_name: String,
     opened_frame: u64,

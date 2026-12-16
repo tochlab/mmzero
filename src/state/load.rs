@@ -31,4 +31,9 @@ impl LoadState {
         self.loading = false;
         true
     }
+
+    pub fn clear_pending(&mut self) {
+        self.loading = false;
+        self.generation = self.generation.wrapping_add(1);
+    }
 }

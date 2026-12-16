@@ -478,6 +478,7 @@ struct LinuxTray {
     requests: Arc<Requests>,
     ctx: egui::Context,
     view: TrayViewState,
+    available: Arc<AtomicBool>,
     last_click: Arc<Mutex<Option<Instant>>>,
 }
 
@@ -519,6 +520,17 @@ impl ksni::Tray for LinuxTray {
         *last_click = Some(now);
         self.requests.toggle.store(true, Ordering::Release);
         self.ctx.request_repaint();
+    }
+
+    fn watcher_online(&self) {
+        self.available.store(true, Ordering::Release);
+        self.ctx.request_repaint();
+    }
+
+    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+        self.available.store(false, Ordering::Release);
+        self.ctx.request_repaint();
+        true
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -598,6 +610,7 @@ impl SystemTray {
             requests: requests.clone(),
             ctx,
             view: initial_view,
+            available: available.clone(),
             last_click: Arc::new(Mutex::new(None)),
         };
         use ksni::TrayMethods;

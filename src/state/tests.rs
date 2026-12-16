@@ -1674,8 +1674,10 @@ fn loaded_system_join_leave_is_dropped_from_unread_count() {
         system_post("old_join", "a", 9, "system_join_channel"),
     ];
     state.drop_membership_system_posts_from_unread("a");
+    state.drop_membership_system_posts_from_unread("a");
     let unread = state.unread_for("a").unwrap();
     assert_eq!(unread.msg_count, 3);
+    assert!(unread.membership_filtered);
     assert!(unread.is_unread());
 }
 #[test]
@@ -1961,6 +1963,58 @@ fn deleting_a_reply_decrements_its_root_from_the_event() {
         channel_id: "a".to_owned(),
         root_id: Some("root".to_owned()),
     });
+
+    assert_eq!(state.posts.posts[0].reply_count, 1);
+}
+
+#[test]
+fn duplicate_reply_deletion_does_not_decrement_the_root_twice() {
+    let mut state = state_with_channels();
+    let mut root = post("root", "a", 1);
+    root.reply_count = 2;
+    state.posts.posts = vec![root];
+    state.thread.thread_posts = vec![reply("reply", "root", 2)];
+
+    for _ in 0..2 {
+        state.apply_event(UiEvent::PostDeleted {
+            post_id: "reply".to_owned(),
+            channel_id: "a".to_owned(),
+            root_id: Some("root".to_owned()),
+        });
+    }
+
+    assert_eq!(state.posts.posts[0].reply_count, 1);
+}
+
+#[test]
+fn own_reply_updates_the_root_once_when_the_thread_closed_before_the_response() {
+    let mut state = state_with_channels();
+    let mut root = post("root", "a", 1);
+    root.reply_count = 1;
+    state.posts.posts = vec![root];
+    state.selected_channel = Some("a".to_owned());
+    state.thread.selected_thread = Some("root".to_owned());
+
+    state.apply_own_post(reply("r", "root", 2));
+    assert_eq!(state.posts.posts[0].reply_count, 2);
+
+    state.close_thread();
+    state.apply_own_post(reply("r2", "root", 3));
+    assert_eq!(state.posts.posts[0].reply_count, 3);
+
+    state.apply_realtime_post(reply("r2", "root", 3), false);
+    assert_eq!(state.posts.posts[0].reply_count, 3);
+}
+
+#[test]
+fn duplicate_realtime_reply_events_do_not_increment_the_root_twice() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    let root = post("root", "a", 1);
+    state.posts.posts = vec![root];
+
+    state.apply_realtime_post(reply("r", "root", 2), false);
+    state.apply_realtime_post(reply("r", "root", 2), false);
 
     assert_eq!(state.posts.posts[0].reply_count, 1);
 }
@@ -2699,6 +2753,42 @@ fn navigation_preserves_open_channel_and_drops_unknown_selection() {
     });
     assert!(state.selected_channel.is_none());
     assert_eq!(state.channel_label("b"), "b");
+}
+
+#[test]
+fn switching_teams_invalidates_a_pending_navigation_refresh() {
+    let mut state = state_with_channels();
+    state.selected_team = Some("a".to_owned());
+    let stale_generation = state.begin_navigation_refresh();
+    state.prepare_load_channels("b".to_owned());
+
+    state.apply_event(UiEvent::NavigationLoaded {
+        generation: stale_generation,
+        result: Ok((vec![channel("old-team", 1)], vec![channel("stale-dm", 2)])),
+    });
+
+    assert!(state.channels.is_empty());
+    assert!(!state.is_known_channel("old-team"));
+    assert!(!state.is_known_channel("stale-dm"));
+    assert_eq!(state.selected_team.as_deref(), Some("b"));
+}
+
+#[test]
+fn realtime_reconnection_clears_the_disconnected_notice() {
+    let mut state = state_with_channels();
+    state.apply_event(UiEvent::WebSocketDisconnected {
+        message: "network unavailable".to_owned(),
+        unauthorized: false,
+    });
+    assert!(
+        state
+            .notice_text()
+            .is_some_and(|text| text.contains("Realtime disconnected"))
+    );
+
+    state.apply_event(UiEvent::WebSocketConnected { reconnect: true });
+
+    assert!(state.notice_text().is_none());
 }
 #[test]
 fn user_added_refreshes_navigation_only_for_current_user() {
@@ -4271,6 +4361,8 @@ fn clear_pending_requests_releases_stuck_controls() {
     state.threads.pending_thread_reads.insert("root".to_owned());
     state.begin_operation(OperationKind::Channels);
     state.begin_operation(OperationKind::Posts);
+    assert!(state.custom_emoji.begin_load().is_some());
+    assert!(state.recent_emoji.begin_load().is_some());
 
     state.clear_pending_requests();
 
@@ -4283,6 +4375,10 @@ fn clear_pending_requests_releases_stuck_controls() {
     assert!(state.threads.pending_thread_reads.is_empty());
     assert!(!state.channels_loading());
     assert!(!state.posts_loading());
+    assert!(!state.custom_emoji.load.loading);
+    assert!(!state.recent_emoji.load.loading);
+    assert!(state.custom_emoji.begin_load().is_some());
+    assert!(state.recent_emoji.begin_load().is_some());
     assert!(!state.is_busy());
 }
 

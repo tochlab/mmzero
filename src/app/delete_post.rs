@@ -18,6 +18,10 @@ impl DeletePost {
     pub(super) fn post_id(&self) -> &str {
         &self.post_id
     }
+
+    pub(super) fn is_pending(&self) -> bool {
+        self.pending
+    }
 }
 
 impl App {

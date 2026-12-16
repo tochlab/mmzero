@@ -113,6 +113,9 @@ impl AppState {
             MAX_THREAD_POSTS,
             MAX_THREAD_TEXT_BYTES,
         );
+        for post in &self.thread.thread_posts {
+            self.posts.counted_replies.remember(post.id.as_str());
+        }
         self.thread.can_load_older_thread = page.has_older && merged.overflow == 0;
         if merged.overflow > 0 {
             self.set_status("Local thread history limit reached");
@@ -142,6 +145,7 @@ impl AppState {
         }
         if let Some(entry) = self.unread.unread.get_mut(channel_id) {
             entry.msg_count = entry.msg_count.saturating_sub(system as i64);
+            entry.membership_filtered = true;
         }
     }
 
@@ -175,7 +179,7 @@ impl AppState {
                 if self.thread.selected_thread.as_deref() == Some(post.root_id.as_str()) {
                     self.insert_reply(post);
                 } else if !already_known {
-                    self.for_each_post_copy_mut(&post.root_id, |root| root.reply_count += 1);
+                    self.add_reply_to_root(post.id.as_str(), post.root_id.as_str());
                 }
             } else if self.posts.latest_loaded {
                 self.insert_root_post(post);
@@ -230,14 +234,22 @@ impl AppState {
         {
             return;
         }
-        let root_id = post.root_id.clone();
+        let post_id = post.id.to_string();
+        let root_id = post.root_id.to_string();
         self.thread.thread_posts.push(post);
         self.thread.thread_posts.sort_by_key(|post| post.create_at);
         if self.thread.thread_posts.len() > MAX_THREAD_POSTS {
             self.thread.thread_posts.remove(0);
         }
         enforce_text_budget(&mut self.thread.thread_posts, MAX_THREAD_TEXT_BYTES);
-        self.for_each_post_copy_mut(&root_id, |root| root.reply_count += 1);
+        self.add_reply_to_root(&post_id, &root_id);
+    }
+
+    fn add_reply_to_root(&mut self, post_id: &str, root_id: &str) {
+        if !self.posts.counted_replies.remember(post_id) {
+            return;
+        }
+        self.for_each_post_copy_mut(root_id, |root| root.reply_count += 1);
     }
 
     pub(crate) fn apply_own_post(&mut self, post: Post) {
@@ -256,6 +268,8 @@ impl AppState {
                 && self.thread.selected_thread.as_deref() == Some(root_id.as_str())
             {
                 self.insert_reply(post);
+            } else {
+                self.add_reply_to_root(post.id.as_str(), &root_id);
             }
             self.note_thread_reply_activity(&root_id, create_at);
         } else if self.selected_channel.as_deref() == Some(channel_id.as_str())
@@ -457,6 +471,9 @@ impl AppState {
     }
 
     pub(crate) fn remove_post(&mut self, post_id: &str, root_id: Option<&str>) {
+        if !self.posts.deleted_posts.remember(post_id) {
+            return;
+        }
         let root_id = self
             .thread
             .thread_posts

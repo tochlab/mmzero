@@ -465,6 +465,9 @@ impl AppState {
                             MAX_THREAD_POSTS,
                             MAX_THREAD_TEXT_BYTES,
                         );
+                        for post in &self.thread.thread_posts {
+                            self.posts.counted_replies.remember(post.id.as_str());
+                        }
                         let latest_reply = self
                             .thread
                             .thread_posts
@@ -515,6 +518,7 @@ impl AppState {
                 }
             }
             UiEvent::WebSocketConnected { reconnect } => {
+                self.clear_status();
                 if reconnect {
                     self.presence.invalidate(Instant::now());
                     self.custom_statuses.invalidate(Instant::now());

@@ -337,11 +337,11 @@ impl App {
         }
         if settings {
             self.show_window(ctx);
-            self.overlays.settings_open = true;
+            self.open_settings();
         }
         if about {
             self.show_window(ctx);
-            self.overlays.about_open = true;
+            self.open_about();
         }
         if ctx.input(|input| input.viewport().close_requested())
             && crate::tray::should_hide_on_close(

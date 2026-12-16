@@ -129,16 +129,34 @@ impl App {
         self.overlays.navigation_menu = None;
         self.close_create_chat();
         self.overlays.emoji_picker = None;
+        self.close_image_viewer();
+        self.attachment_picker = None;
         self.close_delete_post();
     }
 
-    fn open_settings(&mut self) {
+    pub(super) fn open_settings(&mut self) {
+        if self
+            .overlays
+            .delete_post
+            .as_ref()
+            .is_some_and(|delete| delete.is_pending())
+        {
+            return;
+        }
         self.close_transient_menus();
         self.overlays.about_open = false;
         self.overlays.settings_open = true;
     }
 
-    fn open_about(&mut self) {
+    pub(super) fn open_about(&mut self) {
+        if self
+            .overlays
+            .delete_post
+            .as_ref()
+            .is_some_and(|delete| delete.is_pending())
+        {
+            return;
+        }
         self.close_transient_menus();
         self.overlays.settings_open = false;
         self.overlays.about_open = true;
