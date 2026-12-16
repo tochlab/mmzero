@@ -15,6 +15,7 @@ use super::{App, MAX_EVENTS_PER_FRAME, SessionEnd, chat};
 
 pub(super) enum AppEvent {
     CredentialsAccepted,
+    UntrustedCertificate(crate::certificates::UntrustedCertificate),
     MentionUsersLoaded {
         generation: u64,
         result: Result<Vec<MentionUser>, ApiError>,
@@ -462,8 +463,12 @@ impl App {
                     continue;
                 }
                 IncomingEvent::App(event) => {
-                    if self.state.api.is_some() {
-                        self.handle_app_event(event);
+                    match event {
+                        AppEvent::UntrustedCertificate(certificate) if self.state.api.is_none() => {
+                            self.open_untrusted_certificate(certificate);
+                        }
+                        event if self.state.api.is_some() => self.handle_app_event(event),
+                        _ => {}
                     }
                     continue;
                 }
@@ -710,6 +715,11 @@ impl App {
     fn handle_app_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::CredentialsAccepted => {}
+            AppEvent::UntrustedCertificate(certificate) => {
+                if self.state.api.is_some() {
+                    self.open_untrusted_certificate(certificate);
+                }
+            }
             AppEvent::UserProfileLoaded { user_id, result } => match result {
                 Ok(profile) => self.profiles.complete(&user_id, *profile),
                 Err(error) if error.is_unauthorized() => {

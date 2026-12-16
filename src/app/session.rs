@@ -130,27 +130,58 @@ impl App {
     pub(super) fn login(&mut self) {
         let url = self.state.server_url.clone();
         let username = self.state.username.clone();
+        let trusted_certificates = self.settings.trusted_certificates.clone();
 
         let password = self.state.password.clone();
+        self.overlays.untrusted_certificate = None;
         self.cancel_task(TaskKind::Login);
         let generation = self.state.begin_login();
         let events = self.sender();
         self.spawn_task(TaskKind::Login, async move {
-            let result = async {
-                let mut client = ApiClient::new(&url)?;
-                client.login(&username, password.as_str()).await?;
-                events.send_app(AppEvent::CredentialsAccepted);
-                let teams = client.teams().await?;
+            enum LoginOutcome {
+                Result(Box<Result<LoginData, ApiError>>),
+                Certificate(Box<crate::certificates::UntrustedCertificate>),
+            }
 
-                let direct_channels = client.direct_channels().await?;
-                Ok::<_, ApiError>(LoginData {
+            let outcome = async {
+                let mut client =
+                    match ApiClient::new_with_trusted_certificates(&url, &trusted_certificates) {
+                        Ok(client) => client,
+                        Err(error) => return LoginOutcome::Result(Box::new(Err(error))),
+                    };
+                if let Err(error) = client.login(&username, password.as_str()).await {
+                    if let Some(certificate) = client.take_untrusted_certificate() {
+                        return LoginOutcome::Certificate(Box::new(certificate));
+                    }
+                    return LoginOutcome::Result(Box::new(Err(error)));
+                }
+                events.send_app(AppEvent::CredentialsAccepted);
+                let teams = match client.teams().await {
+                    Ok(teams) => teams,
+                    Err(error) => return LoginOutcome::Result(Box::new(Err(error))),
+                };
+                let direct_channels = match client.direct_channels().await {
+                    Ok(channels) => channels,
+                    Err(error) => return LoginOutcome::Result(Box::new(Err(error))),
+                };
+                LoginOutcome::Result(Box::new(Ok(LoginData {
                     api: client,
                     teams,
                     direct_channels,
-                })
+                })))
             }
             .await;
-            events.send(UiEvent::LoggedIn { generation, result });
+            match outcome {
+                LoginOutcome::Result(result) => {
+                    events.send(UiEvent::LoggedIn {
+                        generation,
+                        result: *result,
+                    });
+                }
+                LoginOutcome::Certificate(certificate) => {
+                    events.send_app(AppEvent::UntrustedCertificate(*certificate));
+                }
+            }
         });
     }
 
@@ -1177,6 +1208,7 @@ impl App {
         self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
         self.cancel_task(TaskKind::UnreadWindow);
         self.overlays.delete_post = None;
+        self.overlays.untrusted_certificate = None;
         self.requests.delete_post = self.requests.delete_post.wrapping_add(1);
         self.pending_menu_action = None;
         self.pending_permalink = None;
@@ -1218,6 +1250,10 @@ impl App {
             }
             super::SessionEnd::SignedOut => {
                 self.state.set_status("Signed out of Mattermost");
+            }
+            super::SessionEnd::CertificateRejected => {
+                self.state
+                    .set_error_status("The server certificate was not accepted");
             }
             super::SessionEnd::Exit => {}
         }

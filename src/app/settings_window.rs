@@ -1,3 +1,4 @@
+use crate::certificates::format_timestamp;
 #[cfg(not(target_os = "macos"))]
 use crate::settings::TrayIconTheme;
 use crate::settings::{MAX_FONT_SIZE, MIN_FONT_SIZE, SendShortcut, Theme};
@@ -27,6 +28,8 @@ impl App {
         let mut notifications_show_preview = self.settings.notifications_show_preview;
         let mut notifications_sound = self.settings.notifications_sound;
         let mut notifications_attention = self.settings.notifications_attention;
+        let trusted_certificates = self.settings.trusted_certificates.clone();
+        let mut remove_trusted_certificate = None;
         let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 420.0);
         let modal = egui::Modal::new(egui::Id::unique("settings-modal")).show(ctx, |ui| {
             ui.set_min_width(width);
@@ -124,6 +127,37 @@ impl App {
                 ui.checkbox(&mut notifications_attention, attention_label);
             });
             ui.add_space(10.0);
+            ui.label("Trusted certificates");
+            if trusted_certificates.is_empty() {
+                ui.small("No server certificates have been accepted.");
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        for (index, certificate) in trusted_certificates.iter().enumerate() {
+                            ui.group(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(egui::RichText::new(&certificate.origin).strong());
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(certificate.formatted_fingerprint())
+                                            .monospace()
+                                            .small(),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.small(format!(
+                                    "Valid until {}",
+                                    format_timestamp(certificate.not_after)
+                                ));
+                                if ui.button("Forget").clicked() {
+                                    remove_trusted_certificate = Some(index);
+                                }
+                            });
+                        }
+                    });
+            }
+            ui.add_space(10.0);
             ui.label("Font size");
             ui.horizontal(|ui| {
                 if ui
@@ -185,6 +219,12 @@ impl App {
         }
         if notifications_attention != self.settings.notifications_attention {
             self.set_notifications_attention(notifications_attention);
+        }
+        if let Some(index) = remove_trusted_certificate
+            && index < self.settings.trusted_certificates.len()
+        {
+            self.settings.trusted_certificates.remove(index);
+            self.persist_settings();
         }
     }
 }

@@ -203,7 +203,7 @@ impl App {
 
     pub(super) fn show_login(&mut self, ui: &mut egui::Ui) {
         let mut login = false;
-        let editing = !self.state.is_busy();
+        let editing = !self.state.is_busy() && self.overlays.untrusted_certificate.is_none();
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(60.0);

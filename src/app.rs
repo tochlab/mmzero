@@ -28,6 +28,7 @@ mod reaction_picker;
 mod realtime;
 mod session;
 mod settings_window;
+mod trusted_certificate;
 
 use chat::ThreadMenu;
 use chrome::{apply_font_size, apply_theme, install_navigation_fonts, install_ui_icon_font};
@@ -48,6 +49,7 @@ pub(super) const MAX_EVENTS_PER_FRAME: usize = 512;
 pub(super) enum SessionEnd {
     Expired,
     SignedOut,
+    CertificateRejected,
     Exit,
 }
 
@@ -77,6 +79,7 @@ struct Overlays {
     navigation_menu: Option<NavigationMenu>,
     create_chat: Option<CreateChat>,
     delete_post: Option<delete_post::DeletePost>,
+    untrusted_certificate: Option<crate::certificates::UntrustedCertificate>,
     emoji_picker: Option<reaction_picker::EmojiPicker>,
     settings_open: bool,
     about_open: bool,
@@ -301,6 +304,7 @@ impl App {
     pub(super) fn has_modal(&self) -> bool {
         self.overlays.create_chat.is_some()
             || self.overlays.delete_post.is_some()
+            || self.overlays.untrusted_certificate.is_some()
             || self.overlays.emoji_picker.is_some()
             || self.overlays.settings_open
             || self.overlays.about_open
@@ -378,6 +382,7 @@ impl App {
         );
         self.drain_events();
         self.settle_tasks();
+        self.poll_untrusted_certificate();
         self.run_pending_permalink();
         self.run_pending_thread_focus();
         self.run_pending_unread_scroll();
@@ -440,6 +445,7 @@ impl App {
             self.show_login(ui);
             self.show_settings(&ctx);
             self.show_about(&ctx);
+            self.show_untrusted_certificate_modal(&ctx);
             block_disallowed_open_urls(&ctx);
             return;
         }
@@ -487,6 +493,7 @@ impl App {
         self.show_settings(&ctx);
         self.show_about(&ctx);
         self.show_file_picker(&ctx);
+        self.show_untrusted_certificate_modal(&ctx);
         self.start_queued_image_loads();
         self.request_visible_presence();
         self.request_visible_custom_statuses();

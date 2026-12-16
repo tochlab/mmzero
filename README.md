@@ -45,7 +45,7 @@ Release packages are produced for x86_64 on Linux and Windows and for arm64 on m
 - The About window shows the version and the independence disclaimer, points to the MIT license and the third-party notices shipped with release packages, and states that the window and tray icons are original designs.
 - The window close button hides the app to the system tray; clicking the icon restores the window. When there are unread messages, the icon turns purple. The "Quit" item in the tray context menu exits the app.
 - Cancellation of stale requests when switching teams, channels, and threads; local history is bounded.
-- Network, authorization, and API errors are shown explicitly; when the session expires, the client returns to the sign-in form and clears session data.
+- Network, authorization, and API errors are shown explicitly; when the session expires, the client returns to the sign-in form and clears session data. A server certificate that is not issued by a system-trusted CA but has a valid name and date is shown for explicit acceptance before the password is sent; the decision is remembered per server and can be removed in Settings.
 - The password and session token are stored only in process memory and are not written to files or logs. They are wiped on sign-out and on a successful sign-in (best-effort: the UI text editor's undo buffer may retain copies until overwritten).
 - On explicit sign-out from Mattermost and on app exit, the client attempts to terminate the server-side Mattermost session (`POST /users/logout`); the request is given a short timeout so it does not delay shutdown. Hiding the window to the tray does not end the session.
 
@@ -157,7 +157,9 @@ Attachments are saved to `~/Downloads` (on Windows — `%USERPROFILE%\Downloads`
 
 ## TLS and proxy
 
-HTTP and WebSocket use the system root certificates. This allows connecting to a self-hosted Mattermost with a corporate CA installed in the OS store. HTTP requests honor the system proxy configuration and the standard `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` environment variables. The WebSocket connection does not use a proxy and is established directly, so the server must be reachable without a proxy.
+HTTP and WebSocket use the system root certificates. This allows connecting to a self-hosted Mattermost with a corporate CA installed in the OS store. If the server presents a certificate whose issuer is not trusted by the system, mmzero shows its subject, issuer, validity, and SHA-256 fingerprint and lets the user accept or reject it before sending credentials. Certificates with a wrong hostname, an expired or not-yet-valid date, or a broken encoding are rejected without an acceptance option. Accepting stores the certificate fingerprint for that exact origin in `[TLS] TrustedCertificates` in the settings file and retries the sign-in; a later certificate change, including one noticed during a running session, asks again and shows the previous fingerprint. Rejecting a certificate leaves the sign-in form without connecting, or ends the running session locally without contacting the server, clears session data, and returns to the sign-in form. The list of accepted certificates can be reviewed and cleared with `Forget` in Settings.
+
+HTTP requests honor the system proxy configuration and the standard `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` environment variables. The WebSocket connection does not use a proxy and is established directly, so the server must be reachable without a proxy.
 
 ## Limitations
 
