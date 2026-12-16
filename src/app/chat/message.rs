@@ -143,12 +143,16 @@ fn message_card_view(
                         context_links = markdown.render(ui, &post.message, custom_emoji);
                         for attachment in &post.props.attachments {
                             ui.add_space(4.0);
-                            context_links.extend(message_attachment_card(
-                                ui,
-                                attachment,
-                                markdown,
-                                custom_emoji,
-                            ));
+                            for link in
+                                message_attachment_card(ui, attachment, markdown, custom_emoji)
+                            {
+                                if context_links.len() >= 32 {
+                                    break;
+                                }
+                                if !context_links.contains(&link) {
+                                    context_links.push(link);
+                                }
+                            }
                         }
                         let mut image_index = 0usize;
                         for file in &post.metadata.files {

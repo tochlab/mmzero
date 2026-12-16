@@ -34,7 +34,7 @@ impl ApiClient {
         }
     }
     pub async fn user_avatar_bytes(&self, user_id: &str) -> Result<Option<Vec<u8>>, ApiError> {
-        let url = self.endpoint(&format!("users/{user_id}/image"))?;
+        let url = self.endpoint(&format!("users/{}/image", path_segment(user_id)))?;
         let mut attempt = 0;
         loop {
             let result: Result<Option<Vec<u8>>, ApiError> = async {
@@ -82,7 +82,7 @@ impl ApiClient {
     {
         use tokio::io::AsyncWriteExt as _;
 
-        let url = self.endpoint(&format!("files/{file_id}"))?;
+        let url = self.endpoint(&format!("files/{}", path_segment(file_id)))?;
         let _permit = self.acquire_transfer_permit().await?;
         let response = self.authorized(self.http.get(url))?.send().await?;
         let mut response = checked(response).await?;

@@ -375,10 +375,11 @@ fn composer_row_content(ui: &mut egui::Ui, row: ComposerRow<'_>) -> ComposerOutc
                     && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
                 let down = !matching.is_empty()
                     && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
-                let enter = !matching.is_empty()
-                    && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                let accept = !matching.is_empty()
+                    && (input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                        || input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
                 let escape = input.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
-                (up, down, enter, escape)
+                (up, down, accept, escape)
             });
             if key.0 && !matching.is_empty() {
                 selected = if selected == 0 {
@@ -741,13 +742,14 @@ fn handle_composer_word_shortcuts(ctx: &egui::Context, id: egui::Id, text: &mut 
 
     use egui::text::{CCursor, CCursorRange};
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-    let char_count = text.chars().count();
+    let initial_count = text.chars().count();
     let mut range = state
         .cursor
         .char_range()
-        .unwrap_or_else(|| CCursorRange::one(CCursor::new(char_count)));
+        .unwrap_or_else(|| CCursorRange::one(CCursor::new(initial_count)));
 
     for shortcut in shortcuts {
+        let char_count = text.chars().count();
         let [start, end] = range.sorted_cursors();
         let low = start.index.0.min(char_count);
         let high = end.index.0.min(char_count);

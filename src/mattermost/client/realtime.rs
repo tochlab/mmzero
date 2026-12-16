@@ -31,18 +31,19 @@ impl ApiClient {
         .map_err(|_| ApiError::WebSocket("timed out connecting to websocket".to_owned()))?
         .map_err(|error| ApiError::WebSocket(error.to_string()))?;
         let mut socket = connection.0;
+        let challenge = Zeroizing::new(
+            serde_json::json!({
+                "seq": 1,
+                "action": "authentication_challenge",
+                "data": { "token": token }
+            })
+            .to_string(),
+        );
         socket
-            .send(WsMessage::Text(
-                serde_json::json!({
-                    "seq": 1,
-                    "action": "authentication_challenge",
-                    "data": { "token": token }
-                })
-                .to_string()
-                .into(),
-            ))
+            .send(WsMessage::Text(challenge.as_str().into()))
             .await
             .map_err(|error| ApiError::WebSocket(error.to_string()))?;
+        drop(challenge);
 
         let deadline = tokio::time::Instant::now() + AUTH_TIMEOUT;
         loop {
@@ -62,7 +63,7 @@ impl ApiClient {
                     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
                         continue;
                     };
-                    if value.get("seq_reply").is_some() {
+                    if value.get("seq_reply").and_then(serde_json::Value::as_i64) == Some(1) {
                         if value
                             .get("status")
                             .and_then(|status| status.as_str())

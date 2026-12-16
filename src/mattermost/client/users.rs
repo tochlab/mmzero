@@ -5,11 +5,12 @@ const MAX_SEARCH_LIMIT: usize = 200;
 
 impl ApiClient {
     pub async fn teams(&self) -> Result<Vec<Team>, ApiError> {
-        let user_id = self.current_user_id()?;
+        let user_id = path_segment(self.current_user_id()?);
         self.get_json(&format!("users/{user_id}/teams"), &[]).await
     }
     pub async fn channels(&self, team_id: &str) -> Result<Vec<Channel>, ApiError> {
-        let user_id = self.current_user_id()?;
+        let user_id = path_segment(self.current_user_id()?);
+        let team_id = path_segment(team_id);
         let mut channels: Vec<Channel> = self
             .get_json(&format!("users/{user_id}/teams/{team_id}/channels"), &[])
             .await?;
@@ -21,7 +22,7 @@ impl ApiClient {
 
         let user_id = self.current_user_id()?;
         let mut channels: Vec<Channel> = self
-            .get_json(&format!("users/{user_id}/channels"), &[])
+            .get_json(&format!("users/{}/channels", path_segment(user_id)), &[])
             .await?;
         channels.retain(|channel| matches!(channel.channel_type.as_str(), "D" | "G"));
 
@@ -38,7 +39,10 @@ impl ApiClient {
         let membership_results =
             stream::iter(group_channel_ids.into_iter().map(|channel_id| async move {
                 let members: Vec<ChannelMember> = self
-                    .get_json(&format!("channels/{channel_id}/members"), &[])
+                    .get_json(
+                        &format!("channels/{}/members", path_segment(&channel_id)),
+                        &[],
+                    )
                     .await?;
                 Ok::<_, ApiError>((channel_id, members))
             }))
@@ -166,10 +170,12 @@ impl ApiClient {
         team_id: &str,
         limit: usize,
     ) -> Result<Vec<MentionUser>, ApiError> {
+        const MAX_SEARCH_TOKENS: usize = 4;
         let tokens = term
             .split_whitespace()
             .map(|token| token.trim_start_matches('@'))
             .filter(|token| !token.is_empty())
+            .take(MAX_SEARCH_TOKENS)
             .collect::<Vec<_>>();
         if tokens.is_empty() {
             return Ok(Vec::new());
@@ -204,7 +210,7 @@ impl ApiClient {
                 let per_page_text = MEMBERS_PAGE_SIZE.to_string();
                 let members: Vec<ChannelMember> = self
                     .get_json(
-                        &format!("channels/{channel_id}/members"),
+                        &format!("channels/{}/members", path_segment(channel_id)),
                         &[
                             ("page", page_text.as_str()),
                             ("per_page", per_page_text.as_str()),
@@ -321,6 +327,7 @@ impl ApiClient {
     }
 
     pub async fn user_profile(&self, user_id: &str) -> Result<UserProfile, ApiError> {
+        let user_id = path_segment(user_id);
         let profile_path = format!("users/{user_id}");
         let status_path = format!("users/{user_id}/status");
         let (profile, status) = tokio::join!(

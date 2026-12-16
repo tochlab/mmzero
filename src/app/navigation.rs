@@ -331,6 +331,19 @@ impl App {
                     if search_response.changed() {
                         self.highlighted_conversation = None;
                     }
+                    if search_response.has_focus()
+                        && ui::keyboard_available(ui)
+                        && ui.ctx().input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                        })
+                    {
+                        if !self.navigation_search.is_empty() {
+                            self.navigation_search.clear();
+                            self.highlighted_conversation = None;
+                        } else {
+                            search_response.surrender_focus();
+                        }
+                    }
                     if self.focus_search {
                         self.focus_search = false;
                         search_response.request_focus();

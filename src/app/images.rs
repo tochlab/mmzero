@@ -14,6 +14,7 @@ const ZOOM_STEP: f32 = 1.25;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 8.0;
 const WHEEL_ZOOM_RATE: f32 = 0.004;
+const MAX_VIEWER_ORIGINALS: usize = 3;
 
 pub(super) enum OriginalEntry {
     Loading,
@@ -94,6 +95,30 @@ impl App {
                             viewer
                                 .originals
                                 .insert(key.file_id.clone(), OriginalEntry::Ready(texture));
+                            let current_id = viewer
+                                .files
+                                .get(viewer.index)
+                                .map(|file| file.id.as_str())
+                                .unwrap_or("");
+                            let ready_count = viewer
+                                .originals
+                                .values()
+                                .filter(|entry| matches!(entry, OriginalEntry::Ready(_)))
+                                .count();
+                            if ready_count > MAX_VIEWER_ORIGINALS {
+                                let evict = viewer
+                                    .originals
+                                    .iter()
+                                    .find(|(id, entry)| {
+                                        matches!(entry, OriginalEntry::Ready(_))
+                                            && id.as_str() != key.file_id
+                                            && id.as_str() != current_id
+                                    })
+                                    .map(|(id, _)| id.clone());
+                                if let Some(evict) = evict {
+                                    viewer.originals.remove(&evict);
+                                }
+                            }
                         }
                     }
                     self.images.forget(&key);
@@ -241,6 +266,7 @@ impl App {
         let screen = ctx.content_rect();
         let mut close = false;
         let mut download = None;
+        let mut copy = None;
         let mut navigate = 0i64;
         {
             let images = &mut self.images;
@@ -251,6 +277,24 @@ impl App {
             let total = viewer.files.len();
             let current = viewer.index;
             let current_id = viewer.files[current].id.clone();
+
+            ctx.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::NONE, egui::Key::Plus)
+                    || input.consume_key(egui::Modifiers::NONE, egui::Key::Equals)
+                    || input.consume_key(egui::Modifiers::SHIFT, egui::Key::Equals)
+                {
+                    let (zoom, pan) = zoom_about_center(viewer.zoom, viewer.pan, ZOOM_STEP);
+                    viewer.zoom = zoom;
+                    viewer.pan = pan;
+                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::Minus) {
+                    let (zoom, pan) = zoom_about_center(viewer.zoom, viewer.pan, 1.0 / ZOOM_STEP);
+                    viewer.zoom = zoom;
+                    viewer.pan = pan;
+                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::Num0) {
+                    viewer.zoom = 1.0;
+                    viewer.pan = egui::Vec2::ZERO;
+                }
+            });
 
             let original_needs_retry =
                 matches!(
@@ -291,6 +335,13 @@ impl App {
                                 .clicked()
                             {
                                 download = Some(viewer.files[current].clone());
+                            }
+                            if ui
+                                .button("Copy")
+                                .on_hover_text("Copy the original image to the clipboard")
+                                .clicked()
+                            {
+                                copy = Some(viewer.files[current].clone());
                             }
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
@@ -378,9 +429,21 @@ impl App {
                             .horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 ui.add_space(side);
-                                ui.allocate_exact_size(layout.viewport, egui::Sense::drag())
+                                ui.allocate_exact_size(
+                                    layout.viewport,
+                                    egui::Sense::click_and_drag(),
+                                )
                             })
                             .inner;
+                        if response.double_clicked() {
+                            if (viewer.zoom - 1.0).abs() > 0.01 {
+                                viewer.zoom = 1.0;
+                                viewer.pan = egui::Vec2::ZERO;
+                            } else {
+                                viewer.zoom = 2.0;
+                                viewer.pan = egui::Vec2::ZERO;
+                            }
+                        }
                         let drag = response.drag_delta();
                         if drag != egui::Vec2::ZERO {
                             viewer.pan = clamp_pan(viewer.pan + drag, layout.size, layout.viewport);
@@ -423,6 +486,9 @@ impl App {
         }
         if let Some(file) = download {
             self.start_download(file);
+        }
+        if let Some(file) = copy {
+            self.start_copy_image(file);
         }
     }
 }

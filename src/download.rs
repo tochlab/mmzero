@@ -158,9 +158,19 @@ fn attachment_file_name(file: &FileAttachment) -> String {
     }
 }
 
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 pub fn sanitize_file_name(name: &str) -> String {
     let mut cleaned = String::with_capacity(name.len());
     for ch in name.trim().chars() {
+        if is_bidi_control(ch) {
+            continue;
+        }
         let ch = match ch {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             ch if ch.is_control() => '_',
@@ -234,7 +244,7 @@ fn is_reserved_windows_name(name: &str) -> bool {
         return true;
     }
     let bytes = stem.as_bytes();
-    bytes.len() == 4 && matches!(&bytes[..3], b"COM" | b"LPT") && matches!(bytes[3], b'1'..=b'9')
+    bytes.len() == 4 && matches!(&bytes[..3], b"COM" | b"LPT") && bytes[3].is_ascii_digit()
 }
 
 #[cfg(test)]
@@ -263,9 +273,20 @@ mod tests {
     }
 
     #[test]
+    fn strips_bidi_override_characters() {
+        assert_eq!(
+            sanitize_file_name("invoice\u{202E}gpj.exe"),
+            "invoicegpj.exe"
+        );
+        assert_eq!(sanitize_file_name("\u{202E}\u{2066}"), "file");
+    }
+
+    #[test]
     fn escapes_windows_device_names() {
         assert_eq!(sanitize_file_name("CON"), "_CON");
+        assert_eq!(sanitize_file_name("com0"), "_com0");
         assert_eq!(sanitize_file_name("com1.txt"), "_com1.txt");
+        assert_eq!(sanitize_file_name("lpt0.pdf"), "_lpt0.pdf");
         assert_eq!(sanitize_file_name("console.txt"), "console.txt");
     }
 

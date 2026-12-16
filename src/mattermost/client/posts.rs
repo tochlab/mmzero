@@ -8,8 +8,11 @@ impl ApiClient {
         channel_id: &str,
         query: &[(&str, &str)],
     ) -> Result<PostList, ApiError> {
-        self.get_json(&format!("channels/{channel_id}/posts"), query)
-            .await
+        self.get_json(
+            &format!("channels/{}/posts", path_segment(channel_id)),
+            query,
+        )
+        .await
     }
 
     fn root_posts(posts: PostList) -> Vec<Post> {
@@ -49,7 +52,11 @@ impl ApiClient {
         let after = UNREAD_WINDOW_AFTER.to_string();
         let posts: PostList = self
             .get_json(
-                &format!("users/{user_id}/channels/{channel_id}/posts/unread"),
+                &format!(
+                    "users/{}/channels/{}/posts/unread",
+                    path_segment(user_id),
+                    path_segment(channel_id)
+                ),
                 &[
                     ("limit_before", before.as_str()),
                     ("limit_after", after.as_str()),
@@ -63,12 +70,17 @@ impl ApiClient {
     }
     pub async fn pinned_posts(&self, channel_id: &str) -> Result<Vec<Post>, ApiError> {
         let posts: PostList = self
-            .get_json(&format!("channels/{channel_id}/pinned"), &[])
+            .get_json(
+                &format!("channels/{}/pinned", path_segment(channel_id)),
+                &[],
+            )
             .await?;
         self.hydrate_posts(posts.ordered_posts()).await
     }
     pub async fn post(&self, post_id: &str) -> Result<Post, ApiError> {
-        let post: Post = self.get_json(&format!("posts/{post_id}"), &[]).await?;
+        let post: Post = self
+            .get_json(&format!("posts/{}", path_segment(post_id)), &[])
+            .await?;
         self.hydrate_posts(vec![post])
             .await?
             .pop()
@@ -110,30 +122,27 @@ impl ApiClient {
         }
 
         let post: Post = self
-            .put_json(&format!("posts/{post_id}/patch"), &PostPatch { message })
+            .put_json(
+                &format!("posts/{}/patch", path_segment(post_id)),
+                &PostPatch { message },
+            )
             .await?;
         self.hydrate_post(post).await
     }
     pub async fn delete_post(&self, post_id: &str) -> Result<(), ApiError> {
+        let path = format!("posts/{}", path_segment(post_id));
         self.send_request(&|client| {
-            client.authorized(
-                client
-                    .http
-                    .delete(client.endpoint(&format!("posts/{post_id}"))?),
-            )
+            client.authorized_json(client.http.delete(client.endpoint(&path)?))
         })
         .await?;
         Ok(())
     }
     pub async fn set_post_pinned(&self, post_id: &str, pinned: bool) -> Result<(), ApiError> {
         let action = if pinned { "pin" } else { "unpin" };
+        let path = format!("posts/{}/{action}", path_segment(post_id));
         self.send_request(&|client| {
             Ok(client
-                .authorized_json(
-                    client
-                        .http
-                        .post(client.endpoint(&format!("posts/{post_id}/{action}"))?),
-                )?
+                .authorized_json(client.http.post(client.endpoint(&path)?))?
                 .json(&serde_json::json!({})))
         })
         .await?;
@@ -176,7 +185,7 @@ impl ApiClient {
             .map(|(key, value)| (*key, value.as_str()))
             .collect::<Vec<_>>();
         let posts: PostList = self
-            .get_json(&format!("posts/{post_id}/thread"), &query)
+            .get_json(&format!("posts/{}/thread", path_segment(post_id)), &query)
             .await?;
         let posts = self.hydrate_posts(posts.ordered_posts()).await?;
         Ok(thread_page(posts, post_id))
@@ -193,7 +202,7 @@ impl ApiClient {
             .map(|(key, value)| (*key, value.as_str()))
             .collect::<Vec<_>>();
         let posts: PostList = self
-            .get_json(&format!("posts/{root_id}/thread"), &query)
+            .get_json(&format!("posts/{}/thread", path_segment(root_id)), &query)
             .await?;
         let posts = self.hydrate_posts(posts.ordered_posts()).await?;
         Ok(thread_page(posts, root_id))
@@ -203,7 +212,7 @@ impl ApiClient {
             .await
     }
     pub async fn post_file_infos(&self, post_id: &str) -> Result<Vec<FileAttachment>, ApiError> {
-        self.get_json(&format!("posts/{post_id}/files/info"), &[])
+        self.get_json(&format!("posts/{}/files/info", path_segment(post_id)), &[])
             .await
     }
     pub(super) async fn prepare_posts<'a>(

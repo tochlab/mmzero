@@ -158,11 +158,21 @@ impl App {
                 events.send_app(AppEvent::CredentialsAccepted);
                 let teams = match client.teams().await {
                     Ok(teams) => teams,
-                    Err(error) => return LoginOutcome::Result(Box::new(Err(error))),
+                    Err(error) => {
+                        if let Some(certificate) = client.take_untrusted_certificate() {
+                            return LoginOutcome::Certificate(Box::new(certificate));
+                        }
+                        return LoginOutcome::Result(Box::new(Err(error)));
+                    }
                 };
                 let direct_channels = match client.direct_channels().await {
                     Ok(channels) => channels,
-                    Err(error) => return LoginOutcome::Result(Box::new(Err(error))),
+                    Err(error) => {
+                        if let Some(certificate) = client.take_untrusted_certificate() {
+                            return LoginOutcome::Certificate(Box::new(certificate));
+                        }
+                        return LoginOutcome::Result(Box::new(Err(error)));
+                    }
                 };
                 LoginOutcome::Result(Box::new(Ok(LoginData {
                     api: client,

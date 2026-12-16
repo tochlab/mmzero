@@ -79,6 +79,13 @@ impl ClientTls {
         *lock_unpoisoned(&self.pin) = Some(certificate.clone());
         true
     }
+
+    pub(super) fn clear_trusted_certificate(&self, origin: &str) -> bool {
+        if origin != self.origin {
+            return false;
+        }
+        lock_unpoisoned(&self.pin).take().is_some()
+    }
 }
 
 #[allow(deprecated)]
@@ -318,6 +325,11 @@ nGR81LtDbw==
         *lock_unpoisoned(&changed.previous) = Some(trusted.clone());
         assert!(verify(&changed, "chat.example.org", NOW).is_ok());
         assert!(lock_unpoisoned(&changed.captured).is_none());
+
+        let tls = ClientTls::new("https://chat.example.org", Some(&trusted)).unwrap();
+        assert!(!tls.clear_trusted_certificate("https://other.example.org"));
+        assert!(tls.clear_trusted_certificate("https://chat.example.org"));
+        assert!(!tls.clear_trusted_certificate("https://chat.example.org"));
     }
 
     #[test]

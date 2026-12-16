@@ -14,7 +14,14 @@ impl ApiClient {
             .map(|(key, value)| (*key, value.as_str()))
             .collect::<Vec<_>>();
         let response: ThreadsResponse = self
-            .get_json(&format!("users/{user_id}/teams/{team_id}/threads"), &query)
+            .get_json(
+                &format!(
+                    "users/{}/teams/{}/threads",
+                    path_segment(user_id),
+                    path_segment(team_id)
+                ),
+                &query,
+            )
             .await?;
 
         let mut threads = response.threads;

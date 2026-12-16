@@ -17,6 +17,7 @@ const REALTIME_STABLE_CONNECTION: Duration = Duration::from_secs(30);
 
 const WEBSOCKET_READ_TIMEOUT: Duration = Duration::from_secs(90);
 const HYDRATION_PARALLELISM: usize = 4;
+const MAX_PENDING_HYDRATIONS: usize = 64;
 
 impl App {
     pub(super) fn start_realtime(&mut self) {
@@ -28,6 +29,7 @@ impl App {
         self.realtime_stop = stop_tx;
         let events = self.sender();
         let hydration = Arc::new(Semaphore::new(HYDRATION_PARALLELISM));
+        let hydration_queue = Arc::new(Semaphore::new(MAX_PENDING_HYDRATIONS));
         self.spawn_task(TaskKind::Realtime, async move {
             let mut had_connection = false;
             let mut reconnect_delay = Duration::from_secs(1);
@@ -93,6 +95,7 @@ impl App {
                                     api.clone(),
                                     events.clone(),
                                     hydration.clone(),
+                                    hydration_queue.clone(),
                                     stop_rx.clone(),
                                     post,
                                     false,
@@ -103,6 +106,7 @@ impl App {
                                     api.clone(),
                                     events.clone(),
                                     hydration.clone(),
+                                    hydration_queue.clone(),
                                     stop_rx.clone(),
                                     post,
                                     true,
@@ -197,11 +201,20 @@ fn hydrate_post(
     api: ApiClient,
     events: EventSender,
     hydration: Arc<Semaphore>,
+    queue: Arc<Semaphore>,
     mut stop: tokio::sync::watch::Receiver<bool>,
     mut post: Post,
     edited: bool,
 ) {
+    let Ok(queue_permit) = queue.try_acquire_owned() else {
+        if post.username.is_empty() {
+            post.username = crate::mattermost::UNKNOWN_USER.into();
+        }
+        events.send(UiEvent::WebSocketPost { post, edited });
+        return;
+    };
     tokio::spawn(async move {
+        let _queue_permit = queue_permit;
         if *stop.borrow() {
             return;
         }
