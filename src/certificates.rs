@@ -112,7 +112,9 @@ pub fn format_fingerprint_hex(fingerprint: &str) -> String {
         return fingerprint.to_owned();
     }
     bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let pair = std::str::from_utf8(pair).unwrap_or_default();
             pair.to_ascii_uppercase()
@@ -400,8 +402,10 @@ fn decode_directory_string(tag: u8, bytes: &[u8]) -> Option<String> {
                 return None;
             }
             let units = bytes
-                .chunks_exact(2)
-                .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]));
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|chunk| u16::from_be_bytes(*chunk));
             char::decode_utf16(units)
                 .collect::<Result<String, _>>()
                 .ok()
@@ -411,8 +415,8 @@ fn decode_directory_string(tag: u8, bytes: &[u8]) -> Option<String> {
                 return None;
             }
             let mut output = String::new();
-            for chunk in bytes.chunks_exact(4) {
-                let value = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            for chunk in bytes.as_chunks::<4>().0 {
+                let value = u32::from_be_bytes(*chunk);
                 output.push(char::from_u32(value)?);
             }
             Some(output)
