@@ -741,9 +741,11 @@ impl App {
     }
 
     fn pick_attachments(&mut self, composer_key: String) {
+        let existing_count = self.attachments.get(&composer_key).map_or(0, Vec::len);
         self.attachment_picker = Some(super::FilePicker::new(
             self.state.login_generation,
             composer_key,
+            existing_count,
         ));
     }
 

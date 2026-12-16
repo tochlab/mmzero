@@ -29,7 +29,7 @@ impl ApiClient {
         channel_id: &str,
         previous_channel_id: Option<&str>,
     ) -> Result<(), ApiError> {
-        let user_id = self.current_user_id()?;
+        let user_id = path_segment(self.current_user_id()?);
         self.send_request(&|client| {
             let path = format!("channels/members/{user_id}/view");
             Ok(client
@@ -43,7 +43,8 @@ impl ApiClient {
         Ok(())
     }
     pub async fn set_channel_muted(&self, channel_id: &str, muted: bool) -> Result<(), ApiError> {
-        let user_id = self.current_user_id()?;
+        let user_id = path_segment(self.current_user_id()?);
+        let channel_id = path_segment(channel_id);
         let path = format!("channels/{channel_id}/members/{user_id}/notify_props");
         self.send_request(&|client| {
             Ok(client
@@ -90,7 +91,11 @@ impl ApiClient {
             let client = client.clone();
             let current_user_id = current_user_id.clone();
             async move {
-                let path = format!("users/{current_user_id}/teams/{team_id}/channels/members");
+                let path = format!(
+                    "users/{}/teams/{}/channels/members",
+                    path_segment(&current_user_id),
+                    path_segment(&team_id)
+                );
                 let result = client.get_json::<Vec<ChannelMember>>(&path, &[]).await;
                 (team_id, result)
             }
@@ -158,14 +163,19 @@ impl ApiClient {
         let results = stream::iter(missing.into_iter().map(|(channel_id, user_id)| {
             let client = client.clone();
             async move {
+                let encoded_user = path_segment(&user_id);
+                let encoded_channel = path_segment(&channel_id);
                 let unread: Result<ChannelUnreadResponse, ApiError> = client
                     .get_json(
-                        &format!("users/{user_id}/channels/{channel_id}/unread"),
+                        &format!("users/{encoded_user}/channels/{encoded_channel}/unread"),
                         &[],
                     )
                     .await;
                 let member: Result<ChannelMember, ApiError> = client
-                    .get_json(&format!("channels/{channel_id}/members/{user_id}"), &[])
+                    .get_json(
+                        &format!("channels/{encoded_channel}/members/{encoded_user}"),
+                        &[],
+                    )
                     .await;
                 (channel_id, unread, member)
             }
@@ -314,10 +324,15 @@ impl ApiClient {
             let user_id = user_id.clone();
             let muted_channels = muted_channels.clone();
             async move {
+                let threads_path = format!(
+                    "users/{}/teams/{}/threads",
+                    path_segment(&user_id),
+                    path_segment(&team_id)
+                );
                 if muted_channels.is_empty() {
                     let page = client
                         .get_json::<ThreadsResponse>(
-                            &format!("users/{user_id}/teams/{team_id}/threads"),
+                            &threads_path,
                             &[
                                 ("unread", "true"),
                                 ("totalsOnly", "true"),
@@ -337,9 +352,7 @@ impl ApiClient {
                         .iter()
                         .map(|(key, value)| (*key, value.as_str()))
                         .collect::<Vec<_>>();
-                    let page: ThreadsResponse = client
-                        .get_json(&format!("users/{user_id}/teams/{team_id}/threads"), &query)
-                        .await?;
+                    let page: ThreadsResponse = client.get_json(&threads_path, &query).await?;
                     if page
                         .threads
                         .iter()
@@ -429,14 +442,15 @@ impl ApiClient {
         &self,
         team_id: &str,
     ) -> Result<HashSet<String>, ApiError> {
-        let user_id = self.current_user_id()?;
+        let user_id = path_segment(self.current_user_id()?);
+        let team_id = path_segment(team_id);
         let path = format!("users/{user_id}/teams/{team_id}/channels/categories");
         let response: serde_json::Value = self.get_json(&path, &[]).await?;
         Ok(favorite_channel_ids_from_categories(&response))
     }
 
     async fn legacy_favorite_channel_ids(&self) -> Result<HashSet<String>, ApiError> {
-        let user_id = self.current_user_id()?;
+        let user_id = path_segment(self.current_user_id()?);
         let path = format!("users/{user_id}/preferences/{FAVORITE_CHANNEL_CATEGORY}");
         let preferences: Vec<Preference> = self.get_json(&path, &[]).await?;
         Ok(preferences

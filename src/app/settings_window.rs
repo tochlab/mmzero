@@ -31,152 +31,171 @@ impl App {
         let trusted_certificates = self.settings.trusted_certificates.clone();
         let mut remove_trusted_certificate = None;
         let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 420.0);
+        let max_body_height = (ctx.content_rect().height() - 120.0).max(160.0);
         let modal = egui::Modal::new(egui::Id::unique("settings-modal")).show(ctx, |ui| {
             ui.set_min_width(width);
             ui.set_max_width(width);
             if ui::modal_header(ui, "Settings") {
                 open = false;
             }
-            ui.label("Theme");
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut theme, Theme::Dark, "Dark");
-                ui.radio_value(&mut theme, Theme::Light, "Light");
-            });
-            ui.add_space(10.0);
-            ui.label("Send message with");
-            ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut send_shortcut, SendShortcut::Enter, SendShortcut::Enter.label());
-                ui.radio_value(
-                    &mut send_shortcut,
-                    SendShortcut::CtrlEnter,
-                    SendShortcut::CtrlEnter.label(),
-                );
-                ui.radio_value(
-                    &mut send_shortcut,
-                    SendShortcut::ShiftEnter,
-                    SendShortcut::ShiftEnter.label(),
-                );
-            });
-            ui.add_space(10.0);
-            ui.checkbox(&mut unread_on_top, "Show unread conversations first")
-                .on_hover_text("Keep unread conversations at the top of the list");
-            ui.add_space(10.0);
-            ui.checkbox(&mut hide_join_leave, "Hide join/leave messages")
-                .on_hover_text(
-                    "Hide system messages about members joining, leaving, or being added to or removed from channels and teams",
-                );
-            ui.add_space(10.0);
-            let (tray_section, show_icon_label, close_label) = if cfg!(target_os = "macos") {
-                (
-                    "Menu bar",
-                    "Show menu bar icon",
-                    "Keep mmzero running in the menu bar when the window is closed",
-                )
-            } else {
-                (
-                    "Tray",
-                    "Show tray icon",
-                    "Keep mmzero running in the tray when the window is closed",
-                )
-            };
-            ui.label(tray_section);
-            ui.checkbox(&mut show_tray_icon, show_icon_label)
-                .on_hover_text("Takes effect after restarting mmzero");
-            ui.add_enabled_ui(show_tray_icon, |ui| {
-                ui.checkbox(&mut close_to_tray, close_label);
-                ui.checkbox(&mut launch_minimized, "Launch minimized")
-                    .on_hover_text("Takes effect on the next start");
-            });
-            #[cfg(not(target_os = "macos"))]
-            {
-                ui.add_enabled_ui(show_tray_icon, |ui| {
-                    ui.label("Tray icon color");
+            egui::ScrollArea::vertical()
+                .id_salt("settings-modal-scroll")
+                .max_height(max_body_height)
+                .show(ui, |ui| {
+                    ui.label("Theme");
                     ui.horizontal(|ui| {
+                        ui.radio_value(&mut theme, Theme::Dark, "Dark");
+                        ui.radio_value(&mut theme, Theme::Light, "Light");
+                    });
+                    ui.add_space(10.0);
+                    ui.label("Send message with");
+                    ui.horizontal_wrapped(|ui| {
                         ui.radio_value(
-                            &mut tray_icon_theme,
-                            TrayIconTheme::System,
-                            TrayIconTheme::System.label(),
+                            &mut send_shortcut,
+                            SendShortcut::Enter,
+                            SendShortcut::Enter.label(),
                         );
                         ui.radio_value(
-                            &mut tray_icon_theme,
-                            TrayIconTheme::Light,
-                            TrayIconTheme::Light.label(),
+                            &mut send_shortcut,
+                            SendShortcut::CtrlEnter,
+                            SendShortcut::CtrlEnter.label(),
                         );
                         ui.radio_value(
-                            &mut tray_icon_theme,
-                            TrayIconTheme::Dark,
-                            TrayIconTheme::Dark.label(),
+                            &mut send_shortcut,
+                            SendShortcut::ShiftEnter,
+                            SendShortcut::ShiftEnter.label(),
                         );
                     });
-                });
-            }
-            ui.add_space(10.0);
-            ui.label("Notifications");
-            ui.checkbox(&mut notifications_enabled, "Enable desktop notifications");
-            ui.add_enabled_ui(notifications_enabled, |ui| {
-                ui.checkbox(
-                    &mut notifications_show_preview,
-                    "Show message text in notifications",
-                );
-                ui.checkbox(&mut notifications_sound, "Play a sound");
-                let attention_label = if cfg!(target_os = "macos") {
-                    "Bounce the Dock icon"
-                } else {
-                    "Flash the taskbar icon"
-                };
-                ui.checkbox(&mut notifications_attention, attention_label);
-            });
-            ui.add_space(10.0);
-            ui.label("Trusted certificates");
-            if trusted_certificates.is_empty() {
-                ui.small("No server certificates have been accepted.");
-            } else {
-                egui::ScrollArea::vertical()
-                    .max_height(180.0)
-                    .show(ui, |ui| {
-                        for (index, certificate) in trusted_certificates.iter().enumerate() {
-                            ui.group(|ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(egui::RichText::new(&certificate.origin).strong());
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(certificate.formatted_fingerprint())
-                                            .monospace()
-                                            .small(),
-                                    )
-                                    .wrap(),
+                    ui.add_space(10.0);
+                    ui.checkbox(&mut unread_on_top, "Show unread conversations first")
+                        .on_hover_text("Keep unread conversations at the top of the list");
+                    ui.add_space(10.0);
+                    ui.checkbox(&mut hide_join_leave, "Hide join/leave messages")
+                        .on_hover_text(
+                            "Hide system messages about members joining, leaving, or being added to or removed from channels and teams",
+                        );
+                    ui.add_space(10.0);
+                    let (tray_section, show_icon_label, close_label) = if cfg!(target_os = "macos")
+                    {
+                        (
+                            "Menu bar",
+                            "Show menu bar icon",
+                            "Keep mmzero running in the menu bar when the window is closed",
+                        )
+                    } else {
+                        (
+                            "Tray",
+                            "Show tray icon",
+                            "Keep mmzero running in the tray when the window is closed",
+                        )
+                    };
+                    ui.label(tray_section);
+                    ui.checkbox(&mut show_tray_icon, show_icon_label)
+                        .on_hover_text("Takes effect after restarting mmzero");
+                    ui.add_enabled_ui(show_tray_icon, |ui| {
+                        ui.checkbox(&mut close_to_tray, close_label);
+                        ui.checkbox(&mut launch_minimized, "Launch minimized")
+                            .on_hover_text("Takes effect on the next start");
+                    });
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        ui.add_enabled_ui(show_tray_icon, |ui| {
+                            ui.label("Tray icon color");
+                            ui.horizontal(|ui| {
+                                ui.radio_value(
+                                    &mut tray_icon_theme,
+                                    TrayIconTheme::System,
+                                    TrayIconTheme::System.label(),
                                 );
-                                ui.small(format!(
-                                    "Valid until {}",
-                                    format_timestamp(certificate.not_after)
-                                ));
-                                if ui.button("Forget").clicked() {
-                                    remove_trusted_certificate = Some(index);
+                                ui.radio_value(
+                                    &mut tray_icon_theme,
+                                    TrayIconTheme::Light,
+                                    TrayIconTheme::Light.label(),
+                                );
+                                ui.radio_value(
+                                    &mut tray_icon_theme,
+                                    TrayIconTheme::Dark,
+                                    TrayIconTheme::Dark.label(),
+                                );
+                            });
+                        });
+                    }
+                    ui.add_space(10.0);
+                    ui.label("Notifications");
+                    ui.checkbox(&mut notifications_enabled, "Enable desktop notifications");
+                    ui.add_enabled_ui(notifications_enabled, |ui| {
+                        ui.checkbox(
+                            &mut notifications_show_preview,
+                            "Show message text in notifications",
+                        );
+                        ui.checkbox(&mut notifications_sound, "Play a sound");
+                        let attention_label = if cfg!(target_os = "macos") {
+                            "Bounce the Dock icon"
+                        } else {
+                            "Flash the taskbar icon"
+                        };
+                        ui.checkbox(&mut notifications_attention, attention_label);
+                    });
+                    ui.add_space(10.0);
+                    ui.label("Trusted certificates");
+                    if trusted_certificates.is_empty() {
+                        ui.small("No server certificates have been accepted.");
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("settings-trusted-certificates-scroll")
+                            .max_height(180.0)
+                            .show(ui, |ui| {
+                                for (index, certificate) in trusted_certificates.iter().enumerate()
+                                {
+                                    ui.group(|ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            egui::RichText::new(&certificate.origin).strong(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(
+                                                    certificate.formatted_fingerprint(),
+                                                )
+                                                .monospace()
+                                                .small(),
+                                            )
+                                            .wrap(),
+                                        );
+                                        ui.small(format!(
+                                            "Valid until {}",
+                                            format_timestamp(certificate.not_after)
+                                        ));
+                                        if ui.button("Forget").clicked() {
+                                            remove_trusted_certificate = Some(index);
+                                        }
+                                    });
                                 }
                             });
+                    }
+                    ui.add_space(10.0);
+                    ui.label("Font size");
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(font_size > MIN_FONT_SIZE, egui::Button::new("−"))
+                            .clicked()
+                        {
+                            font_size = (font_size - 1.0).max(MIN_FONT_SIZE);
+                        }
+                        ui.add_sized(
+                            [36.0, ui.spacing().interact_size.y],
+                            egui::Label::new(
+                                egui::RichText::new(format!("{:.0}", font_size)).strong(),
+                            ),
+                        );
+                        if ui
+                            .add_enabled(font_size < MAX_FONT_SIZE, egui::Button::new("+"))
+                            .clicked()
+                        {
+                            font_size = (font_size + 1.0).min(MAX_FONT_SIZE);
                         }
                     });
-            }
-            ui.add_space(10.0);
-            ui.label("Font size");
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(font_size > MIN_FONT_SIZE, egui::Button::new("−"))
-                    .clicked()
-                {
-                    font_size = (font_size - 1.0).max(MIN_FONT_SIZE);
-                }
-                ui.add_sized(
-                    [36.0, ui.spacing().interact_size.y],
-                    egui::Label::new(egui::RichText::new(format!("{:.0}", font_size)).strong()),
-                );
-                if ui
-                    .add_enabled(font_size < MAX_FONT_SIZE, egui::Button::new("+"))
-                    .clicked()
-                {
-                    font_size = (font_size + 1.0).min(MAX_FONT_SIZE);
-                }
-            });
+                });
         });
         if !open || modal.should_close() {
             self.overlays.settings_open = false;
@@ -223,7 +242,10 @@ impl App {
         if let Some(index) = remove_trusted_certificate
             && index < self.settings.trusted_certificates.len()
         {
-            self.settings.trusted_certificates.remove(index);
+            let removed = self.settings.trusted_certificates.remove(index);
+            if let Some(api) = self.state.api.as_ref() {
+                api.forget_trusted_certificate(&removed.origin);
+            }
             self.persist_settings();
         }
     }

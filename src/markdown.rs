@@ -158,6 +158,7 @@ fn prepare_message(text: &str, custom: &CustomEmojiState) -> PreparedMessage {
     let mut in_code_block = false;
     let mut in_link = 0usize;
     let mut image: Option<ImageState> = None;
+    let mut image_depth = 0usize;
     let mut event_count = 0usize;
     let mut table_cells = 0usize;
     let mut over_limit = false;
@@ -175,9 +176,15 @@ fn prepare_message(text: &str, custom: &CustomEmojiState) -> PreparedMessage {
             let mut finished = false;
             if let Some(state) = image.as_mut() {
                 match event {
+                    Event::Start(Tag::Image { .. }) => image_depth += 1,
                     Event::Text(value) | Event::Code(value) => state.alt.push_str(&value),
                     Event::SoftBreak | Event::HardBreak => state.alt.push(' '),
-                    Event::End(TagEnd::Image) => finished = true,
+                    Event::End(TagEnd::Image) => {
+                        image_depth = image_depth.saturating_sub(1);
+                        if image_depth == 0 {
+                            finished = true;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -196,6 +203,7 @@ fn prepare_message(text: &str, custom: &CustomEmojiState) -> PreparedMessage {
             Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
             Event::End(TagEnd::CodeBlock) => in_code_block = false,
             Event::Start(Tag::Image { dest_url, .. }) => {
+                image_depth = 1;
                 image = Some(ImageState {
                     range,
                     destination: dest_url.to_string(),
@@ -358,7 +366,15 @@ fn emoji_image_uri(name: &str, custom: &CustomEmojiState) -> Option<String> {
     }
     custom
         .get(name)
+        .filter(|emoji| is_safe_custom_emoji_id(emoji.id.as_str()))
         .map(|emoji| format!("{}{}", emoji::CUSTOM_EMOJI_SCHEME, emoji.id.as_str()))
+}
+
+fn is_safe_custom_emoji_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn image_markup(entry: &emoji::EmojiEntry) -> String {
@@ -428,12 +444,28 @@ fn filter_open_url_commands(commands: &mut Vec<egui::OutputCommand>) {
 }
 
 fn apply_edits(text: &str, mut edits: Vec<Edit>) -> String {
+    edits.reverse();
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.start()));
     let mut result = text.to_owned();
+    let mut last_start = text.len();
     for edit in edits {
         match edit {
-            Edit::Insert { at, text } => result.insert_str(at, &text),
-            Edit::Replace { range, text } => result.replace_range(range, &text),
+            Edit::Insert { at, text } => {
+                if at <= last_start && result.is_char_boundary(at) {
+                    result.insert_str(at, &text);
+                    last_start = at;
+                }
+            }
+            Edit::Replace { range, text } => {
+                if range.start <= range.end
+                    && range.end <= last_start
+                    && result.is_char_boundary(range.start)
+                    && result.is_char_boundary(range.end)
+                {
+                    result.replace_range(range.clone(), &text);
+                    last_start = range.start;
+                }
+            }
         }
     }
     result
@@ -1175,6 +1207,29 @@ mod tests {
             .unwrap_or_else(|| panic!("no link text: {texts:?}"));
         assert!((plain_y - link_y).abs() <= 1.5, "{texts:?}");
         assert!((marker_y - image_y).abs() <= 1.0, "{texts:?}");
+    }
+
+    #[test]
+    fn bare_url_before_line_break_stays_a_valid_autolink() {
+        let prepared = prepare("https://example.com\nnext line");
+        assert_eq!(prepared.text, "<https://example.com>  \nnext line");
+        assert_eq!(prepared.links, vec!["https://example.com".to_owned()]);
+    }
+
+    #[test]
+    fn nested_images_do_not_panic_or_corrupt_markdown() {
+        let prepared = prepare("![![x](a.png) ![y](c.png)](https://example.com/outer.png)");
+        assert_eq!(prepared.text, "x y");
+        let with_url = prepare("![![x](a.png) https://example.com/in-alt](b.png)");
+        assert!(with_url.text.contains("x"));
+        assert!(with_url.links.is_empty());
+    }
+
+    #[test]
+    fn custom_shortcodes_reject_unsafe_ids() {
+        let custom = custom_with("bad", "id)[click](javascript:alert(1))");
+        let prepared = prepare_message(":bad:", &custom);
+        assert_eq!(prepared.text, ":bad:");
     }
 
     #[test]

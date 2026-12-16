@@ -182,7 +182,11 @@ impl App {
             return (Some(notice.text.clone()), None, false);
         }
         if let Some(warning) = &self.settings_warning {
-            return (Some(warning.clone()), Some(egui::Color32::YELLOW), false);
+            return (
+                Some(warning.clone()),
+                Some(ui.visuals().warn_fg_color),
+                false,
+            );
         }
         (None, None, false)
     }
@@ -219,13 +223,13 @@ impl App {
                     ui.add_space(8.0);
                 }
                 ui.label("Server address");
-                ui.add_enabled(
+                let url_response = ui.add_enabled(
                     editing,
                     egui::TextEdit::singleline(&mut self.state.server_url)
                         .hint_text("https://chat.example.org"),
                 );
                 ui.label("Username");
-                ui.add_enabled(
+                let username_response = ui.add_enabled(
                     editing,
                     egui::TextEdit::singleline(&mut self.state.username),
                 );
@@ -255,11 +259,23 @@ impl App {
                 {
                     login = true;
                 }
-                if password.lost_focus()
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                    && can_login
-                {
-                    login = true;
+                let enter_pressed = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if enter_pressed {
+                    if password.lost_focus() && can_login {
+                        login = true;
+                    } else if url_response.lost_focus() {
+                        if can_login {
+                            login = true;
+                        } else {
+                            username_response.request_focus();
+                        }
+                    } else if username_response.lost_focus() {
+                        if can_login {
+                            login = true;
+                        } else {
+                            password.request_focus();
+                        }
+                    }
                 }
                 ui.add_space(8.0);
                 ui.small("The password and token are kept in process memory only.");

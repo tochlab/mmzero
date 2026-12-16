@@ -92,6 +92,7 @@ impl FileVariant {
     }
 
     pub(crate) fn path(self, id: &str) -> String {
+        let id = path_segment(id);
         match self {
             Self::Preview => format!("files/{id}/preview"),
             Self::Original => format!("files/{id}"),
@@ -234,6 +235,10 @@ impl ApiClient {
         self.tls.set_trusted_certificate(certificate)
     }
 
+    pub fn forget_trusted_certificate(&self, origin: &str) -> bool {
+        self.tls.clear_trusted_certificate(origin)
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(api_base: Url, timeouts: Timeouts) -> Result<Self, ApiError> {
         Self::from_base(api_base, timeouts)
@@ -276,17 +281,19 @@ impl ApiClient {
             Err(ApiError::Unauthorized) => return Err(ApiError::InvalidCredentials),
             Err(error) => return Err(error),
         };
-        let token = response
-            .headers()
-            .get("Token")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
-            .ok_or(ApiError::Unauthorized)?;
+        let token = Zeroizing::new(
+            response
+                .headers()
+                .get("Token")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+                .ok_or(ApiError::Unauthorized)?,
+        );
         let user = decode::<User>(response).await?;
         if let Some(mut previous) = self.token.take() {
             previous.zeroize();
         }
-        self.token = Some(Zeroizing::new(token));
+        self.token = Some(token);
         let message_name = user.message_author_name();
         let user_id = user.id;
         self.user_id = Some(user_id.clone());
@@ -434,7 +441,8 @@ impl ApiClient {
         request: reqwest::RequestBuilder,
     ) -> Result<reqwest::RequestBuilder, ApiError> {
         let token = self.token.as_ref().ok_or(ApiError::Unauthorized)?;
-        Ok(request.header("Authorization", format!("Bearer {}", token.as_str())))
+        let header = Zeroizing::new(format!("Bearer {}", token.as_str()));
+        Ok(request.header("Authorization", header.as_str()))
     }
 
     fn authorized_json(
@@ -456,9 +464,20 @@ impl ApiClient {
     }
 
     fn endpoint(&self, path: &str) -> Result<Url, ApiError> {
-        self.api_base
+        let url = self
+            .api_base
             .join(path)
-            .map_err(|error| ApiError::InvalidUrl(error.to_string()))
+            .map_err(|error| ApiError::InvalidUrl(error.to_string()))?;
+        if url.origin() != self.api_base.origin()
+            || !url.path().starts_with(self.api_base.path())
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(ApiError::InvalidUrl(
+                "API endpoint escaped the server API base path".to_owned(),
+            ));
+        }
+        Ok(url)
     }
 }
 
@@ -467,7 +486,13 @@ fn has_custom_avatar_etag(value: &str) -> bool {
     !value.is_empty() && value != "0"
 }
 
-fn path_segment(value: &str) -> String {
+pub(crate) fn path_segment(value: &str) -> String {
+    if value == "." {
+        return "%2E".to_owned();
+    }
+    if value == ".." {
+        return "%2E%2E".to_owned();
+    }
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
@@ -506,7 +531,12 @@ pub(crate) fn older_thread_query(
 }
 
 pub(crate) fn thread_following_path(user_id: &str, team_id: &str, thread_id: &str) -> String {
-    format!("users/{user_id}/teams/{team_id}/threads/{thread_id}/following")
+    format!(
+        "users/{}/teams/{}/threads/{}/following",
+        path_segment(user_id),
+        path_segment(team_id),
+        path_segment(thread_id)
+    )
 }
 
 pub(crate) fn thread_read_path(
@@ -516,7 +546,12 @@ pub(crate) fn thread_read_path(
     timestamp: i64,
 ) -> String {
     let read_at = timestamp.saturating_add(1);
-    format!("users/{user_id}/teams/{team_id}/threads/{thread_id}/read/{read_at}")
+    format!(
+        "users/{}/teams/{}/threads/{}/read/{read_at}",
+        path_segment(user_id),
+        path_segment(team_id),
+        path_segment(thread_id)
+    )
 }
 
 pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -659,4 +694,33 @@ fn file_stream(
             Ok::<_, std::io::Error>(Some((buffer, state)))
         },
     )
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn path_segment_encodes_traversal_and_delimiters() {
+        assert_eq!(path_segment("."), "%2E");
+        assert_eq!(path_segment(".."), "%2E%2E");
+        assert_eq!(path_segment("../users/me"), "..%2Fusers%2Fme");
+        assert_eq!(path_segment("id?foo=1#bar"), "id%3Ffoo%3D1%23bar");
+        assert_eq!(path_segment("abc123_-~"), "abc123_-~");
+    }
+
+    #[test]
+    fn endpoint_rejects_paths_escaping_api_base() {
+        let client = ApiClient::new("https://chat.example.org/mattermost").unwrap();
+        assert!(client.endpoint("posts/abc").is_ok());
+        assert!(client.endpoint("../../etc/passwd").is_err());
+        assert!(
+            client
+                .endpoint("https://evil.example/api/v4/posts")
+                .is_err()
+        );
+        assert!(client.endpoint("posts/abc?injected=1").is_err());
+        assert!(client.endpoint("posts/abc#frag").is_err());
+        assert!(client.endpoint(&FileVariant::Preview.path("../me")).is_ok());
+    }
 }

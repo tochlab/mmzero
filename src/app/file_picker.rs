@@ -48,6 +48,7 @@ impl PickerColumns {
 pub(super) struct FilePicker {
     pub(super) generation: u64,
     pub(super) composer_key: String,
+    existing_count: usize,
     current_dir: PathBuf,
     entries: Vec<PickerEntry>,
     selected: Vec<PathBuf>,
@@ -57,11 +58,12 @@ pub(super) struct FilePicker {
 }
 
 impl FilePicker {
-    pub(super) fn new(generation: u64, composer_key: String) -> Self {
+    pub(super) fn new(generation: u64, composer_key: String, existing_count: usize) -> Self {
         let start = initial_directory();
         let mut picker = Self {
             generation,
             composer_key,
+            existing_count: existing_count.min(MAX_ATTACHMENTS),
             current_dir: start.clone(),
             entries: Vec::new(),
             selected: Vec::new(),
@@ -77,13 +79,17 @@ impl FilePicker {
         picker
     }
 
+    fn max_selectable(&self) -> usize {
+        MAX_ATTACHMENTS.saturating_sub(self.existing_count)
+    }
+
     fn navigate_from_input(&mut self) {
         let input = self.path_input.trim();
         if input.is_empty() {
             self.error = Some("Enter a folder path".to_owned());
             return;
         }
-        let path = PathBuf::from(input);
+        let path = expand_home(input).unwrap_or_else(|| PathBuf::from(input));
         let _ = self.navigate_to(&path);
     }
 
@@ -125,7 +131,7 @@ impl FilePicker {
         if let Some(index) = self.selected.iter().position(|selected| selected == path) {
             self.selected.remove(index);
             self.error = None;
-        } else if self.selected.len() >= MAX_ATTACHMENTS {
+        } else if self.selected.len() >= self.max_selectable() {
             self.error = Some(format!(
                 "At most {MAX_ATTACHMENTS} files can be attached to one message"
             ));
@@ -134,6 +140,52 @@ impl FilePicker {
             self.error = None;
         }
     }
+
+    fn select_and_confirm(&mut self, path: &Path) -> Option<Vec<PathBuf>> {
+        if !self.selected.iter().any(|selected| selected == path) {
+            if self.selected.len() >= self.max_selectable() {
+                self.error = Some(format!(
+                    "At most {MAX_ATTACHMENTS} files can be attached to one message"
+                ));
+                return None;
+            }
+            self.selected.push(path.to_path_buf());
+            self.error = None;
+        }
+        Some(self.selected.clone())
+    }
+}
+
+fn expand_home(input: &str) -> Option<PathBuf> {
+    let path = Path::new(input);
+    if path == Path::new("~") {
+        return home_directory();
+    }
+    if let Ok(rest) = path.strip_prefix("~") {
+        return home_directory().map(|home| home.join(rest));
+    }
+    None
+}
+
+fn home_directory() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(profile));
+        }
+        if let (Some(drive), Some(path)) =
+            (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH"))
+        {
+            let mut home = PathBuf::from(drive);
+            home.push(path);
+            return Some(home);
+        }
+    }
+    #[cfg(not(windows))]
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    None
 }
 
 fn read_directory(path: &Path, show_hidden: bool) -> Result<Vec<PickerEntry>, String> {
@@ -303,24 +355,7 @@ fn display_path(path: &Path) -> String {
 }
 
 fn initial_directory() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(profile) = std::env::var_os("USERPROFILE") {
-            return PathBuf::from(profile);
-        }
-        if let (Some(drive), Some(path)) =
-            (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH"))
-        {
-            let mut home = PathBuf::from(drive);
-            home.push(path);
-            return home;
-        }
-    }
-    #[cfg(not(windows))]
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home);
-    }
-    std::env::current_dir().unwrap_or_default()
+    home_directory().unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
 }
 
 impl App {
@@ -342,6 +377,14 @@ impl App {
                 let can_go_up = picker.current_dir.parent().is_some();
                 if ui.add_enabled(can_go_up, egui::Button::new("Up")).clicked() {
                     picker.go_up();
+                }
+                if let Some(home) = home_directory()
+                    && ui
+                        .button("Home")
+                        .on_hover_text("Go to home folder")
+                        .clicked()
+                {
+                    picker.navigate_to(&home);
                 }
                 let path_width = (ui.available_width() - 44.0).max(80.0);
                 let response = ui.add(
@@ -379,6 +422,7 @@ impl App {
                     .max(ui.text_style_height(&egui::TextStyle::Body) + 8.0);
                 let mut go_to_dir: Option<PathBuf> = None;
                 let mut toggle_file: Option<PathBuf> = None;
+                let mut quick_attach: Option<PathBuf> = None;
                 egui::ScrollArea::vertical()
                     .id_salt(("file-picker-list", display_path(&picker.current_dir)))
                     .max_height(list_height)
@@ -388,7 +432,13 @@ impl App {
                             let entry = &picker.entries[index];
                             let selected = !entry.is_dir && picker.selected.contains(&entry.path);
                             let response = table_row(ui, entry, selected, row_height, columns);
-                            if response.clicked() {
+                            if response.double_clicked() {
+                                if entry.is_dir {
+                                    go_to_dir = Some(entry.path.clone());
+                                } else {
+                                    quick_attach = Some(entry.path.clone());
+                                }
+                            } else if response.clicked() {
                                 if entry.is_dir {
                                     go_to_dir = Some(entry.path.clone());
                                 } else {
@@ -400,13 +450,16 @@ impl App {
                 if let Some(path) = go_to_dir {
                     picker.navigate_to(&path);
                 }
-                if let Some(path) = toggle_file {
+                if let Some(path) = quick_attach {
+                    picked = picker.select_and_confirm(&path);
+                } else if let Some(path) = toggle_file {
                     picker.toggle_selection(&path);
                 }
             }
             ui.separator();
             ui.horizontal(|ui| {
                 let count = picker.selected.len();
+                let limit = picker.max_selectable();
                 let attach_label = if count == 0 {
                     "Attach".to_owned()
                 } else {
@@ -421,7 +474,7 @@ impl App {
                 if ui.button("Cancel").clicked() {
                     cancelled = true;
                 }
-                ui.weak(format!("{count} of {MAX_ATTACHMENTS} files selected"));
+                ui.weak(format!("{count} of {limit} files selected"));
             });
         });
         if cancelled || modal.should_close() {
@@ -571,7 +624,7 @@ mod tests {
     fn invalid_navigation_keeps_the_current_directory() {
         let dir = temp_dir("invalid");
         fs::write(dir.join("file.txt"), b"x").unwrap();
-        let mut picker = FilePicker::new(1, "channel:test".to_owned());
+        let mut picker = FilePicker::new(1, "channel:test".to_owned(), 0);
         assert!(picker.navigate_to(&dir));
         let entries = picker.entries.clone();
         assert!(!picker.navigate_to(&dir.join("missing")));
@@ -585,7 +638,7 @@ mod tests {
     fn relative_navigation_and_up_update_the_path_input() {
         let dir = temp_dir("navigate");
         fs::create_dir_all(dir.join("nested")).unwrap();
-        let mut picker = FilePicker::new(1, "channel:test".to_owned());
+        let mut picker = FilePicker::new(1, "channel:test".to_owned(), 0);
         assert!(picker.navigate_to(&dir));
         picker.path_input = "nested".to_owned();
         picker.navigate_from_input();
@@ -598,7 +651,7 @@ mod tests {
     #[test]
     fn selection_toggles_and_respects_the_attachment_limit() {
         let dir = temp_dir("selection");
-        let mut picker = FilePicker::new(1, "channel:test".to_owned());
+        let mut picker = FilePicker::new(1, "channel:test".to_owned(), 0);
         for index in 0..MAX_ATTACHMENTS {
             picker.toggle_selection(&dir.join(format!("file-{index}")));
         }
@@ -609,6 +662,14 @@ mod tests {
         picker.toggle_selection(&dir.join("file-0"));
         assert_eq!(picker.selected.len(), MAX_ATTACHMENTS - 1);
         assert!(picker.error.is_none());
+
+        let mut partial = FilePicker::new(1, "channel:test".to_owned(), MAX_ATTACHMENTS - 2);
+        assert_eq!(partial.max_selectable(), 2);
+        partial.toggle_selection(&dir.join("a"));
+        partial.toggle_selection(&dir.join("b"));
+        partial.toggle_selection(&dir.join("c"));
+        assert_eq!(partial.selected.len(), 2);
+        assert!(partial.error.is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 }

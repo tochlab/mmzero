@@ -1045,6 +1045,10 @@ fn macos_config_path(home: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
 }
 
 fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
 
@@ -1055,8 +1059,9 @@ fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let mut temp_name = file_name.to_os_string();
-    temp_name.push(format!(".tmp-{}-{nonce}", std::process::id()));
+    temp_name.push(format!(".tmp-{}-{nonce}-{seq}", std::process::id()));
     let temp_path = parent.join(temp_name);
 
     let write_result = (|| {

@@ -68,42 +68,53 @@ impl Drop for NotificationWorker {
 
 fn run(receiver: Receiver<Message>) {
     let mut active = Vec::new();
+    let mut backend = backend::Backend::default();
     while let Ok(message) = receiver.recv() {
         match message {
             Message::Shutdown => break,
-            Message::Clear => close_all(&mut active),
-            Message::Show(mut notification) => show(&mut active, &mut notification),
+            Message::Clear => close_all(&mut backend, &mut active),
+            Message::Show(mut notification) => show(&mut backend, &mut active, &mut notification),
         }
     }
-    close_all(&mut active);
+    close_all(&mut backend, &mut active);
 }
 
-fn show(active: &mut Vec<Active>, notification: &mut PendingNotification) {
+fn show(
+    backend: &mut backend::Backend,
+    active: &mut Vec<Active>,
+    notification: &mut PendingNotification,
+) {
     let now = Instant::now();
     if let Some(index) = active
         .iter()
         .position(|entry| entry.channel_id == notification.channel_id)
     {
         let previous = active.remove(index);
-        close_handle(previous.handle);
+        backend.close(previous.handle);
         let count = if now.duration_since(previous.shown_at) < COALESCE_WINDOW {
             previous.count + 1
         } else {
             1
         };
         notification.body = coalesced_body(count, &notification.body);
-        push(active, notification, count, now);
+        push(backend, active, notification, count, now);
     } else {
-        push(active, notification, 1, now);
+        push(backend, active, notification, 1, now);
     }
     while active.len() > MAX_ACTIVE {
         let oldest = active.remove(0);
-        close_handle(oldest.handle);
+        backend.close(oldest.handle);
     }
 }
 
-fn push(active: &mut Vec<Active>, notification: &PendingNotification, count: usize, now: Instant) {
-    match backend::show(&notification.title, &notification.body, notification.sound) {
+fn push(
+    backend: &mut backend::Backend,
+    active: &mut Vec<Active>,
+    notification: &PendingNotification,
+    count: usize,
+    now: Instant,
+) {
+    match backend.show(&notification.title, &notification.body, notification.sound) {
         Ok(handle) => active.push(Active {
             channel_id: notification.channel_id.clone(),
             count,
@@ -116,14 +127,10 @@ fn push(active: &mut Vec<Active>, notification: &PendingNotification, count: usi
     }
 }
 
-fn close_all(active: &mut Vec<Active>) {
+fn close_all(backend: &mut backend::Backend, active: &mut Vec<Active>) {
     for entry in active.drain(..) {
-        close_handle(entry.handle);
+        backend.close(entry.handle);
     }
-}
-
-fn close_handle(handle: backend::NotificationHandle) {
-    backend::close(handle);
 }
 
 fn coalesced_body(count: usize, body: &str) -> String {
@@ -144,23 +151,81 @@ mod backend {
     const PATH: &str = "/org/freedesktop/Notifications";
     const INTERFACE: &str = "org.freedesktop.Notifications";
 
+    #[derive(Default)]
+    pub(super) struct Backend {
+        connection: Option<zbus::Connection>,
+    }
+
     pub(super) struct NotificationHandle {
         id: u32,
-        connection: zbus::Connection,
     }
 
-    pub(super) fn show(title: &str, body: &str, sound: bool) -> Result<NotificationHandle, String> {
-        let (id, connection) =
-            zbus::block_on(show_on_bus(title, body, sound)).map_err(|error| error.to_string())?;
-        Ok(NotificationHandle { id, connection })
+    impl Backend {
+        pub(super) fn show(
+            &mut self,
+            title: &str,
+            body: &str,
+            sound: bool,
+        ) -> Result<NotificationHandle, String> {
+            let escaped_body = escape_body_markup(body);
+            let result = zbus::block_on(self.show_on_bus(title, &escaped_body, sound));
+            match result {
+                Ok(id) => Ok(NotificationHandle { id }),
+                Err(error) => {
+                    self.connection = None;
+                    Err(error.to_string())
+                }
+            }
+        }
+
+        async fn session(&mut self) -> zbus::Result<zbus::Connection> {
+            if let Some(connection) = self.connection.as_ref() {
+                return Ok(connection.clone());
+            }
+            let connection = zbus::Connection::session().await?;
+            self.connection = Some(connection.clone());
+            Ok(connection)
+        }
+
+        async fn show_on_bus(&mut self, title: &str, body: &str, sound: bool) -> zbus::Result<u32> {
+            let connection = self.session().await?;
+            match send_notify(&connection, title, body, sound).await {
+                Ok(id) => Ok(id),
+                Err(_) => {
+                    self.connection = None;
+                    let connection = self.session().await?;
+                    send_notify(&connection, title, body, sound).await
+                }
+            }
+        }
+
+        pub(super) fn close(&mut self, handle: NotificationHandle) {
+            let Some(connection) = self.connection.clone() else {
+                return;
+            };
+            let result = zbus::block_on(async {
+                connection
+                    .call_method(
+                        Some(DESTINATION),
+                        PATH,
+                        Some(INTERFACE),
+                        "CloseNotification",
+                        &(handle.id,),
+                    )
+                    .await
+            });
+            if result.is_err() {
+                self.connection = None;
+            }
+        }
     }
 
-    async fn show_on_bus(
+    async fn send_notify(
+        connection: &zbus::Connection,
         title: &str,
         body: &str,
         sound: bool,
-    ) -> zbus::Result<(u32, zbus::Connection)> {
-        let connection = zbus::Connection::session().await?;
+    ) -> zbus::Result<u32> {
         let hints = notification_hints(sound);
         let actions: Vec<&str> = Vec::new();
         let reply = connection
@@ -172,8 +237,20 @@ mod backend {
                 &("mmzero", 0u32, "", title, body, actions, hints, -1i32),
             )
             .await?;
-        let id: u32 = reply.body().deserialize()?;
-        Ok((id, connection))
+        reply.body().deserialize()
+    }
+
+    pub(super) fn escape_body_markup(text: &str) -> String {
+        let mut escaped = String::with_capacity(text.len());
+        for ch in text.chars() {
+            match ch {
+                '&' => escaped.push_str("&amp;"),
+                '<' => escaped.push_str("&lt;"),
+                '>' => escaped.push_str("&gt;"),
+                _ => escaped.push(ch),
+            }
+        }
+        escaped
     }
 
     pub(super) fn notification_hints(sound: bool) -> HashMap<&'static str, Value<'static>> {
@@ -185,21 +262,6 @@ mod backend {
         }
         hints
     }
-
-    pub(super) fn close(handle: NotificationHandle) {
-        let NotificationHandle { id, connection } = handle;
-        let _ = zbus::block_on(async {
-            connection
-                .call_method(
-                    Some(DESTINATION),
-                    PATH,
-                    Some(INTERFACE),
-                    "CloseNotification",
-                    &(id,),
-                )
-                .await
-        });
-    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -208,31 +270,41 @@ mod backend {
     use notify_rust::Hint;
     use notify_rust::Notification;
 
+    #[derive(Default)]
+    pub(super) struct Backend;
+
     pub(super) struct NotificationHandle(notify_rust::NotificationHandle);
 
-    pub(super) fn show(title: &str, body: &str, sound: bool) -> Result<NotificationHandle, String> {
-        let _ = sound;
-        let mut builder = Notification::new();
-        builder.appname("mmzero").summary(title).body(body);
-        #[cfg(all(unix, not(target_os = "macos")))]
-        if sound {
-            builder.sound_name("message-new-instant");
-        } else {
-            builder.hint(Hint::SuppressSound(true));
+    impl Backend {
+        pub(super) fn show(
+            &mut self,
+            title: &str,
+            body: &str,
+            sound: bool,
+        ) -> Result<NotificationHandle, String> {
+            let _ = sound;
+            let mut builder = Notification::new();
+            builder.appname("mmzero").summary(title).body(body);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if sound {
+                builder.sound_name("message-new-instant");
+            } else {
+                builder.hint(Hint::SuppressSound(true));
+            }
+            builder
+                .show()
+                .map(NotificationHandle)
+                .map_err(|error| error.to_string())
         }
-        builder
-            .show()
-            .map(NotificationHandle)
-            .map_err(|error| error.to_string())
-    }
 
-    pub(super) fn close(handle: NotificationHandle) {
-        #[cfg(all(unix, not(target_os = "macos")))]
-        handle.0.close();
-        #[cfg(not(all(unix, not(target_os = "macos"))))]
-        {
-            let NotificationHandle(handle) = handle;
-            drop(handle);
+        pub(super) fn close(&mut self, handle: NotificationHandle) {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            handle.0.close();
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            {
+                let NotificationHandle(handle) = handle;
+                drop(handle);
+            }
         }
     }
 }
@@ -245,6 +317,15 @@ mod tests {
     fn coalesced_bodies_prefix_the_message_count() {
         assert_eq!(coalesced_body(1, "Alice: hi"), "Alice: hi");
         assert_eq!(coalesced_body(3, "Alice: hi"), "3 new messages\nAlice: hi");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_notification_body_escapes_markup() {
+        assert_eq!(
+            super::backend::escape_body_markup("Alice: <a href=\"x\">click & win</a>"),
+            "Alice: &lt;a href=\"x\"&gt;click &amp; win&lt;/a&gt;"
+        );
     }
 
     #[cfg(target_os = "linux")]
