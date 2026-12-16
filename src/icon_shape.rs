@@ -151,8 +151,8 @@ const BADGE_TEXT_SCALE: f64 = 2.4;
 const BADGE_TEXT_PADDING: f64 = 2.4;
 const BADGE_TEXT_GAP: f64 = 1.2;
 const BADGE_RIGHT: f64 = 30.5;
-const BADGE_TOP: f64 = 1.5;
-const BADGE_DOT_CENTER: (f64, f64) = (25.5, 8.5);
+const BADGE_BOTTOM: f64 = 30.5;
+const BADGE_DOT_CENTER: (f64, f64) = (25.5, 25.5);
 const BADGE_DOT_RADIUS: f64 = 5.0;
 
 pub(crate) fn tray_icon_rgba(
@@ -259,12 +259,8 @@ fn badge_rect_for_text(text: &str) -> (f64, f64, f64, f64) {
     };
     let width = text_width + 2.0 * BADGE_TEXT_PADDING;
     let height = 5.0 * BADGE_TEXT_SCALE + 2.0 * BADGE_TEXT_PADDING;
-    (
-        BADGE_RIGHT - width,
-        BADGE_TOP,
-        BADGE_RIGHT,
-        BADGE_TOP + height,
-    )
+    let top = BADGE_BOTTOM - height;
+    (BADGE_RIGHT - width, top, BADGE_RIGHT, BADGE_BOTTOM)
 }
 
 fn badge_glyph(character: char) -> Option<&'static [u8; 5]> {
@@ -394,6 +390,29 @@ mod tests {
         assert_ne!(dot, one);
         assert_ne!(one, many);
         assert!(one.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+    }
+
+    #[test]
+    fn tray_badges_are_anchored_to_the_bottom_right() {
+        let one = badge_rect(Badge::Number {
+            value: 1,
+            plus: false,
+        });
+        assert_eq!((one.2, one.3), (BADGE_RIGHT, BADGE_BOTTOM));
+        assert!(one.0 > 16.0);
+        assert!(one.1 > 12.0);
+
+        let many = badge_rect(Badge::Number {
+            value: 99,
+            plus: true,
+        });
+        assert_eq!((many.2, many.3), (BADGE_RIGHT, BADGE_BOTTOM));
+        assert!(many.0 > 0.0);
+        assert!((many.0 - 1.7).abs() < 1e-9);
+
+        assert_eq!(BADGE_DOT_CENTER, (25.5, 25.5));
+        assert!(badge_contains(Badge::Dot, 25.5, 25.5));
+        assert!(!badge_contains(Badge::Dot, 25.5, 8.5));
     }
 
     #[test]
