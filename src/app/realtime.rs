@@ -9,7 +9,7 @@ use crate::mattermost::{ApiClient, ApiError, Post, RealtimeEvent, parse_realtime
 use crate::state::UiEvent;
 
 use super::App;
-use super::events::{EventSender, TaskKind};
+use super::events::{AppEvent, EventSender, TaskKind};
 
 const MAX_REALTIME_BACKOFF: Duration = Duration::from_secs(30);
 
@@ -49,6 +49,10 @@ impl App {
                         return;
                     }
                     Err(error) => {
+                        if let Some(certificate) = api.take_untrusted_certificate() {
+                            events.send_app(AppEvent::UntrustedCertificate(certificate));
+                            return;
+                        }
                         events.send(UiEvent::WebSocketDisconnected {
                             message: error.to_string(),
                             unauthorized: false,

@@ -3,6 +3,7 @@
 mod app;
 mod attachments;
 mod avatar;
+mod certificates;
 mod custom_status;
 mod display;
 mod download;

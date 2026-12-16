@@ -1,4 +1,5 @@
 use super::*;
+use tokio_tungstenite::Connector;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 const MAX_WEBSOCKET_MESSAGE: usize = 1024 * 1024;
@@ -16,9 +17,15 @@ impl ApiClient {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_WEBSOCKET_MESSAGE))
             .max_frame_size(Some(MAX_WEBSOCKET_MESSAGE));
+        let connector = Connector::Rustls(Arc::new(self.tls.config.clone()));
         let connection = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            tokio_tungstenite::connect_async_with_config(socket_url.as_str(), Some(config), false),
+            tokio_tungstenite::connect_async_tls_with_config(
+                socket_url.as_str(),
+                Some(config),
+                false,
+                Some(connector),
+            ),
         )
         .await
         .map_err(|_| ApiError::WebSocket("timed out connecting to websocket".to_owned()))?

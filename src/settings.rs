@@ -7,6 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use configparser::ini::Ini;
 
+use crate::certificates::TrustedCertificate;
+
+const TLS_SECTION: &str = "TLS";
+const TRUSTED_CERTIFICATES_KEY: &str = "TrustedCertificates";
 const SECTION: &str = "server";
 const URL_KEY: &str = "url";
 const USERNAME_KEY: &str = "username";
@@ -226,6 +230,7 @@ pub struct SettingsValues {
     pub url: String,
     pub username: String,
     pub team_id: String,
+    pub trusted_certificates: Vec<TrustedCertificate>,
     pub font_size: f32,
     pub theme: Theme,
     pub nav_width_percent: f32,
@@ -253,6 +258,7 @@ impl Default for SettingsValues {
             url: String::new(),
             username: String::new(),
             team_id: String::new(),
+            trusted_certificates: Vec::new(),
             font_size: DEFAULT_FONT_SIZE,
             theme: Theme::Dark,
             nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,
@@ -496,12 +502,44 @@ impl SettingsStore {
             true,
             &mut warning,
         );
+        let trusted_certificates = match ini.get(TLS_SECTION, TRUSTED_CERTIFICATES_KEY) {
+            Some(value) => match serde_json::from_str::<Vec<TrustedCertificate>>(&value) {
+                Ok(entries) => {
+                    let mut valid = Vec::with_capacity(entries.len());
+                    let mut dropped = false;
+                    for entry in entries {
+                        if let Some(entry) = entry.normalized() {
+                            TrustedCertificate::upsert(&mut valid, entry);
+                        } else {
+                            dropped = true;
+                        }
+                    }
+                    if dropped {
+                        push_warning(
+                            &mut warning,
+                            "Invalid entry in [TLS] TrustedCertificates; ignoring it".to_owned(),
+                        );
+                    }
+                    valid
+                }
+                Err(_) => {
+                    push_warning(
+                        &mut warning,
+                        "Invalid [TLS] TrustedCertificates; ignoring saved certificate decisions"
+                            .to_owned(),
+                    );
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        };
         let window = parse_window(&ini, &mut warning);
 
         let values = SettingsValues {
             url,
             username,
             team_id,
+            trusted_certificates,
             font_size: configured_font_size.unwrap_or(DEFAULT_FONT_SIZE),
             theme,
             nav_width_percent,
@@ -539,10 +577,17 @@ impl SettingsStore {
             .path
             .clone()
             .ok_or_else(|| "Could not determine the settings file path".to_owned())?;
+        let mut trusted_certificates = Vec::new();
+        for certificate in values.trusted_certificates.iter().cloned() {
+            if let Some(certificate) = certificate.normalized() {
+                TrustedCertificate::upsert(&mut trusted_certificates, certificate);
+            }
+        }
         let normalized = SettingsValues {
             url: values.url.trim().to_owned(),
             username: values.username.trim().to_owned(),
             team_id: values.team_id.trim().to_owned(),
+            trusted_certificates,
             font_size: normalize_font_size(values.font_size),
             theme: values.theme,
             nav_width_percent: normalize_panel_percent(
@@ -714,6 +759,17 @@ impl SettingsStore {
             } else {
                 "false"
             }),
+        );
+        let trusted_json = (!normalized.trusted_certificates.is_empty()).then(|| {
+            serde_json::to_string(&normalized.trusted_certificates)
+                .unwrap_or_default()
+                .replace('#', "\\u0023")
+                .replace(';', "\\u003b")
+        });
+        updated_ini.setstr(
+            TLS_SECTION,
+            TRUSTED_CERTIFICATES_KEY,
+            trusted_json.as_deref(),
         );
         match normalized.window {
             Some(window) => {
@@ -1126,6 +1182,33 @@ mod tests {
     }
 
     #[test]
+    fn trusted_certificates_round_trip_and_invalid_json_is_ignored_with_warning() {
+        let path = test_path("certificates.ini");
+        let mut store = SettingsStore::at_path(path.clone());
+        let certificate = TrustedCertificate {
+            origin: "https://chat.example.org".to_owned(),
+            fingerprint: "ab".repeat(32),
+            subject: "CN=chat.example.org #1; Production".to_owned(),
+            issuer: "CN=Corporate CA".to_owned(),
+            not_before: 1_700_000_000,
+            not_after: 1_800_000_000,
+        };
+        let mut saved = values("https://chat.example.org", "alice", DEFAULT_FONT_SIZE);
+        saved.trusted_certificates = vec![certificate.clone()];
+        assert!(store.save(&saved).unwrap());
+
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert!(loaded.warning.is_none());
+        assert_eq!(loaded.values.trusted_certificates, vec![certificate]);
+
+        fs::write(&path, "[TLS]\nTrustedCertificates = not-json\n").unwrap();
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert!(loaded.values.trusted_certificates.is_empty());
+        assert!(loaded.warning.is_some());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn unchanged_values_do_not_rewrite_the_file() {
         let path = test_path("unchanged.ini");
         let mut store = SettingsStore::at_path(path.clone());
@@ -1192,6 +1275,7 @@ mod tests {
             url: "https://chat.example".to_owned(),
             username: "alice".to_owned(),
             team_id: "team-42".to_owned(),
+            trusted_certificates: Vec::new(),
             font_size: 16.0,
             theme: Theme::Light,
             nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,
@@ -1800,6 +1884,7 @@ mod tests {
             url: String::new(),
             username: String::new(),
             team_id: String::new(),
+            trusted_certificates: Vec::new(),
             font_size: DEFAULT_FONT_SIZE,
             theme: Theme::Dark,
             nav_width_percent: DEFAULT_NAV_WIDTH_PERCENT,

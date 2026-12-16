@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::certificates::{TrustedCertificate, UntrustedCertificate, certificate_origin};
 use crate::mattermost::PAGE_SIZE;
 use crate::mattermost::error::{ApiError, MAX_RETRIES, checked, decode, read_limited, retry_delay};
 use crate::mattermost::models::{
@@ -25,6 +26,7 @@ mod files;
 mod posts;
 mod realtime;
 mod threads;
+mod tls;
 mod users;
 
 pub(crate) const USER_LOOKUP_BATCH: usize = 100;
@@ -142,6 +144,7 @@ pub struct ApiClient {
     pub(crate) user_names: Arc<Mutex<UserNameCache>>,
 
     user_lookup_lock: Arc<tokio::sync::Mutex<()>>,
+    tls: Arc<tls::ClientTls>,
 }
 
 #[derive(Default)]
@@ -151,7 +154,15 @@ pub(crate) struct UserNameCache {
 }
 
 impl ApiClient {
+    #[cfg(test)]
     pub fn new(server_url: &str) -> Result<Self, ApiError> {
+        Self::new_with_trusted_certificates(server_url, &[])
+    }
+
+    pub fn new_with_trusted_certificates(
+        server_url: &str,
+        trusted: &[TrustedCertificate],
+    ) -> Result<Self, ApiError> {
         let normalized = normalize_server_url(server_url);
         let mut base =
             Url::parse(&normalized).map_err(|error| ApiError::InvalidUrl(error.to_string()))?;
@@ -174,16 +185,31 @@ impl ApiClient {
             format!("{path}/api/v4")
         };
         base.set_path(&format!("{api_path}/"));
-        Self::from_base(base, Timeouts::default())
+        Self::from_base_with_trusted(base, Timeouts::default(), trusted)
     }
 
+    #[cfg(test)]
     fn from_base(api_base: Url, timeouts: Timeouts) -> Result<Self, ApiError> {
+        Self::from_base_with_trusted(api_base, timeouts, &[])
+    }
+
+    fn from_base_with_trusted(
+        api_base: Url,
+        timeouts: Timeouts,
+        trusted: &[TrustedCertificate],
+    ) -> Result<Self, ApiError> {
+        let origin = certificate_origin(&api_base);
+        let pin = trusted
+            .iter()
+            .find(|certificate| certificate.origin == origin);
+        let tls = Arc::new(tls::ClientTls::new(&origin, pin)?);
         let http = Client::builder()
             .user_agent(concat!("mmzero/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(timeouts.connect)
             .read_timeout(timeouts.read)
             .gzip(true)
             .redirect(Policy::none())
+            .use_preconfigured_tls(tls.config.clone())
             .build()?;
         Ok(Self {
             http,
@@ -196,7 +222,16 @@ impl ApiClient {
             username: None,
             user_names: Arc::new(Mutex::new(UserNameCache::default())),
             user_lookup_lock: Arc::new(tokio::sync::Mutex::new(())),
+            tls,
         })
+    }
+
+    pub fn take_untrusted_certificate(&self) -> Option<UntrustedCertificate> {
+        self.tls.take_untrusted_certificate()
+    }
+
+    pub fn trust_certificate(&self, certificate: &TrustedCertificate) -> bool {
+        self.tls.set_trusted_certificate(certificate)
     }
 
     #[cfg(test)]
