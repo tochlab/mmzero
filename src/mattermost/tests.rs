@@ -2721,6 +2721,22 @@ mod test_server {
     }
 
     #[tokio::test]
+    async fn leaving_a_channel_deletes_the_users_membership() {
+        let (base, captured) =
+            serve_capturing([Response::ok(br#"{"status":"OK"}"#.to_vec())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        client.leave_channel("channel-1").await.unwrap();
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(
+            request.starts_with("DELETE /api/v4/channels/channel-1/members/me "),
+            "unexpected request: {request}"
+        );
+    }
+
+    #[tokio::test]
     async fn adding_a_favorite_saves_the_legacy_preference() {
         let (base, captured) =
             serve_capturing([Response::ok(br#"{"status":"OK"}"#.to_vec())], 1).await;

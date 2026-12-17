@@ -3,7 +3,10 @@ use std::time::Duration;
 use crate::mattermost::{ApiClient, ApiError, Post, Reaction, THREADS_PAGE_SIZE, UserThread};
 use crate::state::{LoginData, OperationKind, PostWindow, UiEvent, UnreadScrollTarget};
 
+use crate::ui;
+
 use super::App;
+use super::chat;
 use super::events::{AppEvent, TaskKind};
 
 const THREADS_REFRESH_DEBOUNCE: Duration = Duration::from_millis(750);
@@ -620,6 +623,82 @@ impl App {
                 result,
             });
         });
+    }
+
+    pub(super) fn leave_channel(&mut self, channel_id: String) {
+        if !self.state.begin_channel_leave(&channel_id) {
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            self.state.abort_channel_leave(&channel_id);
+            return;
+        };
+        let events = self.sender();
+        self.spawn_tracked_task(TaskKind::LeaveChannel, async move {
+            let result = api.leave_channel(&channel_id).await;
+            events.send(UiEvent::ChannelLeft { channel_id, result });
+        });
+    }
+
+    pub(super) fn after_channel_left(
+        &mut self,
+        channel_id: &str,
+        was_selected: bool,
+        had_open_thread: bool,
+    ) {
+        self.read_markers.remove(channel_id);
+        if self.highlighted_conversation.as_deref() == Some(channel_id) {
+            self.highlighted_conversation = None;
+        }
+        if self
+            .edit_post
+            .as_ref()
+            .is_some_and(|edit| edit.channel_id() == channel_id)
+        {
+            self.cancel_edit_post();
+        }
+        if self
+            .overlays
+            .delete_post
+            .as_ref()
+            .is_some_and(|delete| delete.channel_id() == channel_id)
+        {
+            self.cancel_delete_post();
+        }
+        self.remove_channel_attachments(channel_id);
+        if self.attachment_picker.as_ref().is_some_and(|picker| {
+            chat::composer_key_belongs_to_channel(&picker.composer_key, channel_id)
+        }) {
+            self.attachment_picker = None;
+        }
+        if self.mention_channel.as_deref() == Some(channel_id) {
+            self.prepare_mention_channel(None);
+        }
+        if was_selected {
+            for kind in [
+                TaskKind::Posts,
+                TaskKind::OlderPosts,
+                TaskKind::Thread,
+                TaskKind::JumpPost,
+                TaskKind::RefreshPosts,
+                TaskKind::UnreadWindow,
+                TaskKind::Pinned,
+                TaskKind::Members,
+            ] {
+                self.cancel_task(kind);
+            }
+            self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
+            self.images.cancel_queued();
+            self.close_image_viewer();
+            self.heights.clear();
+            self.markdown.clear();
+            self.history_scroll_offset = None;
+            self.thread_scroll_offset = None;
+            ui::reset_composer_panel_height(&self.events.ctx);
+        }
+        if was_selected || had_open_thread {
+            self.close_thread_view();
+        }
     }
 
     pub(super) fn toggle_pinned(&mut self, channel_id: String) {

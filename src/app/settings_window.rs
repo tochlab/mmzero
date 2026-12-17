@@ -17,6 +17,10 @@ impl App {
         let mut send_shortcut = self.settings.send_shortcut;
         let mut unread_on_top = self.settings.unread_on_top;
         let mut hide_join_leave = self.settings.hide_join_leave;
+        let mut spell_check = self.settings.spell_check;
+        let mut spell_check_language = self.settings.spell_check_language.clone();
+        let spellcheck_warning = self.spellcheck_status_warning();
+        let spellcheck_languages = self.spellcheck_available_languages();
         let mut show_tray_icon = self.settings.show_tray_icon;
         let mut close_to_tray = self.settings.close_to_tray;
         let mut launch_minimized = self.settings.launch_minimized;
@@ -30,8 +34,8 @@ impl App {
         let mut notifications_attention = self.settings.notifications_attention;
         let trusted_certificates = self.settings.trusted_certificates.clone();
         let mut remove_trusted_certificate = None;
-        let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 420.0);
-        let max_body_height = (ctx.content_rect().height() - 120.0).max(160.0);
+        let width = (ctx.content_rect().width() - 48.0).clamp(360.0, 640.0);
+        let max_body_height = (ctx.content_rect().height() - 72.0).max(200.0);
         let modal = egui::Modal::new(egui::Id::unique("settings-modal")).show(ctx, |ui| {
             ui.set_min_width(width);
             ui.set_max_width(width);
@@ -40,6 +44,7 @@ impl App {
             }
             egui::ScrollArea::vertical()
                 .id_salt("settings-modal-scroll")
+                .auto_shrink([false, true])
                 .max_height(max_body_height)
                 .show(ui, |ui| {
                     ui.label("Theme");
@@ -74,6 +79,59 @@ impl App {
                         .on_hover_text(
                             "Hide system messages about members joining, leaving, or being added to or removed from channels and teams",
                         );
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut spell_check, "Check spelling").on_hover_text(
+                            "Underline misspelled words using the system spell checker",
+                        );
+                        if spell_check
+                            && let Some(warning) = spellcheck_warning.as_deref()
+                        {
+                            ui.add(egui::Label::new(
+                                egui::RichText::new(warning)
+                                    .color(ui.visuals().error_fg_color),
+                            ));
+                        }
+                    });
+                    if !spellcheck_languages.is_empty() || !spell_check_language.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label("Spell check language");
+                            let selected = if spell_check_language.is_empty() {
+                                "Follow input language"
+                            } else {
+                                spell_check_language.as_str()
+                            };
+                            egui::ComboBox::from_id_salt("spellcheck-language")
+                                .selected_text(selected)
+                                .show_ui(ui, |ui| {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("spellcheck-language-list")
+                                        .max_height(240.0)
+                                        .show(ui, |ui| {
+                                            if ui
+                                                .selectable_label(
+                                                    spell_check_language.is_empty(),
+                                                    "Follow input language",
+                                                )
+                                                .clicked()
+                                            {
+                                                spell_check_language.clear();
+                                            }
+                                            for language in &spellcheck_languages {
+                                                if ui
+                                                    .selectable_label(
+                                                        spell_check_language == *language,
+                                                        language,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    spell_check_language = language.clone();
+                                                }
+                                            }
+                                        });
+                                });
+                        });
+                    }
                     ui.add_space(10.0);
                     let (tray_section, show_icon_label, close_label) = if cfg!(target_os = "macos")
                     {
@@ -143,6 +201,7 @@ impl App {
                     } else {
                         egui::ScrollArea::vertical()
                             .id_salt("settings-trusted-certificates-scroll")
+                            .auto_shrink([false, true])
                             .max_height(180.0)
                             .show(ui, |ui| {
                                 for (index, certificate) in trusted_certificates.iter().enumerate()
@@ -214,6 +273,12 @@ impl App {
         }
         if hide_join_leave != self.settings.hide_join_leave {
             self.set_hide_join_leave(hide_join_leave);
+        }
+        if spell_check != self.settings.spell_check {
+            self.set_spell_check(spell_check);
+        }
+        if spell_check_language != self.settings.spell_check_language {
+            self.set_spell_check_language(spell_check_language);
         }
         if show_tray_icon != self.settings.show_tray_icon {
             self.set_show_tray_icon(show_tray_icon);

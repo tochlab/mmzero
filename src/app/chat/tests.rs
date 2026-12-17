@@ -2250,6 +2250,7 @@ mod composer_menu_tests {
                     error: None,
                     request_focus: false,
                     secondary_click: click,
+                    spellcheck_ranges: &[],
                 },
             );
             *editor_rect = outcome.editor_rect;

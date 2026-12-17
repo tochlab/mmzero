@@ -322,7 +322,11 @@ impl AppState {
             .chain(self.direct_channels.iter())
             .map(|channel| channel.id.as_str())
             .collect::<HashSet<_>>();
-        self.unread.muted = snapshot.muted;
+        self.unread.muted = snapshot
+            .muted
+            .into_iter()
+            .filter(|channel_id| known.contains(channel_id.as_str()))
+            .collect();
         self.unread
             .notification_levels
             .retain(|channel_id, _| known.contains(channel_id.as_str()));

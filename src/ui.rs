@@ -263,6 +263,7 @@ pub fn composer_row_with_attach(
             error: None,
             request_focus: false,
             secondary_click: None,
+            spellcheck_ranges: &[],
         },
     );
     (outcome.send, outcome.attach)
@@ -290,6 +291,7 @@ pub struct ComposerRow<'a> {
     pub error: Option<&'a str>,
     pub request_focus: bool,
     pub secondary_click: Option<egui::Pos2>,
+    pub spellcheck_ranges: &'a [std::ops::Range<usize>],
 }
 
 #[derive(Clone, Copy)]
@@ -330,6 +332,7 @@ fn composer_row_content(ui: &mut egui::Ui, row: ComposerRow<'_>) -> ComposerOutc
         error,
         request_focus,
         secondary_click,
+        spellcheck_ranges,
     } = row;
     let mut send_pressed = false;
     let mut attach_pressed = false;
@@ -410,6 +413,9 @@ fn composer_row_content(ui: &mut egui::Ui, row: ComposerRow<'_>) -> ComposerOutc
             .min_size(egui::vec2(0.0, COMPOSER_INPUT_HEIGHT))
             .hint_text(hint)
             .show(ui);
+        if !output.response.response.changed() && !spellcheck_ranges.is_empty() {
+            paint_spellcheck_underlines(ui, &output, spellcheck_ranges);
+        }
         let response = output.response.response;
         editor_rect = response.rect;
         if request_focus && enabled {
@@ -519,6 +525,67 @@ fn composer_row_content(ui: &mut egui::Ui, row: ComposerRow<'_>) -> ComposerOutc
         #[cfg(test)]
         input_height,
     }
+}
+
+fn paint_spellcheck_underlines(
+    ui: &egui::Ui,
+    output: &egui::text_edit::TextEditOutput,
+    ranges: &[std::ops::Range<usize>],
+) {
+    let clip = output
+        .text_clip_rect
+        .intersect(output.response.response.rect);
+    if !clip.is_positive() {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(clip);
+    let stroke = egui::Stroke::new(1.0, ui.visuals().error_fg_color);
+    let mut char_cursor = 0usize;
+    for row in &output.galley.rows {
+        let glyph_count = row.glyphs.len();
+        let row_start = char_cursor;
+        let row_end = row_start + glyph_count;
+        char_cursor += glyph_count + usize::from(row.ends_with_newline);
+        if glyph_count == 0 {
+            continue;
+        }
+        for range in ranges {
+            let start = range.start.max(row_start);
+            let end = range.end.min(row_end);
+            if start >= end {
+                continue;
+            }
+            let first = &row.glyphs[start - row_start];
+            let last = &row.glyphs[end - row_start - 1];
+            let x0 = output.galley_pos.x + row.pos.x + first.pos.x;
+            let x1 = output.galley_pos.x + row.pos.x + last.pos.x + last.advance_width;
+            let y = output.galley_pos.y + row.pos.y + last.logical_rect().bottom() - 1.0;
+            let points = wavy_underline_points(egui::pos2(x0, y), x1, 1.2);
+            if points.len() >= 2 {
+                painter.add(egui::Shape::line(points, stroke));
+            }
+        }
+    }
+}
+
+fn wavy_underline_points(start: egui::Pos2, end_x: f32, amplitude: f32) -> Vec<egui::Pos2> {
+    let length = end_x - start.x;
+    if !length.is_finite() || length <= 0.0 {
+        return Vec::new();
+    }
+    let segments = ((length / 3.0).ceil() as usize).max(1);
+    let mut points = Vec::with_capacity(segments + 1);
+    points.push(start);
+    for index in 1..=segments {
+        let x = start.x + length * index as f32 / segments as f32;
+        let offset = if index % 2 == 1 {
+            -amplitude
+        } else {
+            amplitude
+        };
+        points.push(egui::pos2(x, start.y + offset));
+    }
+    points
 }
 
 fn consume_send_key(input: &mut egui::InputState, shortcut: SendShortcut) -> bool {
@@ -1262,6 +1329,7 @@ mod tests {
                                             error: None,
                                             request_focus: false,
                                             secondary_click: None,
+                                            spellcheck_ranges: &[],
                                         },
                                     );
                                     input_height = outcome.input_height;
@@ -1358,6 +1426,7 @@ mod tests {
                         error: None,
                         request_focus: true,
                         secondary_click: None,
+                        spellcheck_ranges: &[],
                     },
                 );
             });
@@ -1466,6 +1535,7 @@ mod tests {
                             error: None,
                             request_focus: true,
                             secondary_click: None,
+                            spellcheck_ranges: &[],
                         },
                     )
                     .send;
@@ -1900,6 +1970,7 @@ mod tests {
                         error: None,
                         request_focus: false,
                         secondary_click: click,
+                        spellcheck_ranges: &[],
                     },
                 ));
             });
@@ -2099,5 +2170,74 @@ mod tests {
         let mut text = "é@фи".to_owned();
         assert_eq!(delete_char_range(&mut text, 1..3), 1);
         assert_eq!(text, "éи");
+    }
+
+    #[test]
+    fn spellcheck_ranges_paint_red_wavy_underlines() {
+        let ctx = egui::Context::default();
+        let mut draft = "heloo wrld".to_owned();
+        let mut mention_state = MentionInputState::default();
+        let range = 0..5;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_test_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = composer_row_with_mentions(
+                    ui,
+                    ComposerRow {
+                        draft: &mut draft,
+                        mention_state: &mut mention_state,
+                        hint: "Write…",
+                        send_label: "Send",
+                        send_enabled: true,
+                        attach_enabled: false,
+                        enabled: true,
+                        show_attach: true,
+                        editor_id: None,
+                        send_shortcut: SendShortcut::CtrlEnter,
+                        users: &[],
+                        loading: false,
+                        error: None,
+                        request_focus: false,
+                        secondary_click: None,
+                        spellcheck_ranges: std::slice::from_ref(&range),
+                    },
+                );
+            });
+        });
+        let color = ctx.global_style().visuals.error_fg_color;
+        fn contains_underline(shape: &egui::Shape, color: egui::Color32) -> bool {
+            match shape {
+                egui::Shape::Path(path) => {
+                    path.points.len() >= 3
+                        && path.stroke.color == egui::epaint::ColorMode::Solid(color)
+                        && path
+                            .points
+                            .windows(2)
+                            .any(|pair| (pair[0].y - pair[1].y).abs() > 0.5)
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().any(|shape| contains_underline(shape, color))
+                }
+                _ => false,
+            }
+        }
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|clipped| contains_underline(&clipped.shape, color)),
+            "the composer should paint a wavy underline for the flagged range"
+        );
+        let points = wavy_underline_points(egui::pos2(0.0, 10.0), 12.0, 1.2);
+        assert!(points.len() >= 4);
+        assert!(points.windows(2).all(|pair| pair[1].x > pair[0].x));
+        assert!(points.iter().any(|point| point.y < 10.0));
+        assert!(points.iter().any(|point| point.y > 10.0));
     }
 }

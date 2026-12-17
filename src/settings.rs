@@ -28,6 +28,8 @@ const SEND_SHORTCUT_KEY: &str = "SendShortcut";
 const UNREAD_ONLY_KEY: &str = "UnreadOnly";
 const UNREAD_ON_TOP_KEY: &str = "UnreadOnTop";
 const HIDE_JOIN_LEAVE_KEY: &str = "HideJoinLeave";
+const SPELLCHECK_KEY: &str = "SpellCheck";
+const SPELLCHECK_LANGUAGE_KEY: &str = "SpellCheckLanguage";
 const SHOW_TRAY_ICON_KEY: &str = "ShowTrayIcon";
 const CLOSE_TO_TRAY_KEY: &str = "CloseToTray";
 const LAUNCH_MINIMIZED_KEY: &str = "LaunchMinimized";
@@ -240,6 +242,8 @@ pub struct SettingsValues {
     pub unread_only: bool,
     pub unread_on_top: bool,
     pub hide_join_leave: bool,
+    pub spell_check: bool,
+    pub spell_check_language: String,
     pub show_tray_icon: bool,
     pub close_to_tray: bool,
     pub launch_minimized: bool,
@@ -268,6 +272,8 @@ impl Default for SettingsValues {
             unread_only: false,
             unread_on_top: true,
             hide_join_leave: false,
+            spell_check: true,
+            spell_check_language: String::new(),
             show_tray_icon: true,
             close_to_tray: true,
             launch_minimized: false,
@@ -457,6 +463,11 @@ impl SettingsStore {
         let unread_only = parse_ui_bool(&ini, UNREAD_ONLY_KEY, &mut warning);
         let unread_on_top = parse_ui_bool_or(&ini, UNREAD_ON_TOP_KEY, true, &mut warning);
         let hide_join_leave = parse_ui_bool(&ini, HIDE_JOIN_LEAVE_KEY, &mut warning);
+        let spell_check = parse_ui_bool_or(&ini, SPELLCHECK_KEY, true, &mut warning);
+        let spell_check_language = ini
+            .get(UI_SECTION, SPELLCHECK_LANGUAGE_KEY)
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default();
         let show_tray_icon = parse_ui_bool_or(&ini, SHOW_TRAY_ICON_KEY, true, &mut warning);
         let close_to_tray = parse_ui_bool_or(&ini, CLOSE_TO_TRAY_KEY, true, &mut warning);
         let launch_minimized = parse_ui_bool(&ini, LAUNCH_MINIMIZED_KEY, &mut warning);
@@ -549,6 +560,8 @@ impl SettingsStore {
             unread_only,
             unread_on_top,
             hide_join_leave,
+            spell_check,
+            spell_check_language,
             show_tray_icon,
             close_to_tray,
             launch_minimized,
@@ -608,6 +621,8 @@ impl SettingsStore {
             unread_only: values.unread_only,
             unread_on_top: values.unread_on_top,
             hide_join_leave: values.hide_join_leave,
+            spell_check: values.spell_check,
+            spell_check_language: values.spell_check_language.trim().to_owned(),
             show_tray_icon: values.show_tray_icon,
             close_to_tray: values.close_to_tray,
             launch_minimized: values.launch_minimized,
@@ -682,6 +697,21 @@ impl SettingsStore {
             } else {
                 "false"
             }),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            SPELLCHECK_KEY,
+            Some(if normalized.spell_check {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            SPELLCHECK_LANGUAGE_KEY,
+            (!normalized.spell_check_language.is_empty())
+                .then_some(normalized.spell_check_language.as_str()),
         );
         updated_ini.setstr(
             UI_SECTION,
@@ -1290,6 +1320,8 @@ mod tests {
             unread_only: true,
             unread_on_top: false,
             hide_join_leave: true,
+            spell_check: false,
+            spell_check_language: "ru-RU".to_owned(),
             show_tray_icon: false,
             close_to_tray: false,
             launch_minimized: true,
@@ -1316,6 +1348,8 @@ mod tests {
         assert!(loaded.values.unread_only);
         assert!(!loaded.values.unread_on_top);
         assert!(loaded.values.hide_join_leave);
+        assert!(!loaded.values.spell_check);
+        assert_eq!(loaded.values.spell_check_language, "ru-RU");
         assert!(!loaded.values.show_tray_icon);
         assert!(!loaded.values.close_to_tray);
         assert!(loaded.values.launch_minimized);
@@ -1710,6 +1744,46 @@ mod tests {
     }
 
     #[test]
+    fn spell_check_defaults_on_and_round_trips() {
+        let default_path = test_path("spell-check-default.ini");
+        let loaded = SettingsStore::load_from_path(default_path);
+        assert!(loaded.values.spell_check);
+        assert!(loaded.values.spell_check_language.is_empty());
+
+        let path = test_path("spell-check.ini");
+        let mut store = SettingsStore::at_path(path.clone());
+        let mut saved = values("https://example.org", "user", DEFAULT_FONT_SIZE);
+        saved.spell_check = false;
+        saved.spell_check_language = "ru-RU".to_owned();
+        assert!(store.save(&saved).unwrap());
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert!(!loaded.values.spell_check);
+        assert_eq!(loaded.values.spell_check_language, "ru-RU");
+        let mut parsed = Ini::new_cs();
+        parsed.read(fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            parsed.get(UI_SECTION, SPELLCHECK_KEY).as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            parsed.get(UI_SECTION, SPELLCHECK_LANGUAGE_KEY).as_deref(),
+            Some("ru-RU")
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn invalid_spell_check_falls_back_to_on() {
+        let path = test_path("invalid-spell-check.ini");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "[UI]\nSpellCheck = maybe\n").unwrap();
+        let loaded = SettingsStore::load_from_path(path.clone());
+        assert!(loaded.values.spell_check);
+        assert!(loaded.warning.unwrap_or_default().contains("SpellCheck"));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn unread_on_top_defaults_on_and_round_trips() {
         let default_path = test_path("unread-on-top-default.ini");
         let loaded = SettingsStore::load_from_path(default_path);
@@ -1899,6 +1973,8 @@ mod tests {
             unread_only: false,
             unread_on_top: true,
             hide_join_leave: false,
+            spell_check: true,
+            spell_check_language: String::new(),
             show_tray_icon: true,
             close_to_tray: true,
             launch_minimized: false,

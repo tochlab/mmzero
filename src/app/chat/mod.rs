@@ -794,6 +794,32 @@ impl App {
         ui::reset_composer_panel_height(&self.events.ctx);
     }
 
+    pub(super) fn remove_channel_attachments(&mut self, channel_id: &str) {
+        let keys: Vec<String> = self
+            .attachments
+            .keys()
+            .filter(|key| composer_key_belongs_to_channel(key, channel_id))
+            .cloned()
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        for key in keys {
+            if let Some(paths) = self.attachments.remove(&key) {
+                for path in paths {
+                    if !self
+                        .pending_send
+                        .as_ref()
+                        .is_some_and(|pending| pending.files.contains(&path))
+                    {
+                        delete_pasted_image(&path);
+                    }
+                }
+            }
+        }
+        ui::reset_composer_panel_height(&self.events.ctx);
+    }
+
     pub(super) fn show_channel(&mut self, ui: &mut egui::Ui) {
         let channel_id = self.state.selected_channel.clone();
         let direct_peer_id = channel_id.as_deref().and_then(|channel_id| {
@@ -1308,6 +1334,10 @@ impl App {
         });
         Some(request_id)
     }
+}
+
+pub(super) fn composer_key_belongs_to_channel(key: &str, channel_id: &str) -> bool {
+    key == channel_composer_key(channel_id) || key.starts_with(&format!("thread:{channel_id}:"))
 }
 
 fn channel_composer_key(channel_id: &str) -> String {

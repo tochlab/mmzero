@@ -112,6 +112,7 @@ ReactionPickerHeight=520
 SendShortcut=ctrl_enter
 UnreadOnTop=true
 HideJoinLeave=false
+SpellCheck=true
 ShowTrayIcon=true
 CloseToTray=true
 LaunchMinimized=false
@@ -142,6 +143,8 @@ The password and token are not stored in the file. Comments in the file are not 
 `UnreadOnTop` (`true`/`false`, default `true`) lists unread conversations first in the navigation list, sorted by time within the unread and read groups. When off, all conversations and threads are sorted strictly by their timestamp on every tab. It affects sorting only and never changes read state.
 
 `HideJoinLeave` (`true`/`false`, default `false`) hides system messages about members joining, leaving, or being added to or removed from channels and teams in channel and thread history. Other system messages, such as channel header, purpose, or display-name changes, remain visible. The setting only affects rendering: hidden messages stay in the loaded history, so toggling the option takes effect immediately and no messages are re-fetched.
+
+`SpellCheck` (`true`/`false`, default `true`) enables offline spell checking in the channel composer, thread replies, and message editing. Misspelled words are underlined with a red wavy line using the Windows Spell Checking API, macOS `NSSpellChecker`, or the system Enchant/Hunspell libraries on Linux. By default the language follows the current input language: on Windows the active keyboard layout, on macOS the current input source, and on Linux the active X11 keyboard layout or the system locale. In Settings, `Spell check language` lets you choose a specific language from the spellchecker languages installed in the OS, or keep `Follow input language`; the choice is stored as `[UI] SpellCheckLanguage` (empty means follow input language). URLs, `@mentions`, `:shortcodes:`, code spans/blocks, and words containing digits or underscores are skipped. The text is checked locally on a worker thread and is never sent anywhere. If the option is enabled and no system spell checker or dictionary for the selected language is available, Settings shows a red notice next to the checkbox.
 
 `ShowTrayIcon` (`true`/`false`, default `true`) controls the tray icon on Windows and Linux and the menu-bar icon on macOS. The change takes effect after restarting mmzero; without a tray icon the close button quits instead of hiding the window. `CloseToTray` (default `true`) keeps mmzero running in the tray (the menu bar on macOS) when the window is closed. `LaunchMinimized` (default `false`) starts mmzero hidden in the tray or menu bar on the next start. `TrayIconTheme` selects the Windows/Linux tray icon color: `system` (the default; follow the app theme), `light`, or `dark`. The macOS menu-bar icon is always a monochrome template image. `TrayNoticeShown` is an internal flag recording whether the first-hide reminder has already been shown.
 

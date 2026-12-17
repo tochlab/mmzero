@@ -69,6 +69,7 @@ enum ConversationMenuTarget {
 enum ConversationMenuChoice {
     SetFavorite { channel_id: String, favorite: bool },
     SetMuted { channel_id: String, muted: bool },
+    LeaveChannel { channel_id: String },
     UnfollowThread { thread_id: String },
 }
 
@@ -587,6 +588,9 @@ impl App {
                 ConversationMenuChoice::SetMuted { channel_id, muted } => {
                     self.handle_action(Action::SetChannelMuted { channel_id, muted });
                 }
+                ConversationMenuChoice::LeaveChannel { channel_id } => {
+                    self.handle_action(Action::LeaveChannel { channel_id });
+                }
                 ConversationMenuChoice::UnfollowThread { thread_id } => {
                     self.handle_action(Action::SetThreadFollowing {
                         thread_id,
@@ -671,6 +675,12 @@ impl App {
             ),
             ConversationMenuTarget::Thread { .. } => (false, false),
         };
+        let leave_pending = match &target {
+            ConversationMenuTarget::Channel { channel_id, .. } => {
+                self.state.is_channel_leave_pending(channel_id)
+            }
+            ConversationMenuTarget::Thread { .. } => false,
+        };
         let mut action = None;
         let rect = chat::show_context_menu(
             ctx,
@@ -705,6 +715,15 @@ impl App {
                             action = Some(ConversationMenuChoice::SetMuted {
                                 channel_id: channel_id.clone(),
                                 muted: !muted,
+                            });
+                        }
+                        if !direct
+                            && ui
+                                .add_enabled(!leave_pending, egui::Button::new("Leave channel"))
+                                .clicked()
+                        {
+                            action = Some(ConversationMenuChoice::LeaveChannel {
+                                channel_id: channel_id.clone(),
                             });
                         }
                     }

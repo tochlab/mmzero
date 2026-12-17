@@ -363,6 +363,7 @@ pub struct AppState {
 
     pub pending_operations: HashMap<OperationKind, usize>,
     pub pending_reactions: HashSet<(String, String)>,
+    pub pending_leave_channels: HashSet<String>,
     pub data_generation: u64,
 
     pub refresh_generation: u64,
@@ -406,6 +407,7 @@ impl AppState {
             window_active: true,
             pending_operations: HashMap::new(),
             pending_reactions: HashSet::new(),
+            pending_leave_channels: HashSet::new(),
             data_generation: 0,
             refresh_generation: 0,
             unread_generation: 0,
@@ -572,6 +574,97 @@ impl AppState {
 
     pub fn begin_channel_mute(&mut self, channel_id: &str) -> bool {
         self.is_known_channel(channel_id) && self.unread.pending_mute.insert(channel_id.to_owned())
+    }
+
+    pub fn is_channel_leave_pending(&self, channel_id: &str) -> bool {
+        self.pending_leave_channels.contains(channel_id)
+    }
+
+    pub(crate) fn begin_channel_leave(&mut self, channel_id: &str) -> bool {
+        let can_leave = self
+            .channels
+            .iter()
+            .any(|channel| channel.id == channel_id && channel.is_team_channel());
+        can_leave && self.pending_leave_channels.insert(channel_id.to_owned())
+    }
+
+    pub(crate) fn abort_channel_leave(&mut self, channel_id: &str) {
+        self.pending_leave_channels.remove(channel_id);
+    }
+
+    pub(crate) fn apply_channel_left(&mut self, channel_id: &str, succeeded: bool) -> bool {
+        if !self.pending_leave_channels.remove(channel_id) {
+            return false;
+        }
+        if !succeeded {
+            return true;
+        }
+        let label = self.channel_label(channel_id).to_owned();
+        self.channels.retain(|channel| channel.id != channel_id);
+        self.favorites.channels.remove(channel_id);
+        self.favorites.pending.remove(channel_id);
+        self.unread.unread.remove(channel_id);
+        self.unread.muted.remove(channel_id);
+        self.unread.notification_levels.remove(channel_id);
+        self.unread.pending_mute.remove(channel_id);
+        self.unread.pending_read_channels.remove(channel_id);
+        self.unread.last_read_post_by_channel.remove(channel_id);
+        self.unread.last_read_request_at.remove(channel_id);
+        self.drafts.remove(channel_id);
+
+        let mut removed_threads = HashSet::new();
+        self.threads.threads.retain(|thread| {
+            if thread.post.channel_id.as_str() == channel_id {
+                removed_threads.insert(thread.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if self.thread.thread_channel_id.as_deref() == Some(channel_id)
+            && let Some(thread_id) = self.thread.selected_thread.clone()
+        {
+            removed_threads.insert(thread_id);
+        }
+        for thread_id in &removed_threads {
+            self.threads.followed_threads.remove(thread_id);
+            self.threads.pending_follows.remove(thread_id);
+            self.threads.pending_thread_reads.remove(thread_id);
+            self.threads.thread_last_read_at.remove(thread_id);
+        }
+
+        if self.previous_channel.as_deref() == Some(channel_id) {
+            self.previous_channel = None;
+        }
+        let selected = self.selected_channel.as_deref() == Some(channel_id);
+        if selected {
+            self.selected_channel = None;
+            self.draft.clear();
+            self.posts = PostsState {
+                jump_generation: self.posts.jump_generation.wrapping_add(1),
+                ..PostsState::default()
+            };
+            self.data_generation = self.data_generation.wrapping_add(1);
+            self.refresh_generation = self.refresh_generation.wrapping_add(1);
+            self.unread_generation = self.unread_generation.wrapping_add(1);
+        }
+        if selected || self.thread.thread_channel_id.as_deref() == Some(channel_id) {
+            self.close_thread();
+        }
+        if self.pinned.channel_id.as_deref() == Some(channel_id) {
+            self.reset_pinned();
+        }
+        if self.members.channel_id.as_deref() == Some(channel_id) {
+            self.reset_members();
+        }
+        self.channel_labels.remove(channel_id);
+        self.rebuild_labels_and_sort();
+        self.set_status(if label.is_empty() {
+            "Left channel".to_owned()
+        } else {
+            format!("Left {label}")
+        });
+        true
     }
 
     pub fn begin_reaction_toggle(&mut self, post_id: &str, emoji_name: &str) -> bool {
@@ -752,6 +845,7 @@ impl AppState {
         self.unread.pending_read_channels.clear();
         self.unread.last_read_request_at.clear();
         self.unread.pending_mute.clear();
+        self.pending_leave_channels.clear();
         self.pending_notifications.clear();
         self.threads.threads.clear();
         self.threads.threads_page = 0;
@@ -1048,6 +1142,7 @@ impl AppState {
         self.thread.thread_open_at_unread = false;
         self.thread.thread_unread_pages = 0;
         self.unread.pending_mute.clear();
+        self.pending_leave_channels.clear();
         self.unread.pending_read_channels.clear();
         self.threads.pending_thread_reads.clear();
         self.threads.pending_follows.clear();
@@ -1099,6 +1194,7 @@ impl AppState {
         };
         self.pending_operations.clear();
         self.pending_reactions.clear();
+        self.pending_leave_channels.clear();
     }
 
     pub fn reset_session(&mut self) {

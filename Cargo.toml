@@ -45,6 +45,8 @@ zeroize = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.6" }
+libloading = "0.8"
+x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "xkb"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
@@ -52,6 +54,7 @@ notify-rust = "4"
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.24", default-features = false }
+windows = { version = "0.62", features = ["Win32_Globalization", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry"] }
 
 [build-dependencies]
@@ -59,7 +62,8 @@ winresource = { version = "0.1", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSApplication", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSApplication", "NSRunningApplication", "NSSpellChecker"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSObjCRuntime", "NSString"] }
 tray-icon = { version = "0.24", default-features = false }
 
 [profile.dev]

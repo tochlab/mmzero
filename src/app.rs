@@ -28,6 +28,7 @@ mod reaction_picker;
 mod realtime;
 mod session;
 mod settings_window;
+mod spellcheck;
 mod trusted_certificate;
 
 use chat::ThreadMenu;
@@ -143,6 +144,7 @@ pub struct App {
     threads_refresh_due: Option<std::time::Instant>,
     tray: Option<crate::tray::SystemTray>,
     notifications: Option<NotificationWorker>,
+    spellcheck: spellcheck::SpellcheckUi,
     attention_requested: bool,
     shutting_down: bool,
     window_hidden: bool,
@@ -191,6 +193,13 @@ impl App {
         });
         let focus_login_password =
             chrome::should_focus_login_password(&values.url, &values.username);
+        let spellcheck_context = ctx.clone();
+        let spellcheck_language =
+            (!values.spell_check_language.is_empty()).then(|| values.spell_check_language.clone());
+        let spellcheck = spellcheck::SpellcheckUi::new(
+            move || spellcheck_context.request_repaint(),
+            spellcheck_language,
+        );
         Self {
             state,
             rx,
@@ -246,6 +255,7 @@ impl App {
             threads_refresh_due: None,
             tray: None,
             notifications: NotificationWorker::new(),
+            spellcheck,
             attention_requested: false,
             shutting_down: false,
             window_hidden: false,
@@ -382,6 +392,7 @@ impl App {
         );
         self.drain_events();
         self.settle_tasks();
+        self.update_spellcheck(ctx);
         self.poll_untrusted_certificate();
         self.run_pending_permalink();
         self.run_pending_thread_focus();

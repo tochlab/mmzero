@@ -4545,3 +4545,106 @@ fn successful_read_mark_requests_an_unread_refresh() {
     });
     assert!(actions.contains(&Action::RefreshUnread));
 }
+
+#[test]
+fn leaving_the_selected_channel_removes_it_and_clears_the_view() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.draft = "draft".to_owned();
+    state.posts.posts = vec![post("p", "a", 10)];
+    state.thread.selected_thread = Some("root".to_owned());
+    state.thread.thread_channel_id = Some("a".to_owned());
+    state.threads.threads = vec![user_thread("root", "a", 10), user_thread("t-b", "b", 10)];
+    state.threads.followed_threads.insert("root".to_owned());
+    state.threads.followed_threads.insert("t-b".to_owned());
+    state.favorites.channels.insert("a".to_owned());
+    state.unread.muted.insert("a".to_owned());
+    state.pinned.channel_id = Some("a".to_owned());
+    state.members.channel_id = Some("a".to_owned());
+    assert!(state.begin_channel_leave("a"));
+
+    let actions = state.apply_event(UiEvent::ChannelLeft {
+        channel_id: "a".to_owned(),
+        result: Ok(()),
+    });
+
+    assert!(!state.is_known_channel("a"));
+    assert_eq!(state.selected_channel, None);
+    assert!(state.posts.posts.is_empty());
+    assert!(state.draft.is_empty());
+    assert!(!state.is_favorite_channel("a"));
+    assert!(!state.is_channel_muted("a"));
+    assert!(!state.is_thread_followed("root"));
+    assert!(state.is_thread_followed("t-b"));
+    assert_eq!(state.threads.threads.len(), 1);
+    assert_eq!(state.threads.threads[0].id, "t-b");
+    assert!(state.thread.selected_thread.is_none());
+    assert!(state.pinned.channel_id.is_none());
+    assert!(state.members.channel_id.is_none());
+    assert!(actions.contains(&Action::RefreshUnread));
+    assert!(actions.contains(&Action::RefreshThreads));
+    assert_eq!(state.notice_text(), Some("Left a"));
+}
+
+#[test]
+fn leaving_another_channel_keeps_the_current_selection() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("b".to_owned());
+    state.draft = "keep me".to_owned();
+    state.posts.posts = vec![post("p", "b", 10)];
+    assert!(state.begin_channel_leave("a"));
+
+    state.apply_event(UiEvent::ChannelLeft {
+        channel_id: "a".to_owned(),
+        result: Ok(()),
+    });
+
+    assert!(state.is_known_channel("b"));
+    assert!(!state.is_known_channel("a"));
+    assert_eq!(state.selected_channel.as_deref(), Some("b"));
+    assert_eq!(state.draft, "keep me");
+    assert_eq!(state.posts.posts.len(), 1);
+}
+
+#[test]
+fn a_failed_leave_keeps_the_channel_and_reports_the_error() {
+    let mut state = state_with_channels();
+    assert!(state.begin_channel_leave("a"));
+    let actions = state.apply_event(UiEvent::ChannelLeft {
+        channel_id: "a".to_owned(),
+        result: Err(ApiError::Internal("cannot leave".to_owned())),
+    });
+
+    assert!(state.is_known_channel("a"));
+    assert!(!state.is_channel_leave_pending("a"));
+    assert!(actions.is_empty());
+    assert!(state.notice_is_error());
+}
+
+#[test]
+fn a_stale_leave_result_is_ignored() {
+    let mut state = state_with_channels();
+    let actions = state.apply_event(UiEvent::ChannelLeft {
+        channel_id: "a".to_owned(),
+        result: Ok(()),
+    });
+
+    assert!(state.is_known_channel("a"));
+    assert!(actions.is_empty());
+    assert_eq!(state.notice_text(), None);
+}
+
+#[test]
+fn direct_messages_cannot_be_left_as_channels() {
+    let mut state = state_with_channels();
+    assert!(!state.begin_channel_leave("dm"));
+    assert!(!state.is_channel_leave_pending("dm"));
+}
+
+#[test]
+fn clear_pending_requests_releases_pending_channel_leave() {
+    let mut state = state_with_channels();
+    assert!(state.begin_channel_leave("a"));
+    state.clear_pending_requests();
+    assert!(!state.is_channel_leave_pending("a"));
+}
