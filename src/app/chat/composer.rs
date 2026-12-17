@@ -57,6 +57,7 @@ impl App {
         let mut attach = false;
         let mut mention_active = false;
         let mut remove_files = Vec::new();
+        let spellcheck_ranges = self.spellcheck_ranges();
         let mut edit_outcome = EditComposerOutcome::default();
         let mut row_outcome = None;
         egui::Panel::bottom(ui::COMPOSER_PANEL_ID)
@@ -69,8 +70,11 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(8, 6))
                         .show(ui, |ui| {
                             if editing {
-                                edit_outcome =
-                                    self.show_edit_composer_row(ui, self.settings.send_shortcut);
+                                edit_outcome = self.show_edit_composer_row(
+                                    ui,
+                                    self.settings.send_shortcut,
+                                    &spellcheck_ranges,
+                                );
                             } else {
                                 remove_files = ui
                                     .add_enabled_ui(!sending, |ui| {
@@ -100,6 +104,7 @@ impl App {
                                         error: self.mention_error.as_deref(),
                                         request_focus,
                                         secondary_click,
+                                        spellcheck_ranges: &spellcheck_ranges,
                                     },
                                 );
                                 send = outcome.send;

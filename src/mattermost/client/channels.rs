@@ -56,6 +56,16 @@ impl ApiClient {
         .await?;
         Ok(())
     }
+    pub async fn leave_channel(&self, channel_id: &str) -> Result<(), ApiError> {
+        let user_id = path_segment(self.current_user_id()?);
+        let channel_id = path_segment(channel_id);
+        let path = format!("channels/{channel_id}/members/{user_id}");
+        self.send_request(&|client| {
+            client.authorized_json(client.http.delete(client.endpoint(&path)?))
+        })
+        .await?;
+        Ok(())
+    }
     pub async fn unread_snapshot(
         &self,
         channels: &[Channel],

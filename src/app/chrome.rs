@@ -345,6 +345,31 @@ impl App {
         self.persist_settings();
     }
 
+    pub(super) fn set_spell_check(&mut self, enabled: bool) {
+        if self.settings.spell_check == enabled {
+            return;
+        }
+        self.settings.spell_check = enabled;
+        if enabled {
+            self.spellcheck.probe();
+        } else {
+            self.spellcheck.clear();
+        }
+        self.persist_settings();
+    }
+
+    pub(super) fn set_spell_check_language(&mut self, language: String) {
+        let language = language.trim().to_owned();
+        if self.settings.spell_check_language == language {
+            return;
+        }
+        self.settings.spell_check_language = language;
+        let override_language = (!self.settings.spell_check_language.is_empty())
+            .then(|| self.settings.spell_check_language.clone());
+        self.spellcheck.set_language_override(override_language);
+        self.persist_settings();
+    }
+
     pub(super) fn apply_notification_settings(&mut self) {
         self.state.set_notification_prefs(NotificationPrefs {
             enabled: self.settings.notifications_enabled,

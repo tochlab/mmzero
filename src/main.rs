@@ -17,6 +17,7 @@ mod preview;
 mod reactions;
 mod settings;
 mod shell;
+mod spellcheck;
 mod state;
 mod tray;
 mod ui;

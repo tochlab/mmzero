@@ -139,6 +139,10 @@ pub enum UiEvent {
         muted: bool,
         result: Result<(), ApiError>,
     },
+    ChannelLeft {
+        channel_id: String,
+        result: Result<(), ApiError>,
+    },
     ReadMarkSucceeded {
         channel_id: String,
         post_id: String,
@@ -231,6 +235,9 @@ pub enum Action {
     SetChannelMuted {
         channel_id: String,
         muted: bool,
+    },
+    LeaveChannel {
+        channel_id: String,
     },
     TogglePinned {
         channel_id: String,
@@ -826,6 +833,18 @@ impl AppState {
                         } else {
                             self.unread.muted.remove(&channel_id);
                         }
+                        actions.push(Action::RefreshUnread);
+                        actions.push(Action::RefreshThreads);
+                    }
+                    Err(error) => actions.extend(self.handle_api_error(&error)),
+                }
+            }
+            UiEvent::ChannelLeft { channel_id, result } => {
+                if !self.apply_channel_left(&channel_id, result.is_ok()) {
+                    return actions;
+                }
+                match result {
+                    Ok(()) => {
                         actions.push(Action::RefreshUnread);
                         actions.push(Action::RefreshThreads);
                     }

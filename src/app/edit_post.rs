@@ -21,6 +21,14 @@ impl EditPost {
         &self.post_id
     }
 
+    pub(super) fn channel_id(&self) -> &str {
+        &self.channel_id
+    }
+
+    pub(super) fn draft(&self) -> &str {
+        &self.draft
+    }
+
     fn can_save(&self) -> bool {
         !self.pending && !self.draft.trim().is_empty() && self.draft != self.original
     }
@@ -63,6 +71,7 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         send_shortcut: SendShortcut,
+        spellcheck_ranges: &[std::ops::Range<usize>],
     ) -> EditComposerOutcome {
         let mut outcome = EditComposerOutcome::default();
         let modal_open = self.has_modal();
@@ -115,6 +124,7 @@ impl App {
                 error: mention_error,
                 request_focus,
                 secondary_click,
+                spellcheck_ranges,
             },
         );
         if !pending && !modal_open {

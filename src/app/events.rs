@@ -175,6 +175,7 @@ pub(super) enum TaskKind {
     Presence,
     CustomStatuses,
     Mute,
+    LeaveChannel,
     Pin,
     Reaction,
     ThreadRead,
@@ -210,6 +211,7 @@ impl TaskKind {
             | Self::JumpPost
             | Self::UnreadWindow
             | Self::Mute
+            | Self::LeaveChannel
             | Self::Pin
             | Self::ThreadRead
             | Self::ChannelRead
@@ -652,7 +654,21 @@ impl App {
                 UiEvent::UserCustomStatusesLoaded { result: Err(error), .. }
                     if !error.is_unauthorized()
             );
+            let leave_success = match &event {
+                UiEvent::ChannelLeft {
+                    channel_id,
+                    result: Ok(()),
+                } if self.state.is_channel_leave_pending(channel_id) => Some((
+                    channel_id.clone(),
+                    self.state.selected_channel.as_deref() == Some(channel_id.as_str()),
+                    self.state.thread.thread_channel_id.as_deref() == Some(channel_id.as_str()),
+                )),
+                _ => None,
+            };
             let actions = self.state.apply_event(event);
+            if let Some((channel_id, was_selected, had_open_thread)) = leave_success {
+                self.after_channel_left(&channel_id, was_selected, had_open_thread);
+            }
             if custom_emoji_changed {
                 self.heights.clear();
                 self.markdown.clear();
@@ -994,6 +1010,7 @@ impl App {
             Action::SetChannelMuted { channel_id, muted } => {
                 self.set_channel_muted(channel_id, muted)
             }
+            Action::LeaveChannel { channel_id } => self.leave_channel(channel_id),
             Action::TogglePinned { channel_id } => self.toggle_pinned(channel_id),
             Action::LoadPinned { channel_id } => self.load_pinned(channel_id),
             Action::ToggleMembers { channel_id } => self.toggle_members(channel_id),

@@ -19,6 +19,10 @@ impl DeletePost {
         &self.post_id
     }
 
+    pub(super) fn channel_id(&self) -> &str {
+        &self.channel_id
+    }
+
     pub(super) fn is_pending(&self) -> bool {
         self.pending
     }
