@@ -68,7 +68,7 @@ impl Drop for NotificationWorker {
 
 fn run(receiver: Receiver<Message>) {
     let mut active = Vec::new();
-    let mut backend = backend::Backend::default();
+    let mut backend = backend::Backend::new();
     while let Ok(message) = receiver.recv() {
         match message {
             Message::Shutdown => break,
@@ -161,6 +161,10 @@ mod backend {
     }
 
     impl Backend {
+        pub(super) fn new() -> Self {
+            Self::default()
+        }
+
         pub(super) fn show(
             &mut self,
             title: &str,
@@ -266,16 +270,21 @@ mod backend {
 
 #[cfg(not(target_os = "linux"))]
 mod backend {
+    #[cfg(windows)]
+    use crate::windows::APP_USER_MODEL_ID;
     #[cfg(all(unix, not(target_os = "macos")))]
     use notify_rust::Hint;
     use notify_rust::Notification;
 
-    #[derive(Default)]
     pub(super) struct Backend;
 
     pub(super) struct NotificationHandle(notify_rust::NotificationHandle);
 
     impl Backend {
+        pub(super) fn new() -> Self {
+            Self
+        }
+
         pub(super) fn show(
             &mut self,
             title: &str,
@@ -285,6 +294,8 @@ mod backend {
             let _ = sound;
             let mut builder = Notification::new();
             builder.appname("mmzero").summary(title).body(body);
+            #[cfg(windows)]
+            builder.app_id(APP_USER_MODEL_ID);
             #[cfg(all(unix, not(target_os = "macos")))]
             if sound {
                 builder.sound_name("message-new-instant");

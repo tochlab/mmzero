@@ -140,9 +140,11 @@ First-version target: one server, team switching, joined channels, DMs incl. gro
 - `src/app/download.rs` — background downloads + status reporting.
 - `src/app/notifications.rs` — native notification worker: bounded sync_channel, detached thread, coalescing (`N new messages`), max 3 active, clear; Linux zbus 5 direct, others `notify-rust`.
 - `assets/emoji/` — generated system emoji (`emoji.bin`, `index.json`, `LICENSE`); `examples/gen_emoji.rs` (feature `gen-emoji`) regenerates from Fluent Emoji Color SVGs + emoji-data names.
-- `src/icon_shape.rs` — shared icon geometry for window/tray/macOS template/`.app` (tray unread badge anchored bottom-right); `examples/gen_icon.rs` writes `assets/icons/macos/AppIcon.icns`; `#[allow(dead_code)]` at crate root.
+- `src/icon_shape.rs` — shared icon geometry for window/tray/macOS template/`.app` (tray unread badge anchored bottom-right); `examples/gen_icon.rs` writes `assets/icons/macos/AppIcon.icns` and `assets/icons/windows/mmzero.ico`; `#[allow(dead_code)]` at crate root.
 - `packaging/macos/Info.plist` — `.app` manifest (`dev.tochlab.mmzero`, macOS 13.0 min, icon, disclaimer, `__VERSION__` substituted by release).
-- `assets/icons/macos/` — generated `AppIcon.icns`; regenerate with `cargo run --release --example gen_icon` after shape changes; test compares committed 128 px payload.
+- `assets/icons/macos/`, `assets/icons/windows/` — generated `AppIcon.icns` and `mmzero.ico`; regenerate both with `cargo run --release --example gen_icon` after shape changes; tests compare the committed macOS 128 px PNG payload and Windows 128 px DIB payload.
+- `build.rs` — on Windows targets embeds `assets/icons/windows/mmzero.ico` and version info into `mmzero.exe` via `winresource`.
+- `src/windows.rs` — Windows notification identity: writes `%APPDATA%\mmzero\notification-icon.png` and registers `HKCU\Software\Classes\AppUserModelId\dev.tochlab.mmzero` (`DisplayName`, `IconUri`); no process AUMID or Start Menu shortcut, so taskbar pins use the embedded exe icon.
 - `assets/icons/` — MIT `ui-icons.ttf` subset (☰, 🗐, ✔), license/regeneration notes; appended as fallback by `chrome::install_ui_icon_font`.
 
 ## Known pitfalls

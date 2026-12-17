@@ -20,10 +20,14 @@ mod shell;
 mod state;
 mod tray;
 mod ui;
+#[cfg(windows)]
+mod windows;
 
 use std::sync::Arc;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    windows::register_app_identity();
     let loaded = settings::SettingsStore::load();
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
