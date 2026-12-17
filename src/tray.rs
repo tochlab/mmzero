@@ -789,8 +789,6 @@ const TEMPLATE_ICON_SIZE: usize = 44;
 
 const WINDOW_ICON_SIZE: usize = 64;
 
-const WINDOW_ICON_COLOR: [u8; 4] = [211, 211, 211, 255];
-
 #[cfg(any(windows, target_os = "linux", test))]
 const LIGHT_ICON_COLOR: [u8; 4] = [211, 211, 211, 255];
 
@@ -851,11 +849,7 @@ fn template_icon(key: TrayIconKey) -> Icon {
 
 pub(crate) fn window_icon() -> egui::IconData {
     egui::IconData {
-        rgba: icon_shape::rgba(
-            WINDOW_ICON_SIZE,
-            WINDOW_ICON_COLOR,
-            icon_shape::bubble_contains,
-        ),
+        rgba: icon_shape::app_icon_rgba(WINDOW_ICON_SIZE),
         width: WINDOW_ICON_SIZE as u32,
         height: WINDOW_ICON_SIZE as u32,
     }
@@ -1024,5 +1018,63 @@ mod tests {
             .expect("the icon payload is a PNG image")
             .into_rgba8();
         assert_eq!(decoded.as_raw(), &icon_shape::app_icon_rgba(128));
+    }
+
+    #[test]
+    fn the_windows_application_icon_is_generated_from_the_current_shape() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/icons/windows/mmzero.ico");
+        let data = std::fs::read(&path).expect("the Windows application icon is committed");
+        assert_eq!(u16::from_le_bytes([data[0], data[1]]), 0);
+        assert_eq!(u16::from_le_bytes([data[2], data[3]]), 1);
+        let count = u16::from_le_bytes([data[4], data[5]]) as usize;
+        assert_eq!(count, 7);
+
+        let mut entries = Vec::new();
+        for index in 0..count {
+            let offset = 6 + index * 16;
+            let width = data[offset] as usize;
+            let height = data[offset + 1] as usize;
+            let width = if width == 0 { 256 } else { width };
+            let height = if height == 0 { 256 } else { height };
+            assert_eq!(width, height);
+            let length =
+                u32::from_le_bytes(data[offset + 8..offset + 12].try_into().unwrap()) as usize;
+            let start =
+                u32::from_le_bytes(data[offset + 12..offset + 16].try_into().unwrap()) as usize;
+            assert!(start + length <= data.len());
+            entries.push((width, &data[start..start + length]));
+        }
+
+        let mut sizes: Vec<usize> = entries.iter().map(|(size, _)| *size).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [16, 24, 32, 48, 64, 128, 256]);
+
+        let (_, png) = entries.iter().find(|(size, _)| *size == 256).unwrap();
+        assert_eq!(
+            &png[..8],
+            &[137, 80, 78, 71, 13, 10, 26, 10],
+            "the 256 pixel entry is a PNG image"
+        );
+
+        let (_, dib) = entries.iter().find(|(size, _)| *size == 128).unwrap();
+        assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
+        assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 128);
+        assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 256);
+        assert_eq!(u16::from_le_bytes(dib[12..14].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(dib[14..16].try_into().unwrap()), 32);
+        let mut rgba = vec![0u8; 128 * 128 * 4];
+        for y in 0..128 {
+            let source_y = 128 - 1 - y;
+            for x in 0..128 {
+                let source = 40 + (source_y * 128 + x) * 4;
+                let target = (y * 128 + x) * 4;
+                rgba[target] = dib[source + 2];
+                rgba[target + 1] = dib[source + 1];
+                rgba[target + 2] = dib[source];
+                rgba[target + 3] = dib[source + 3];
+            }
+        }
+        assert_eq!(rgba, icon_shape::app_icon_rgba(128));
     }
 }
