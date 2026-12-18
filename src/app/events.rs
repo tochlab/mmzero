@@ -6,8 +6,11 @@ use std::time::Duration;
 
 use tokio::task::AbortHandle;
 
-use crate::mattermost::{ApiError, Channel, MentionUser, Post, UserProfile};
+use crate::mattermost::{
+    ApiError, Channel, CustomStatus, MentionUser, OwnStatus, Post, UserProfile,
+};
 use crate::state::{Action, OperationKind, UiEvent};
+use crate::status::StatusChoice;
 use crate::ui;
 
 use super::session::RECENT_EMOJI_RETRY_DELAY;
@@ -93,6 +96,20 @@ pub(super) enum AppEvent {
         channel_id: String,
         result: Result<Vec<Post>, ApiError>,
     },
+    OwnStatusLoaded {
+        request_id: u64,
+        result: Result<OwnStatus, ApiError>,
+    },
+    PresenceUpdated {
+        request_id: u64,
+        choice: StatusChoice,
+        result: Result<(crate::mattermost::PresenceStatus, i64), ApiError>,
+    },
+    CustomStatusUpdated {
+        request_id: u64,
+        custom_status: Option<CustomStatus>,
+        result: Result<(), ApiError>,
+    },
 }
 
 pub(super) enum IncomingEvent {
@@ -174,6 +191,8 @@ pub(super) enum TaskKind {
     Profile,
     Presence,
     CustomStatuses,
+    OwnStatusLoad,
+    OwnStatusUpdate,
     Mute,
     LeaveChannel,
     Pin,
@@ -229,6 +248,8 @@ impl TaskKind {
             | Self::Profile
             | Self::Presence
             | Self::CustomStatuses
+            | Self::OwnStatusLoad
+            | Self::OwnStatusUpdate
             | Self::Reaction
             | Self::EditPost
             | Self::DeletePost
@@ -427,6 +448,7 @@ impl App {
             Action::LoadFavorites,
             Action::LoadCustomEmoji,
             Action::LoadRecentEmoji,
+            Action::LoadOwnStatus,
         ];
         if self.state.posts.latest_loaded
             && let Some(channel_id) = self.state.selected_channel.clone()
@@ -924,6 +946,19 @@ impl App {
                 channel_id,
                 result,
             } => self.complete_unread_window(request_id, channel_id, result),
+            AppEvent::OwnStatusLoaded { request_id, result } => {
+                self.complete_own_status_load(request_id, result);
+            }
+            AppEvent::PresenceUpdated {
+                request_id,
+                choice,
+                result,
+            } => self.complete_presence_update(request_id, choice, result),
+            AppEvent::CustomStatusUpdated {
+                request_id,
+                custom_status,
+                result,
+            } => self.complete_custom_status_update(request_id, custom_status, result),
         }
     }
 
@@ -975,6 +1010,7 @@ impl App {
             Action::RefreshNavigation => self.refresh_navigation(),
             Action::LoadCustomEmoji => self.load_custom_emoji(),
             Action::LoadRecentEmoji => self.load_recent_emoji(),
+            Action::LoadOwnStatus => self.load_own_status(),
             Action::MarkChannelRead {
                 channel_id,
                 previous_channel_id,

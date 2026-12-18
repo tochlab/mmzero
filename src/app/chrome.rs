@@ -1,7 +1,10 @@
+use crate::custom_status::{is_active, status_text};
+use crate::mattermost::PresenceStatus;
 use crate::settings::{
     DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, SendShortcut, Theme, WindowGeometry,
 };
 use crate::state::NotificationPrefs;
+use crate::status::{DND_DURATION_MINUTES, StatusChoice, duration_label, format_until};
 use crate::ui;
 
 use super::App;
@@ -9,18 +12,118 @@ use super::App;
 const UI_ICON_FONT: &[u8] = include_bytes!("../../assets/icons/ui-icons.ttf");
 const UI_ICON_FONT_NAME: &str = "mmzero-ui-icons";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MenuAction {
+    SetStatus(StatusChoice),
+    OpenCustomStatus,
     Settings,
     About,
     SignOut,
     Quit,
 }
 
+pub(super) struct MenuOutcome {
+    pub action: Option<MenuAction>,
+    pub refresh_status: bool,
+}
+
 impl App {
-    pub(super) fn show_menu_button(&self, ui: &mut egui::Ui) -> Option<MenuAction> {
+    pub(super) fn show_menu_button(&self, ui: &mut egui::Ui) -> MenuOutcome {
         let mut action = None;
+        let mut refresh_status = false;
+        let signed_in = self.state.api.is_some();
+        let own = &self.state.own_status;
+        let updating = own.updating;
         let menu = ui.menu_button("☰", |ui| {
+            if signed_in {
+                let status_menu = ui.menu_button("Status", |ui| {
+                    if ui
+                        .add_enabled(
+                            !updating,
+                            egui::Button::new(menu_check_label(
+                                own.presence == PresenceStatus::Online,
+                                "Online",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        action = Some(MenuAction::SetStatus(StatusChoice::Online));
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            !updating,
+                            egui::Button::new(menu_check_label(
+                                own.presence == PresenceStatus::Away,
+                                "Away",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        action = Some(MenuAction::SetStatus(StatusChoice::Away));
+                        ui.close();
+                    }
+                    let dnd_menu =
+                        ui.menu_button(menu_check_label(own.is_dnd(), "Do Not Disturb"), |ui| {
+                            if let Some(until) = own.dnd_until() {
+                                ui.weak(format_until(until));
+                                ui.separator();
+                            }
+                            if ui
+                                .add_enabled(
+                                    !updating,
+                                    egui::Button::new(menu_check_label(
+                                        own.is_dnd() && own.dnd_end_time == 0,
+                                        "Don't clear",
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                action = Some(MenuAction::SetStatus(StatusChoice::Dnd(None)));
+                                ui.close();
+                            }
+                            ui.separator();
+                            for minutes in DND_DURATION_MINUTES {
+                                if ui
+                                    .add_enabled(
+                                        !updating,
+                                        egui::Button::new(duration_label(minutes)),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(MenuAction::SetStatus(StatusChoice::Dnd(Some(
+                                        minutes,
+                                    ))));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    if dnd_menu.response.clicked() {
+                        refresh_status = true;
+                    }
+                    if let Some(custom) = own
+                        .custom_status
+                        .as_ref()
+                        .filter(|custom| is_active(custom))
+                    {
+                        let text = status_text(custom);
+                        if !text.is_empty() {
+                            ui.weak(format!("Custom: {text}"));
+                        }
+                    }
+                    if ui
+                        .add_enabled(!updating, egui::Button::new("Set custom status"))
+                        .clicked()
+                    {
+                        action = Some(MenuAction::OpenCustomStatus);
+                        ui.close();
+                    }
+                });
+                if status_menu.response.clicked() {
+                    refresh_status = true;
+                }
+                ui.separator();
+            }
             if ui.button("Settings").clicked() {
                 action = Some(MenuAction::Settings);
                 ui.close();
@@ -29,7 +132,7 @@ impl App {
                 action = Some(MenuAction::About);
                 ui.close();
             }
-            if self.state.api.is_some() {
+            if signed_in {
                 ui.separator();
                 if ui.button("Sign out").clicked() {
                     action = Some(MenuAction::SignOut);
@@ -42,8 +145,14 @@ impl App {
                 ui.close();
             }
         });
+        if menu.response.clicked() {
+            refresh_status = true;
+        }
         menu.response.on_hover_text("Menu");
-        action
+        MenuOutcome {
+            action,
+            refresh_status,
+        }
     }
 
     pub(super) fn show_login_menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -55,8 +164,12 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some(action) = self.show_menu_button(ui) {
+                    let outcome = self.show_menu_button(ui);
+                    if let Some(action) = outcome.action {
                         self.pending_menu_action = Some(action);
+                    }
+                    if outcome.refresh_status {
+                        self.pending_status_refresh = true;
                     }
                 });
             });
@@ -64,6 +177,8 @@ impl App {
 
     pub(super) fn handle_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
         match action {
+            MenuAction::SetStatus(choice) => self.apply_status_choice(choice),
+            MenuAction::OpenCustomStatus => self.open_custom_status(),
             MenuAction::Settings => self.open_settings(),
             MenuAction::About => self.open_about(),
             MenuAction::SignOut => self.logout(),
@@ -121,7 +236,7 @@ impl App {
             });
     }
 
-    fn close_transient_menus(&mut self) {
+    pub(super) fn close_transient_menus(&mut self) {
         self.overlays.profile_card = None;
         self.overlays.thread_menu = None;
         self.overlays.composer_menu = None;
@@ -129,6 +244,7 @@ impl App {
         self.overlays.navigation_menu = None;
         self.close_create_chat();
         self.overlays.emoji_picker = None;
+        self.overlays.custom_status = None;
         self.close_image_viewer();
         self.attachment_picker = None;
         self.close_delete_post();
@@ -471,6 +587,14 @@ impl App {
         if let Some(geometry) = geometry {
             self.settings.window = Some(geometry);
         }
+    }
+}
+
+fn menu_check_label(selected: bool, label: &str) -> String {
+    if selected {
+        format!("✔ {label}")
+    } else {
+        label.to_owned()
     }
 }
 

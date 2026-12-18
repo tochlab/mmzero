@@ -1,5 +1,5 @@
 use super::*;
-use crate::mattermost::CustomStatus;
+use crate::mattermost::{CustomStatus, OwnStatus};
 
 const MAX_SEARCH_LIMIT: usize = 200;
 
@@ -324,6 +324,91 @@ impl ApiClient {
             .map(|status| (status.user_id.clone(), status.presence_status()))
             .filter(|(_, status)| *status != PresenceStatus::Unknown)
             .collect())
+    }
+
+    pub async fn own_status(&self) -> Result<OwnStatus, ApiError> {
+        let user_id = path_segment(self.current_user_id()?);
+        let status_path = format!("users/{user_id}/status");
+        let user_path = format!("users/{user_id}");
+        let (status, user) = tokio::join!(
+            self.get_json::<UserStatus>(&status_path, &[]),
+            self.get_json::<User>(&user_path, &[])
+        );
+        let status = status?;
+        let user = user?;
+        Ok(OwnStatus {
+            presence: status.presence_status(),
+            dnd_end_time: status.dnd_end_time(),
+            custom_status: user.custom_status(),
+        })
+    }
+
+    pub async fn set_own_status(
+        &self,
+        status: &str,
+        dnd_end_time: i64,
+    ) -> Result<(PresenceStatus, i64), ApiError> {
+        #[derive(Serialize)]
+        struct UpdateStatus<'a> {
+            user_id: &'a str,
+            status: &'a str,
+            dnd_end_time: i64,
+        }
+        let user_id = self.current_user_id()?;
+        let path = format!("users/{}/status", path_segment(user_id));
+        let updated: UserStatus = self
+            .put_json(
+                &path,
+                &UpdateStatus {
+                    user_id,
+                    status,
+                    dnd_end_time,
+                },
+            )
+            .await?;
+        Ok((updated.presence_status(), updated.dnd_end_time()))
+    }
+
+    pub async fn set_own_custom_status(
+        &self,
+        emoji: &str,
+        text: &str,
+        expires_at: Option<&str>,
+    ) -> Result<(), ApiError> {
+        #[derive(Serialize)]
+        struct UpdateCustomStatus<'a> {
+            emoji: &'a str,
+            text: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            duration: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            expires_at: Option<&'a str>,
+        }
+        let user_id = path_segment(self.current_user_id()?);
+        let path = format!("users/{user_id}/status/custom");
+        let body = UpdateCustomStatus {
+            emoji,
+            text,
+            duration: expires_at.map(|_| "date_and_time"),
+            expires_at,
+        };
+        self.send_request(&|client| {
+            Ok(client
+                .authorized_json(client.http.put(client.endpoint(&path)?))?
+                .json(&body))
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn clear_own_custom_status(&self) -> Result<(), ApiError> {
+        let user_id = path_segment(self.current_user_id()?);
+        let path = format!("users/{user_id}/status/custom");
+        self.send_request(&|client| {
+            client.authorized_json(client.http.delete(client.endpoint(&path)?))
+        })
+        .await?;
+        Ok(())
     }
 
     pub async fn user_profile(&self, user_id: &str) -> Result<UserProfile, ApiError> {

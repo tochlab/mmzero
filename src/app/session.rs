@@ -1300,6 +1300,9 @@ impl App {
         self.overlays.untrusted_certificate = None;
         self.requests.delete_post = self.requests.delete_post.wrapping_add(1);
         self.pending_menu_action = None;
+        self.pending_status_refresh = false;
+        self.requests.own_status = self.requests.own_status.wrapping_add(1);
+        self.requests.status_update = self.requests.status_update.wrapping_add(1);
         self.pending_permalink = None;
         self.pending_thread_focus = None;
         self.history_scroll_offset = None;
@@ -1312,6 +1315,7 @@ impl App {
         self.overlays.navigation_menu = None;
         self.overlays.create_chat = None;
         self.overlays.emoji_picker = None;
+        self.overlays.custom_status = None;
         self.emoji_textures.clear();
         self.emoji_loader.set_api(None);
         self.emoji_loader.clear();

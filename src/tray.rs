@@ -5,18 +5,22 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use crate::icon_shape::{self, Badge};
+use crate::mattermost::PresenceStatus;
 use crate::settings::TrayIconTheme;
 use crate::state::{TrayBadge, TrayStatus};
+#[cfg(target_os = "linux")]
+use crate::status::DND_DURATION_MINUTES;
+use crate::status::{StatusChoice, duration_label, format_until};
 
 #[cfg(any(windows, target_os = "macos"))]
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[cfg(windows)]
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
 #[cfg(target_os = "macos")]
 use tray_icon::menu::{
-    Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
+    CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
     accelerator::{Accelerator, Code, Modifiers as MenuModifiers},
 };
 
@@ -28,6 +32,24 @@ const TRAY_MENU_NOTIFICATIONS_ID: &str = "mmzero-tray-notifications";
 const TRAY_MENU_SETTINGS_ID: &str = "mmzero-tray-settings";
 #[cfg(any(windows, target_os = "macos"))]
 const TRAY_MENU_QUIT_ID: &str = "mmzero-tray-quit";
+#[cfg(any(windows, target_os = "macos"))]
+const TRAY_MENU_STATUS_ONLINE_ID: &str = "mmzero-tray-status-online";
+#[cfg(any(windows, target_os = "macos"))]
+const TRAY_MENU_STATUS_AWAY_ID: &str = "mmzero-tray-status-away";
+#[cfg(any(windows, target_os = "macos"))]
+const TRAY_MENU_STATUS_DND_FOREVER_ID: &str = "mmzero-tray-status-dnd-forever";
+#[cfg(any(windows, target_os = "macos"))]
+const TRAY_MENU_STATUS_DND_30_ID: &str = "mmzero-tray-status-dnd-30";
+#[cfg(any(windows, target_os = "macos"))]
+const TRAY_MENU_STATUS_DND_60_ID: &str = "mmzero-tray-status-dnd-60";
+#[cfg(any(windows, target_os = "macos"))]
+const TRAY_MENU_STATUS_DND_120_ID: &str = "mmzero-tray-status-dnd-120";
+#[cfg(any(windows, target_os = "macos"))]
+const TRAY_MENU_STATUS_DND_240_ID: &str = "mmzero-tray-status-dnd-240";
+#[cfg(any(windows, target_os = "macos"))]
+const TRAY_MENU_STATUS_DND_480_ID: &str = "mmzero-tray-status-dnd-480";
+#[cfg(any(windows, target_os = "macos"))]
+const TRAY_MENU_STATUS_CUSTOM_ID: &str = "mmzero-tray-status-custom";
 
 #[cfg(target_os = "macos")]
 const APP_MENU_CLOSE_ID: &str = "mmzero-app-close";
@@ -48,6 +70,226 @@ struct Requests {
     hide: AtomicBool,
     settings: AtomicBool,
     about: AtomicBool,
+    status_refresh: AtomicBool,
+    status_action: Mutex<Option<TrayStatusAction>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrayStatusAction {
+    Set(StatusChoice),
+    OpenCustomStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TrayOwnStatus {
+    pub signed_in: bool,
+    pub presence: PresenceStatus,
+    pub dnd_end_time: i64,
+    pub updating: bool,
+}
+
+impl Default for TrayOwnStatus {
+    fn default() -> Self {
+        Self {
+            signed_in: false,
+            presence: PresenceStatus::Unknown,
+            dnd_end_time: 0,
+            updating: false,
+        }
+    }
+}
+
+impl TrayOwnStatus {
+    fn is_dnd(self) -> bool {
+        self.signed_in && self.presence == PresenceStatus::Dnd
+    }
+
+    fn dnd_label(self) -> String {
+        let base = if self.is_dnd() {
+            "✓ Do Not Disturb"
+        } else {
+            "Do Not Disturb"
+        };
+        match self.dnd_until() {
+            Some(until) => format!("{base} ({until})"),
+            None => base.to_owned(),
+        }
+    }
+
+    fn dnd_until(self) -> Option<String> {
+        self.is_dnd()
+            .then(|| (self.dnd_end_time > 0).then(|| format_until(self.dnd_end_time)))
+            .flatten()
+    }
+
+    fn enabled(self) -> bool {
+        self.signed_in && !self.updating
+    }
+}
+
+impl Requests {
+    fn set_status_action(&self, action: TrayStatusAction) {
+        *self
+            .status_action
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(action);
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+struct NativeStatusMenu {
+    submenu: Submenu,
+    online: CheckMenuItem,
+    away: CheckMenuItem,
+    dnd: Submenu,
+    dnd_items: Vec<(CheckMenuItem, TrayStatusAction)>,
+    custom: MenuItem,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl NativeStatusMenu {
+    fn new() -> Self {
+        let online =
+            CheckMenuItem::with_id(TRAY_MENU_STATUS_ONLINE_ID, "Online", false, false, None);
+        let away = CheckMenuItem::with_id(TRAY_MENU_STATUS_AWAY_ID, "Away", false, false, None);
+        let dnd_items = vec![
+            (
+                CheckMenuItem::with_id(
+                    TRAY_MENU_STATUS_DND_FOREVER_ID,
+                    "Don't clear",
+                    false,
+                    false,
+                    None,
+                ),
+                TrayStatusAction::Set(StatusChoice::Dnd(None)),
+            ),
+            (
+                CheckMenuItem::with_id(
+                    TRAY_MENU_STATUS_DND_30_ID,
+                    duration_label(30),
+                    false,
+                    false,
+                    None,
+                ),
+                TrayStatusAction::Set(StatusChoice::Dnd(Some(30))),
+            ),
+            (
+                CheckMenuItem::with_id(
+                    TRAY_MENU_STATUS_DND_60_ID,
+                    duration_label(60),
+                    false,
+                    false,
+                    None,
+                ),
+                TrayStatusAction::Set(StatusChoice::Dnd(Some(60))),
+            ),
+            (
+                CheckMenuItem::with_id(
+                    TRAY_MENU_STATUS_DND_120_ID,
+                    duration_label(120),
+                    false,
+                    false,
+                    None,
+                ),
+                TrayStatusAction::Set(StatusChoice::Dnd(Some(120))),
+            ),
+            (
+                CheckMenuItem::with_id(
+                    TRAY_MENU_STATUS_DND_240_ID,
+                    duration_label(240),
+                    false,
+                    false,
+                    None,
+                ),
+                TrayStatusAction::Set(StatusChoice::Dnd(Some(240))),
+            ),
+            (
+                CheckMenuItem::with_id(
+                    TRAY_MENU_STATUS_DND_480_ID,
+                    duration_label(480),
+                    false,
+                    false,
+                    None,
+                ),
+                TrayStatusAction::Set(StatusChoice::Dnd(Some(480))),
+            ),
+        ];
+        let dnd = Submenu::new("Do Not Disturb", false);
+        let custom =
+            MenuItem::with_id(TRAY_MENU_STATUS_CUSTOM_ID, "Set custom status", false, None);
+        let submenu = Submenu::new("Status", false);
+        Self {
+            submenu,
+            online,
+            away,
+            dnd,
+            dnd_items,
+            custom,
+        }
+    }
+
+    fn build(&self) {
+        if let Err(error) = self.submenu.append_items(&[
+            &self.online,
+            &self.away,
+            &self.dnd,
+            &PredefinedMenuItem::separator(),
+            &self.custom,
+        ]) {
+            eprintln!("mmzero tray warning: failed to add status menu items: {error}");
+        }
+        if self.dnd_items.is_empty() {
+            return;
+        }
+        if let Err(error) = self.dnd.append_items(&[
+            &self.dnd_items[0].0,
+            &PredefinedMenuItem::separator(),
+            &self.dnd_items[1].0,
+            &self.dnd_items[2].0,
+            &self.dnd_items[3].0,
+            &self.dnd_items[4].0,
+            &self.dnd_items[5].0,
+        ]) {
+            eprintln!("mmzero tray warning: failed to add DND menu items: {error}");
+        }
+    }
+
+    fn update(&self, own: TrayOwnStatus) {
+        let enabled = own.enabled();
+        self.submenu.set_enabled(own.signed_in);
+        self.online.set_enabled(enabled);
+        self.away.set_enabled(enabled);
+        self.dnd.set_enabled(own.signed_in);
+        self.custom.set_enabled(enabled);
+        self.online
+            .set_checked(own.signed_in && own.presence == PresenceStatus::Online);
+        self.away
+            .set_checked(own.signed_in && own.presence == PresenceStatus::Away);
+        self.dnd.set_text(own.dnd_label());
+        for (item, action) in &self.dnd_items {
+            item.set_enabled(enabled);
+            let checked = matches!(action, TrayStatusAction::Set(StatusChoice::Dnd(None)))
+                && own.is_dnd()
+                && own.dnd_end_time == 0;
+            item.set_checked(checked);
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn native_status_action(id: &str) -> Option<TrayStatusAction> {
+    Some(match id {
+        TRAY_MENU_STATUS_ONLINE_ID => TrayStatusAction::Set(StatusChoice::Online),
+        TRAY_MENU_STATUS_AWAY_ID => TrayStatusAction::Set(StatusChoice::Away),
+        TRAY_MENU_STATUS_DND_FOREVER_ID => TrayStatusAction::Set(StatusChoice::Dnd(None)),
+        TRAY_MENU_STATUS_DND_30_ID => TrayStatusAction::Set(StatusChoice::Dnd(Some(30))),
+        TRAY_MENU_STATUS_DND_60_ID => TrayStatusAction::Set(StatusChoice::Dnd(Some(60))),
+        TRAY_MENU_STATUS_DND_120_ID => TrayStatusAction::Set(StatusChoice::Dnd(Some(120))),
+        TRAY_MENU_STATUS_DND_240_ID => TrayStatusAction::Set(StatusChoice::Dnd(Some(240))),
+        TRAY_MENU_STATUS_DND_480_ID => TrayStatusAction::Set(StatusChoice::Dnd(Some(480))),
+        TRAY_MENU_STATUS_CUSTOM_ID => TrayStatusAction::OpenCustomStatus,
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +319,7 @@ struct TrayViewState {
     status: TrayStatus,
     active: bool,
     notifications: bool,
+    own_status: TrayOwnStatus,
     theme: TrayIconTheme,
     dark: bool,
 }
@@ -86,9 +329,11 @@ pub struct SystemTray {
     _icon: TrayIcon,
     toggle_item: MenuItem,
     notifications_item: MenuItem,
+    status_menu: NativeStatusMenu,
     requests: Arc<Requests>,
     active: bool,
     notifications: bool,
+    own_status: TrayOwnStatus,
     icon_key: TrayIconKey,
     last_status: TrayStatus,
     tooltip: String,
@@ -115,9 +360,12 @@ impl SystemTray {
         );
         let settings_item = MenuItem::with_id(TRAY_MENU_SETTINGS_ID, "Settings…", true, None);
         let quit_item = MenuItem::with_id(TRAY_MENU_QUIT_ID, "Quit mmzero", true, None);
+        let status_menu = NativeStatusMenu::new();
+        status_menu.build();
         let menu = Menu::new();
         if let Err(error) = menu.append_items(&[
             &toggle_item,
+            &status_menu.submenu,
             &notifications_item,
             &PredefinedMenuItem::separator(),
             &settings_item,
@@ -179,6 +427,11 @@ impl SystemTray {
         let menu_requests = requests.clone();
         let repaint_ctx = ctx;
         MenuEvent::set_event_handler(Some(move |event: tray_icon::menu::MenuEvent| {
+            if let Some(action) = native_status_action(event.id.0.as_str()) {
+                menu_requests.set_status_action(action);
+                repaint_ctx.request_repaint();
+                return;
+            }
             let flag = match event.id.0.as_str() {
                 TRAY_MENU_TOGGLE_ID => &menu_requests.toggle,
                 TRAY_MENU_NOTIFICATIONS_ID => &menu_requests.notifications,
@@ -194,9 +447,11 @@ impl SystemTray {
             _icon: icon,
             toggle_item,
             notifications_item,
+            status_menu,
             requests,
             active: false,
             notifications: true,
+            own_status: TrayOwnStatus::default(),
             icon_key,
             last_status: TrayStatus::default(),
             tooltip: "mmzero".to_owned(),
@@ -245,6 +500,14 @@ impl SystemTray {
         self.active = active;
         self.toggle_item.set_text(toggle_label(active));
     }
+
+    pub fn set_own_status(&mut self, own: TrayOwnStatus) {
+        if self.own_status == own {
+            return;
+        }
+        self.own_status = own;
+        self.status_menu.update(own);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -253,9 +516,11 @@ pub struct SystemTray {
     _menu: Menu,
     toggle_item: MenuItem,
     notifications_item: MenuItem,
+    status_menu: NativeStatusMenu,
     requests: Arc<Requests>,
     active: bool,
     notifications: bool,
+    own_status: TrayOwnStatus,
     icon_key: TrayIconKey,
     last_status: TrayStatus,
     tooltip: String,
@@ -304,6 +569,8 @@ impl SystemTray {
         let window_menu = Submenu::new("Window", true);
         let tray_menu = Menu::new();
         let menu = Menu::new();
+        let status_menu = NativeStatusMenu::new();
+        status_menu.build();
         let built = app_menu
             .append_items(&[
                 &about_item,
@@ -317,6 +584,7 @@ impl SystemTray {
             .and_then(|()| {
                 tray_menu.append_items(&[
                     &toggle_item,
+                    &status_menu.submenu,
                     &notifications_item,
                     &PredefinedMenuItem::separator(),
                     &tray_settings_item,
@@ -385,6 +653,11 @@ impl SystemTray {
         let menu_requests = requests.clone();
         let repaint_ctx = ctx;
         MenuEvent::set_event_handler(Some(move |event: tray_icon::menu::MenuEvent| {
+            if let Some(action) = native_status_action(event.id.0.as_str()) {
+                menu_requests.set_status_action(action);
+                repaint_ctx.request_repaint();
+                return;
+            }
             let flag = match event.id.0.as_str() {
                 APP_MENU_CLOSE_ID => &menu_requests.hide,
                 APP_MENU_SETTINGS_ID | TRAY_MENU_SETTINGS_ID => &menu_requests.settings,
@@ -403,9 +676,11 @@ impl SystemTray {
             _menu: menu,
             toggle_item,
             notifications_item,
+            status_menu,
             requests,
             active: false,
             notifications: true,
+            own_status: TrayOwnStatus::default(),
             icon_key,
             last_status: TrayStatus::default(),
             tooltip: "mmzero".to_owned(),
@@ -461,6 +736,14 @@ impl SystemTray {
         self.active = active;
         self.toggle_item.set_text(toggle_label(active));
     }
+
+    pub fn set_own_status(&mut self, own: TrayOwnStatus) {
+        if !self.icon_visible || self.own_status == own {
+            return;
+        }
+        self.own_status = own;
+        self.status_menu.update(own);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -480,6 +763,7 @@ struct LinuxTray {
     view: TrayViewState,
     available: Arc<AtomicBool>,
     last_click: Arc<Mutex<Option<Instant>>>,
+    last_menu_refresh: Mutex<Option<Instant>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -535,6 +819,18 @@ impl ksni::Tray for LinuxTray {
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::StandardItem;
+        if self.view.own_status.signed_in {
+            let now = Instant::now();
+            let mut last = self
+                .last_menu_refresh
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if last.is_none_or(|time| now.duration_since(time) >= Duration::from_secs(2)) {
+                *last = Some(now);
+                self.requests.status_refresh.store(true, Ordering::Release);
+                self.ctx.request_repaint();
+            }
+        }
         let toggle_requests = self.requests.clone();
         let toggle_ctx = self.ctx.clone();
         let notifications_requests = self.requests.clone();
@@ -543,7 +839,7 @@ impl ksni::Tray for LinuxTray {
         let settings_ctx = self.ctx.clone();
         let quit_requests = self.requests.clone();
         let quit_ctx = self.ctx.clone();
-        vec![
+        let mut menu = vec![
             StandardItem {
                 label: toggle_label(self.view.active).to_owned(),
                 activate: Box::new(move |_| {
@@ -553,6 +849,81 @@ impl ksni::Tray for LinuxTray {
                 ..Default::default()
             }
             .into(),
+        ];
+        if self.view.own_status.signed_in {
+            let own = self.view.own_status;
+            let mut submenu = vec![
+                linux_status_item(
+                    "Online".to_owned(),
+                    own.presence == PresenceStatus::Online,
+                    own.enabled(),
+                    TrayStatusAction::Set(StatusChoice::Online),
+                    self.requests.clone(),
+                    self.ctx.clone(),
+                ),
+                linux_status_item(
+                    "Away".to_owned(),
+                    own.presence == PresenceStatus::Away,
+                    own.enabled(),
+                    TrayStatusAction::Set(StatusChoice::Away),
+                    self.requests.clone(),
+                    self.ctx.clone(),
+                ),
+            ];
+            let mut dnd_submenu = vec![linux_status_item(
+                "Don't clear".to_owned(),
+                own.is_dnd() && own.dnd_end_time == 0,
+                own.enabled(),
+                TrayStatusAction::Set(StatusChoice::Dnd(None)),
+                self.requests.clone(),
+                self.ctx.clone(),
+            )];
+            dnd_submenu.push(ksni::MenuItem::Separator);
+            for minutes in DND_DURATION_MINUTES {
+                dnd_submenu.push(linux_status_item(
+                    duration_label(minutes).to_owned(),
+                    false,
+                    own.enabled(),
+                    TrayStatusAction::Set(StatusChoice::Dnd(Some(minutes))),
+                    self.requests.clone(),
+                    self.ctx.clone(),
+                ));
+            }
+            submenu.push(
+                ksni::menu::SubMenu {
+                    label: own.dnd_label(),
+                    enabled: own.signed_in,
+                    submenu: dnd_submenu,
+                    ..Default::default()
+                }
+                .into(),
+            );
+            submenu.push(ksni::MenuItem::Separator);
+            let custom_requests = self.requests.clone();
+            let custom_ctx = self.ctx.clone();
+            submenu.push(
+                StandardItem {
+                    label: "Set custom status".to_owned(),
+                    enabled: own.enabled(),
+                    activate: Box::new(move |_| {
+                        custom_requests.set_status_action(TrayStatusAction::OpenCustomStatus);
+                        custom_ctx.request_repaint();
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            menu.push(
+                ksni::menu::SubMenu {
+                    label: "Status".to_owned(),
+                    enabled: own.signed_in,
+                    submenu,
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+        menu.extend([
             StandardItem {
                 label: notifications_label(self.view.notifications).to_owned(),
                 activate: Box::new(move |_| {
@@ -584,8 +955,31 @@ impl ksni::Tray for LinuxTray {
                 ..Default::default()
             }
             .into(),
-        ]
+        ]);
+        menu
     }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_status_item(
+    label: String,
+    checked: bool,
+    enabled: bool,
+    action: TrayStatusAction,
+    requests: Arc<Requests>,
+    ctx: egui::Context,
+) -> ksni::MenuItem<LinuxTray> {
+    ksni::menu::CheckmarkItem {
+        label,
+        checked,
+        enabled,
+        activate: Box::new(move |_| {
+            requests.set_status_action(action);
+            ctx.request_repaint();
+        }),
+        ..Default::default()
+    }
+    .into()
 }
 
 #[cfg(target_os = "linux")]
@@ -612,6 +1006,7 @@ impl SystemTray {
             view: initial_view,
             available: available.clone(),
             last_click: Arc::new(Mutex::new(None)),
+            last_menu_refresh: Mutex::new(None),
         };
         use ksni::TrayMethods;
         let service_available = available.clone();
@@ -672,6 +1067,14 @@ impl SystemTray {
         self.view.notifications = enabled;
         self.view_tx.send_replace(self.view);
     }
+
+    pub fn set_own_status(&mut self, own: TrayOwnStatus) {
+        if self.view.own_status == own {
+            return;
+        }
+        self.view.own_status = own;
+        self.view_tx.send_replace(self.view);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -705,6 +1108,8 @@ impl SystemTray {
     pub fn set_window_active(&mut self, _active: bool) {}
 
     pub fn set_notifications_enabled(&mut self, _enabled: bool) {}
+
+    pub fn set_own_status(&mut self, _own: TrayOwnStatus) {}
 }
 
 impl SystemTray {
@@ -730,6 +1135,18 @@ impl SystemTray {
 
     pub fn take_about_request(&self) -> bool {
         self.requests.about.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn take_status_refresh_request(&self) -> bool {
+        self.requests.status_refresh.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn take_status_action(&self) -> Option<TrayStatusAction> {
+        self.requests
+            .status_action
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
     }
 }
 
