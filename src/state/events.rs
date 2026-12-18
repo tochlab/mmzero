@@ -200,6 +200,7 @@ pub enum Action {
     RefreshNavigation,
     LoadCustomEmoji,
     LoadRecentEmoji,
+    LoadOwnStatus,
     MarkChannelRead {
         channel_id: String,
         previous_channel_id: Option<String>,
@@ -321,6 +322,7 @@ impl AppState {
                         }
                         actions.push(Action::LoadCustomEmoji);
                         actions.push(Action::LoadRecentEmoji);
+                        actions.push(Action::LoadOwnStatus);
                     }
                     Err(ApiError::InvalidCredentials) => {
                         self.set_error_status("Invalid username or password");
@@ -537,6 +539,7 @@ impl AppState {
                     actions.push(Action::RefreshThreads);
                     actions.push(Action::LoadCustomEmoji);
                     actions.push(Action::LoadRecentEmoji);
+                    actions.push(Action::LoadOwnStatus);
                     if let Some(channel_id) = self.pinned.channel_id.clone() {
                         actions.push(Action::LoadPinned { channel_id });
                     }
@@ -563,6 +566,9 @@ impl AppState {
                 }
             }
             UiEvent::UserStatusChanged { user_id, status } => {
+                if self.current_user_id() == Some(user_id.as_str()) {
+                    self.own_status.apply_realtime_presence(status);
+                }
                 self.presence.apply_status(&user_id, status, Instant::now());
             }
             UiEvent::UserCustomStatusesLoaded { request_id, result } => {
@@ -579,6 +585,9 @@ impl AppState {
                 user_id,
                 custom_status,
             } => {
+                if self.current_user_id() == Some(user_id.as_str()) {
+                    self.own_status.apply_custom_status(custom_status.clone());
+                }
                 self.custom_statuses
                     .apply_status(&user_id, custom_status, Instant::now());
             }

@@ -250,8 +250,12 @@ impl App {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
 
                 ui.horizontal(|ui| {
-                    if let Some(action) = self.show_menu_button(ui) {
+                    let menu_outcome = self.show_menu_button(ui);
+                    if let Some(action) = menu_outcome.action {
                         self.pending_menu_action = Some(action);
+                    }
+                    if menu_outcome.refresh_status {
+                        self.pending_status_refresh = true;
                     }
                     if teams.len() > 1 {
                         let selected_label = selected_team

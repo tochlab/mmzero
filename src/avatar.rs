@@ -3,6 +3,7 @@ use crate::mattermost::PresenceStatus;
 use crate::state::PresenceState;
 
 pub const MESSAGE_SIZE: f32 = 32.0;
+pub const HEADER_SIZE: f32 = 32.0;
 pub const PINNED_SIZE: f32 = 24.0;
 pub const PROFILE_SIZE: f32 = 72.0;
 

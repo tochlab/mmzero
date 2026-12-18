@@ -1770,6 +1770,117 @@ mod test_server {
     }
 
     #[tokio::test]
+    async fn own_status_loads_presence_deadline_and_custom_status() {
+        let (base, captured) = serve_capturing(
+            [
+                Response::ok(
+                    serde_json::json!({
+                        "user_id": "me",
+                        "status": "dnd",
+                        "manual": true,
+                        "dnd_end_time": 1_800_000_000
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                Response::ok(
+                    serde_json::json!({
+                        "id": "me",
+                        "username": "alice",
+                        "props": {
+                            "customStatus": "{\"emoji\":\"palm_tree\",\"text\":\"On holiday\",\"expires_at\":\"\"}"
+                        }
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+            ],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let status = client.own_status().await.unwrap();
+        assert_eq!(status.presence, PresenceStatus::Dnd);
+        assert_eq!(status.dnd_end_time, 1_800_000_000);
+        assert_eq!(status.custom_status.unwrap().text, "On holiday");
+        let requests = captured.lock().unwrap();
+        let request_lines = requests
+            .iter()
+            .map(|request| {
+                String::from_utf8_lossy(request)
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            request_lines
+                .iter()
+                .any(|line| line == "GET /api/v4/users/me/status HTTP/1.1")
+        );
+        assert!(
+            request_lines
+                .iter()
+                .any(|line| line == "GET /api/v4/users/me HTTP/1.1")
+        );
+    }
+
+    #[tokio::test]
+    async fn set_own_status_puts_status_and_dnd_deadline() {
+        let (base, captured) = serve_capturing(
+            [Response::ok(
+                serde_json::json!({
+                    "user_id": "me",
+                    "status": "dnd",
+                    "dnd_end_time": 1_800_000_000
+                })
+                .to_string()
+                .into_bytes(),
+            )],
+            1,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        let updated = client.set_own_status("dnd", 1_800_000_000).await.unwrap();
+        assert_eq!(updated, (PresenceStatus::Dnd, 1_800_000_000));
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(request.starts_with("PUT /api/v4/users/me/status HTTP/1.1"));
+        let body: serde_json::Value =
+            serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["user_id"], "me");
+        assert_eq!(body["status"], "dnd");
+        assert_eq!(body["dnd_end_time"], 1_800_000_000_i64);
+    }
+
+    #[tokio::test]
+    async fn custom_status_update_sends_optional_expiration_and_clear_deletes() {
+        let (base, captured) = serve_capturing(
+            [Response::ok(b"{}".to_vec()), Response::ok(b"{}".to_vec())],
+            2,
+        )
+        .await;
+        let client = test_client(&base, fast_timeouts());
+        client
+            .set_own_custom_status("palm_tree", "On holiday", Some("2999-01-01T00:00:00Z"))
+            .await
+            .unwrap();
+        client.clear_own_custom_status().await.unwrap();
+        let requests = captured.lock().unwrap();
+        let put = String::from_utf8_lossy(&requests[0]);
+        assert!(put.starts_with("PUT /api/v4/users/me/status/custom HTTP/1.1"));
+        let body: serde_json::Value =
+            serde_json::from_str(put.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["emoji"], "palm_tree");
+        assert_eq!(body["text"], "On holiday");
+        assert_eq!(body["duration"], "date_and_time");
+        assert_eq!(body["expires_at"], "2999-01-01T00:00:00Z");
+        let delete = String::from_utf8_lossy(&requests[1]);
+        assert!(delete.starts_with("DELETE /api/v4/users/me/status/custom HTTP/1.1"));
+    }
+
+    #[tokio::test]
     async fn user_custom_statuses_skips_the_request_for_no_ids() {
         let base = serve([], 0).await;
         let client = test_client(&base, fast_timeouts());

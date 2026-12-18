@@ -2190,7 +2190,8 @@ fn login_opens_the_saved_team_when_the_user_still_belongs_to_it() {
         vec![
             Action::LoadChannels("b".to_owned()),
             Action::LoadCustomEmoji,
-            Action::LoadRecentEmoji
+            Action::LoadRecentEmoji,
+            Action::LoadOwnStatus
         ]
     );
 }
@@ -2230,7 +2231,8 @@ fn login_falls_back_to_the_first_team_when_the_saved_one_is_gone() {
         vec![
             Action::LoadChannels("a".to_owned()),
             Action::LoadCustomEmoji,
-            Action::LoadRecentEmoji
+            Action::LoadRecentEmoji,
+            Action::LoadOwnStatus
         ]
     );
 }
@@ -4445,6 +4447,57 @@ fn custom_status_events_update_the_cache_and_stale_responses_are_ignored() {
     });
     assert_eq!(state.custom_statuses.get("u1").unwrap().text, "Working");
     assert_eq!(state.custom_statuses.get("u2").unwrap().text, "On holiday");
+}
+
+#[test]
+fn own_realtime_presence_and_custom_status_update_the_status_menu_state() {
+    use crate::mattermost::{CustomStatus, PresenceStatus};
+
+    let mut state = state_with_channels();
+    state.api = Some(
+        ApiClient::new("https://chat.example.org")
+            .unwrap()
+            .with_user_id_for_test("me"),
+    );
+    state
+        .own_status
+        .apply_presence(PresenceStatus::Dnd, 1_800_000_000);
+    state.apply_event(UiEvent::UserStatusChanged {
+        user_id: "me".to_owned(),
+        status: PresenceStatus::Online,
+    });
+    assert_eq!(state.own_status.presence, PresenceStatus::Online);
+    assert_eq!(state.own_status.dnd_end_time, 0);
+
+    state.apply_event(UiEvent::UserStatusChanged {
+        user_id: "someone-else".to_owned(),
+        status: PresenceStatus::Dnd,
+    });
+    assert_eq!(state.own_status.presence, PresenceStatus::Online);
+
+    let custom = Some(CustomStatus {
+        emoji: "palm_tree".to_owned(),
+        text: "On holiday".to_owned(),
+        expires_at: String::new(),
+    });
+    state.apply_event(UiEvent::UserCustomStatusChanged {
+        user_id: "me".to_owned(),
+        custom_status: custom,
+    });
+    assert_eq!(
+        state.own_status.custom_status.as_ref().unwrap().text,
+        "On holiday"
+    );
+    state.apply_event(UiEvent::UserCustomStatusChanged {
+        user_id: "someone-else".to_owned(),
+        custom_status: None,
+    });
+    assert!(state.own_status.custom_status.is_some());
+    state.apply_event(UiEvent::UserCustomStatusChanged {
+        user_id: "me".to_owned(),
+        custom_status: None,
+    });
+    assert!(state.own_status.custom_status.is_none());
 }
 
 #[test]

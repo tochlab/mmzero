@@ -22,6 +22,7 @@ mod pinned;
 mod posts;
 mod presence;
 mod recent_emoji;
+mod status;
 mod unread;
 
 pub use custom_emoji::CustomEmojiState;
@@ -38,6 +39,7 @@ pub(crate) use posts::{enforce_text_budget, merge_loaded_posts};
 pub(crate) use presence::PRESENCE_RETRY_COOLDOWN;
 pub use presence::PresenceState;
 pub use recent_emoji::RecentEmojiState;
+pub use status::OwnStatusState;
 
 #[cfg(test)]
 pub(crate) use recent_emoji::MAX_STORED_RECENT_EMOJI;
@@ -351,6 +353,7 @@ pub struct AppState {
 
     pub presence: PresenceState,
     pub custom_statuses: CustomStatusState,
+    pub own_status: OwnStatusState,
 
     pub unread: UnreadState,
 
@@ -399,6 +402,7 @@ impl AppState {
             recent_emoji: RecentEmojiState::default(),
             presence: PresenceState::default(),
             custom_statuses: CustomStatusState::default(),
+            own_status: OwnStatusState::default(),
             unread: UnreadState::default(),
             notices: Notices::default(),
             notification_prefs: NotificationPrefs::default(),
@@ -1152,6 +1156,8 @@ impl AppState {
         self.members.loading = false;
         self.presence.clear_pending();
         self.custom_statuses.clear_pending();
+        self.own_status.loading = false;
+        self.own_status.updating = false;
         self.custom_emoji.load.clear_pending();
         self.recent_emoji.load.clear_pending();
         self.pending_notifications.clear();
@@ -1179,6 +1185,7 @@ impl AppState {
         self.recent_emoji = RecentEmojiState::default();
         self.presence = PresenceState::default();
         self.custom_statuses = CustomStatusState::default();
+        self.own_status = OwnStatusState::default();
         self.thread = ThreadState {
             thread_generation: self.thread.thread_generation.wrapping_add(1),
             ..ThreadState::default()

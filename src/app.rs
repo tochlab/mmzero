@@ -13,6 +13,7 @@ mod about;
 mod chat;
 mod chrome;
 mod create_chat;
+mod custom_status;
 mod delete_post;
 mod download;
 mod edit_post;
@@ -29,6 +30,7 @@ mod realtime;
 mod session;
 mod settings_window;
 mod spellcheck;
+mod status;
 mod trusted_certificate;
 
 use chat::ThreadMenu;
@@ -69,6 +71,8 @@ struct RequestIds {
     delete_post: u64,
     permalink: u64,
     unread_window: u64,
+    own_status: u64,
+    status_update: u64,
 }
 
 #[derive(Default)]
@@ -82,6 +86,7 @@ struct Overlays {
     delete_post: Option<delete_post::DeletePost>,
     untrusted_certificate: Option<crate::certificates::UntrustedCertificate>,
     emoji_picker: Option<reaction_picker::EmojiPicker>,
+    custom_status: Option<custom_status::CustomStatusModal>,
     settings_open: bool,
     about_open: bool,
 }
@@ -132,6 +137,7 @@ pub struct App {
     focus_login_password: bool,
     edit_post: Option<edit_post::EditPost>,
     pending_menu_action: Option<chrome::MenuAction>,
+    pending_status_refresh: bool,
     pending_permalink: Option<permalinks::PendingPermalink>,
     pending_thread_focus: Option<permalinks::PendingThreadFocus>,
     history_scroll_offset: Option<f32>,
@@ -243,6 +249,7 @@ impl App {
             focus_login_password,
             edit_post: None,
             pending_menu_action: None,
+            pending_status_refresh: false,
             pending_permalink: None,
             pending_thread_focus: None,
             history_scroll_offset: None,
@@ -316,6 +323,7 @@ impl App {
             || self.overlays.delete_post.is_some()
             || self.overlays.untrusted_certificate.is_some()
             || self.overlays.emoji_picker.is_some()
+            || self.overlays.custom_status.is_some()
             || self.overlays.settings_open
             || self.overlays.about_open
             || self.image_viewer.is_some()
@@ -323,19 +331,44 @@ impl App {
     }
 
     pub(crate) fn logic(&mut self, ctx: &egui::Context) {
-        let (quit, toggle, notifications, hide, settings, about, tray_available) =
-            match self.tray.as_ref() {
-                Some(tray) => (
-                    tray.take_quit_request(),
-                    tray.take_toggle_request(),
-                    tray.take_notifications_request(),
-                    tray.take_hide_request(),
-                    tray.take_settings_request(),
-                    tray.take_about_request(),
-                    tray.is_available(),
-                ),
-                None => (false, false, false, false, false, false, false),
-            };
+        let (
+            quit,
+            toggle,
+            notifications,
+            hide,
+            settings,
+            about,
+            status_refresh,
+            status_action,
+            tray_available,
+        ) = match self.tray.as_ref() {
+            Some(tray) => (
+                tray.take_quit_request(),
+                tray.take_toggle_request(),
+                tray.take_notifications_request(),
+                tray.take_hide_request(),
+                tray.take_settings_request(),
+                tray.take_about_request(),
+                tray.take_status_refresh_request(),
+                tray.take_status_action(),
+                tray.is_available(),
+            ),
+            None => (false, false, false, false, false, false, false, None, false),
+        };
+        if status_refresh && self.state.api.is_some() {
+            self.load_own_status();
+        }
+        if let Some(action) = status_action
+            && self.state.api.is_some()
+        {
+            match action {
+                crate::tray::TrayStatusAction::Set(choice) => self.apply_status_choice(choice),
+                crate::tray::TrayStatusAction::OpenCustomStatus => {
+                    self.show_window(ctx);
+                    self.open_custom_status();
+                }
+            }
+        }
         if quit {
             self.request_quit(ctx);
         }
@@ -429,6 +462,12 @@ impl App {
             tray.set_status(status, self.settings.tray_icon_theme, dark);
             tray.set_window_active(self.state.window_active);
             tray.set_notifications_enabled(self.settings.notifications_enabled);
+            tray.set_own_status(crate::tray::TrayOwnStatus {
+                signed_in: self.state.api.is_some(),
+                presence: self.state.own_status.presence,
+                dnd_end_time: self.state.own_status.dnd_end_time,
+                updating: self.state.own_status.updating,
+            });
         }
         if let Some(action) = self.state.take_pending_refresh_posts() {
             self.handle_action(action);
@@ -442,6 +481,9 @@ impl App {
         if let Some(action) = self.pending_menu_action.take() {
             self.handle_menu_action(&ctx, action);
         }
+        if std::mem::take(&mut self.pending_status_refresh) {
+            self.load_own_status();
+        }
         self.show_status_bar(ui);
         if self.state.api.is_none() {
             self.show_login_menu_bar(ui);
@@ -452,6 +494,7 @@ impl App {
             self.overlays.create_chat = None;
             self.overlays.delete_post = None;
             self.overlays.emoji_picker = None;
+            self.overlays.custom_status = None;
             self.attachment_picker = None;
             self.show_login(ui);
             self.show_settings(&ctx);
@@ -498,6 +541,7 @@ impl App {
         chat::show_profile_card(self, &ctx);
         self.show_create_chat(&ctx);
         self.show_emoji_picker(&ctx);
+        self.show_custom_status_modal(&ctx);
         if self.image_viewer.is_some() {
             self.show_image_viewer(ui);
         }

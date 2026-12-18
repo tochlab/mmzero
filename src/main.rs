@@ -19,6 +19,7 @@ mod settings;
 mod shell;
 mod spellcheck;
 mod state;
+mod status;
 mod tray;
 mod ui;
 #[cfg(windows)]

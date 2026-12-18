@@ -946,6 +946,17 @@ impl App {
                 if star_response.on_hover_text(hint).clicked() {
                     toggle_favorite = Some(!channel_favorite);
                 }
+                if let Some(user_id) = direct_peer_id.as_deref() {
+                    crate::avatar::user_avatar(
+                        ui,
+                        user_id,
+                        &label,
+                        crate::avatar::HEADER_SIZE,
+                        images,
+                        &mut presence,
+                        load_images,
+                    );
+                }
                 ui.label(egui::RichText::new(&label).size(title_size));
                 if let Some(user_id) = direct_peer_id.as_deref() {
                     custom_statuses.mark_visible(user_id);

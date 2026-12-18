@@ -824,6 +824,27 @@ impl UserStatus {
     pub(crate) fn presence_status(&self) -> PresenceStatus {
         PresenceStatus::parse(&self.status)
     }
+
+    pub(crate) fn dnd_end_time(&self) -> i64 {
+        self.dnd_end_time
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnStatus {
+    pub presence: PresenceStatus,
+    pub dnd_end_time: i64,
+    pub custom_status: Option<CustomStatus>,
+}
+
+impl Default for OwnStatus {
+    fn default() -> Self {
+        Self {
+            presence: PresenceStatus::Unknown,
+            dnd_end_time: 0,
+            custom_status: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

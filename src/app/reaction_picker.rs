@@ -5,26 +5,26 @@ use crate::state::{Action, CustomEmojiState};
 
 use super::App;
 
-const CELL: f32 = 36.0;
+pub(super) const CELL: f32 = 36.0;
 const IMAGE: f32 = 24.0;
 const SCREEN_MARGIN: f32 = 32.0;
 const RESIZE_ID: &str = "mmzero-emoji-picker-resize";
 const POPULAR_EMOJI_ROW: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PickerTab {
+pub(super) enum PickerTab {
     System,
     Custom,
 }
 
 #[derive(Clone)]
-enum PickerChoice {
+pub(super) enum PickerChoice {
     System(&'static EmojiEntry),
     Custom(String),
 }
 
 impl PickerChoice {
-    fn name(&self) -> &str {
+    pub(super) fn name(&self) -> &str {
         match self {
             Self::System(entry) => entry.primary_name(),
             Self::Custom(name) => name,
@@ -311,7 +311,7 @@ fn clamp_picker_size(size: egui::Vec2, screen: egui::Vec2) -> egui::Vec2 {
     size.clamp(min, max)
 }
 
-fn emoji_cell(
+pub(super) fn emoji_cell(
     ui: &mut egui::Ui,
     images: &mut ImageCache,
     textures: &mut EmojiTextures,
