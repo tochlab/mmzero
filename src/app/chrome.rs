@@ -188,6 +188,7 @@ impl App {
 
     pub(super) fn show_status_bar(&mut self, ui: &mut egui::Ui) {
         let (text, color, dismiss) = self.status_notice(ui);
+        let text_color = status_bar_text_color(ui.visuals().dark_mode);
         let body_size = ui
             .style()
             .text_styles
@@ -207,8 +208,10 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if dismiss {
                         let response = ui.add(
-                            egui::Label::new(egui::RichText::new("×").size(status_size))
-                                .sense(egui::Sense::click()),
+                            egui::Label::new(
+                                egui::RichText::new("×").size(status_size).color(text_color),
+                            )
+                            .sense(egui::Sense::click()),
                         );
                         if response.clicked() {
                             self.state.notices.dismiss_error();
@@ -223,7 +226,7 @@ impl App {
                             let rich = if let Some(color) = color {
                                 egui::RichText::new(&text).color(color)
                             } else {
-                                egui::RichText::new(&text).weak()
+                                egui::RichText::new(&text).color(text_color)
                             };
                             let response =
                                 ui.add(egui::Label::new(rich.size(status_size)).truncate());
@@ -598,6 +601,14 @@ fn menu_check_label(selected: bool, label: &str) -> String {
     }
 }
 
+fn status_bar_text_color(dark_mode: bool) -> egui::Color32 {
+    if dark_mode {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::BLACK
+    }
+}
+
 pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
     let (egui_theme, mut visuals) = match theme {
         Theme::Dark => (egui::Theme::Dark, egui::Visuals::dark()),
@@ -711,6 +722,12 @@ fn login_form_valid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_bar_text_color_contrasts_with_the_theme() {
+        assert_eq!(status_bar_text_color(true), egui::Color32::WHITE);
+        assert_eq!(status_bar_text_color(false), egui::Color32::BLACK);
+    }
 
     #[test]
     fn apply_theme_overrides_system_theme_preference() {
