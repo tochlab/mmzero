@@ -258,6 +258,12 @@ impl App {
             for file in &viewer.files {
                 self.images.forget(&ImageKey::original(&file.id));
             }
+            if let Some(edit) = self.edit_post.as_mut() {
+                edit.request_focus();
+            } else {
+                self.focus_composer = true;
+            }
+            self.events.ctx.request_repaint();
         }
     }
 
