@@ -14,7 +14,7 @@ use crate::status::StatusChoice;
 use crate::ui;
 
 use super::session::RECENT_EMOJI_RETRY_DELAY;
-use super::{App, MAX_EVENTS_PER_FRAME, SessionEnd, chat};
+use super::{App, MAX_EVENTS_PER_FRAME, SessionEnd};
 
 pub(super) enum AppEvent {
     CredentialsAccepted,
@@ -46,13 +46,6 @@ pub(super) enum AppEvent {
         request_id: u64,
         term: String,
         result: Result<Vec<MentionUser>, ApiError>,
-    },
-    FilesSelected {
-        composer_key: String,
-        paths: Vec<std::path::PathBuf>,
-    },
-    AttachmentPickerClosed {
-        composer_key: String,
     },
     ImageLoaded {
         key: crate::images::ImageKey,
@@ -754,15 +747,12 @@ impl App {
         match event {
             AppEvent::CredentialsAccepted => {}
             AppEvent::UntrustedCertificate(certificate) => {
-                if self.state.api.is_some() {
-                    self.open_untrusted_certificate(certificate);
-                }
+                self.open_untrusted_certificate(certificate);
             }
             AppEvent::UserProfileLoaded { user_id, result } => match result {
                 Ok(profile) => self.profiles.complete(&user_id, *profile),
                 Err(error) if error.is_unauthorized() => {
-                    let actions = self.state.expire_session();
-                    self.handle_actions(actions);
+                    self.end_session(SessionEnd::Expired);
                 }
                 Err(_) => self.profiles.fail(&user_id),
             },
@@ -783,8 +773,7 @@ impl App {
                         }
                     }
                     Err(error) if error.is_unauthorized() => {
-                        let actions = self.state.expire_session();
-                        self.handle_actions(actions);
+                        self.end_session(SessionEnd::Expired);
                     }
                     Err(_) => {}
                 }
@@ -841,8 +830,7 @@ impl App {
                         self.load_posts(channel_id);
                     }
                     Err(error) if error.is_unauthorized() => {
-                        let actions = self.state.expire_session();
-                        self.handle_actions(actions);
+                        self.end_session(SessionEnd::Expired);
                     }
                     Err(error) => {
                         let message = format!("Could not open direct chat: {error}");
@@ -865,39 +853,12 @@ impl App {
                     }
                     Err(error) => {
                         if error.is_unauthorized() {
-                            let actions = self.state.expire_session();
-                            self.handle_actions(actions);
+                            self.end_session(SessionEnd::Expired);
                         } else {
                             self.mention_error = Some("Could not load chat members".to_owned());
                             self.mention_error_at = Some(std::time::Instant::now());
                         }
                     }
-                }
-            }
-            AppEvent::FilesSelected {
-                composer_key,
-                paths,
-            } => {
-                if !paths.is_empty() {
-                    let selected = self.attachments.entry(composer_key).or_default();
-                    let (added, skipped) = chat::merge_attachments(selected, &paths);
-                    if skipped > 0 {
-                        self.state.set_status(format!(
-                            "Attached {added} file(s); {skipped} skipped \
-                             (only files are accepted, at most {} per message)",
-                            chat::MAX_ATTACHMENTS
-                        ));
-                    }
-                }
-            }
-            AppEvent::AttachmentPickerClosed { composer_key } => {
-                if self
-                    .attachments
-                    .get(&composer_key)
-                    .is_none_or(Vec::is_empty)
-                {
-                    self.state
-                        .set_status("File picker closed without selecting files");
                 }
             }
             AppEvent::ImageLoaded { key, result } => self.complete_image(key, result),

@@ -318,7 +318,7 @@ fn realtime_membership_system_posts_do_not_mark_unread() {
     }
 }
 #[test]
-fn tray_unread_state_separates_direct_from_channel_and_group_messages() {
+fn tray_status_separates_direct_and_group_from_channel_messages() {
     let mut state = AppState::new(String::new(), String::new());
     state.set_channels(vec![channel("team", 10)]);
     state.set_direct_channels(vec![direct_channel("dm", 5), group_channel("gm", 5)]);
@@ -329,7 +329,9 @@ fn tray_unread_state_separates_direct_from_channel_and_group_messages() {
             ..ChannelUnread::default()
         },
     );
-    assert_eq!(state.tray_unread_state(), (false, true));
+    let status = state.tray_status();
+    assert_eq!(status.badge_count, 0);
+    assert!(status.other_unread);
     state.unread.unread.clear();
     state.unread.unread.insert(
         "gm".to_owned(),
@@ -338,7 +340,9 @@ fn tray_unread_state_separates_direct_from_channel_and_group_messages() {
             ..ChannelUnread::default()
         },
     );
-    assert_eq!(state.tray_unread_state(), (false, true));
+    let status = state.tray_status();
+    assert_eq!(status.badge_count, 1);
+    assert!(!status.other_unread);
     state.unread.unread.clear();
     state.unread.unread.insert(
         "dm".to_owned(),
@@ -347,7 +351,9 @@ fn tray_unread_state_separates_direct_from_channel_and_group_messages() {
             ..ChannelUnread::default()
         },
     );
-    assert_eq!(state.tray_unread_state(), (true, false));
+    let status = state.tray_status();
+    assert_eq!(status.badge_count, 1);
+    assert!(!status.other_unread);
     state.unread.unread.insert(
         "team".to_owned(),
         ChannelUnread {
@@ -355,7 +361,9 @@ fn tray_unread_state_separates_direct_from_channel_and_group_messages() {
             ..ChannelUnread::default()
         },
     );
-    assert_eq!(state.tray_unread_state(), (true, true));
+    let status = state.tray_status();
+    assert_eq!(status.badge_count, 1);
+    assert!(status.other_unread);
 }
 #[test]
 fn tray_status_counts_personal_messages_and_mentions() {
@@ -765,21 +773,25 @@ fn tray_counts_unread_followed_threads() {
     let mut state = state_with_channels();
 
     state.apply_event(unread_with_thread(true));
-    assert!(state.tray_has_unread());
+    assert!(state.tray_status().has_unread());
     state.apply_event(unread_with_thread(false));
-    assert!(!state.tray_has_unread());
+    assert!(!state.tray_status().has_unread());
 
     state.threads.tray_signal = TraySignal::Unknown;
     state.threads.threads = vec![user_thread("root", "a", 2)];
     state.threads.threads[0].unread_replies = 1;
-    assert_eq!(state.tray_unread_state(), (false, true));
+    let status = state.tray_status();
+    assert_eq!(status.badge_count, 0);
+    assert!(status.other_unread);
 
     state.threads.threads = vec![user_thread("root", "dm", 2)];
     state.threads.threads[0].unread_replies = 1;
-    assert_eq!(state.tray_unread_state(), (true, true));
+    let status = state.tray_status();
+    assert_eq!(status.badge_count, 1);
+    assert!(!status.other_unread);
 
     state.apply_event(unread_with_thread(false));
-    assert!(!state.tray_has_unread());
+    assert!(!state.tray_status().has_unread());
 }
 #[test]
 fn direct_thread_reply_does_not_mark_direct_chat_unread() {
@@ -790,7 +802,7 @@ fn direct_thread_reply_does_not_mark_direct_chat_unread() {
     state.apply_realtime_post(direct_reply, false);
     assert!(state.unread_for("dm").is_none());
     assert_eq!(state.unread_counts().1, 0);
-    assert!(!state.tray_has_unread());
+    assert!(!state.tray_status().has_unread());
 }
 #[test]
 fn group_thread_replies_do_not_mark_group_chat_unread() {
@@ -803,7 +815,7 @@ fn group_thread_replies_do_not_mark_group_chat_unread() {
 
     assert!(state.unread_for("gm").is_none());
     assert_eq!(state.unread_counts().1, 0);
-    assert_eq!(state.tray_unread_state(), (false, false));
+    assert!(!state.tray_status().has_unread());
 }
 
 #[test]
@@ -1081,13 +1093,13 @@ fn tray_is_personal_for_mentions_in_channels_and_threads() {
             ..ChannelUnread::default()
         },
     );
-    assert!(state.tray_unread_state().0);
+    assert!(state.tray_status().badge_count > 0);
 
     state.unread.unread.clear();
     state.threads.threads = vec![user_thread("t1", "a", 20)];
     state.threads.threads[0].unread_mentions = 1;
     state.threads.tray_signal = TraySignal::Unknown;
-    assert!(state.tray_unread_state().0);
+    assert!(state.tray_status().badge_count > 0);
 }
 
 #[test]
@@ -1254,11 +1266,11 @@ fn muted_threads_are_counted_only_when_mentioned() {
     state.threads.threads = vec![user_thread("root", "a", 10)];
     state.threads.tray_signal = TraySignal::Unknown;
     assert_eq!(state.unread_counts().2, 0);
-    assert!(!state.tray_has_unread());
+    assert!(!state.tray_status().has_unread());
 
     state.threads.threads[0].unread_mentions = 1;
     assert_eq!(state.unread_counts().2, 1);
-    assert!(state.tray_has_unread());
+    assert!(state.tray_status().has_unread());
 }
 #[test]
 fn unread_snapshot_replaces_the_muted_channel_set() {
@@ -3176,10 +3188,10 @@ fn marking_the_only_unread_thread_read_then_server_confirms_clears_the_tray() {
     });
     assert!(!state.threads.threads[0].is_unread());
 
-    assert!(state.tray_has_unread());
+    assert!(state.tray_status().has_unread());
     state.apply_event(unread_with_thread(false));
     assert!(
-        !state.tray_has_unread(),
+        !state.tray_status().has_unread(),
         "tray clears only once the server confirms nothing is unread"
     );
 }
@@ -3192,10 +3204,10 @@ fn tray_signal_follows_the_server_and_is_not_moved_by_local_state() {
     state.threads.threads_has_more = true;
     state.threads.tray_signal = TraySignal::Unread;
     state.apply_event(unread_with_thread(false));
-    assert!(!state.tray_has_unread());
+    assert!(!state.tray_status().has_unread());
 
     state.apply_event(unread_with_thread(true));
-    assert!(state.tray_has_unread());
+    assert!(state.tray_status().has_unread());
 }
 #[test]
 fn complete_threads_reload_does_not_clear_the_signal_without_a_server_answer() {
@@ -3217,11 +3229,11 @@ fn complete_threads_reload_does_not_clear_the_signal_without_a_server_answer() {
     assert!(!state.threads.threads_has_more);
 
     assert!(
-        state.tray_has_unread(),
+        state.tray_status().has_unread(),
         "the tray signal must stay put until the server poll answers"
     );
     state.apply_event(unread_with_thread(false));
-    assert!(!state.tray_has_unread());
+    assert!(!state.tray_status().has_unread());
 }
 #[test]
 fn incomplete_threads_reload_leaves_the_tray_signal_with_the_server() {
@@ -3239,10 +3251,10 @@ fn incomplete_threads_reload_leaves_the_tray_signal_with_the_server() {
     });
 
     state.threads.tray_signal = TraySignal::Read;
-    assert!(!state.tray_has_unread());
+    assert!(!state.tray_status().has_unread());
     state.threads.tray_signal = TraySignal::Unknown;
     assert!(
-        !state.tray_has_unread(),
+        !state.tray_status().has_unread(),
         "an empty local list is not unread"
     );
 }

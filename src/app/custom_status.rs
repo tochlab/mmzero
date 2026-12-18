@@ -397,11 +397,7 @@ impl App {
     }
 
     fn set_custom_status(&mut self, emoji: String, text: String, expires_at: Option<String>) {
-        let Some(request_id) = self.begin_status_update() else {
-            return;
-        };
-        let Some(api) = self.state.api.clone() else {
-            self.state.own_status.updating = false;
+        let Some((request_id, api)) = self.begin_status_update() else {
             return;
         };
         let custom_status = Some(CustomStatus {
@@ -423,11 +419,7 @@ impl App {
     }
 
     fn clear_custom_status(&mut self) {
-        let Some(request_id) = self.begin_status_update() else {
-            return;
-        };
-        let Some(api) = self.state.api.clone() else {
-            self.state.own_status.updating = false;
+        let Some((request_id, api)) = self.begin_status_update() else {
             return;
         };
         let events = self.sender();

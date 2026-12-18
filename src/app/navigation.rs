@@ -309,8 +309,8 @@ impl App {
                     if ui.is_rect_visible(unread_rect) {
                         let visuals = ui
                             .style()
-                            .interact_selectable(&unread_response, self.unread_only);
-                        if self.unread_only || unread_response.hovered() {
+                            .interact_selectable(&unread_response, self.settings.unread_only);
+                        if self.settings.unread_only || unread_response.hovered() {
                             ui.painter().rect_filled(
                                 unread_rect,
                                 visuals.corner_radius,
@@ -325,7 +325,7 @@ impl App {
                         );
                     }
                     if unread_response.clicked() {
-                        unread_only_request = Some(!self.unread_only);
+                        unread_only_request = Some(!self.settings.unread_only);
                     }
                     let search_response = ui.add(
                         egui::TextEdit::singleline(&mut self.navigation_search)
@@ -411,7 +411,7 @@ impl App {
                     if !row_matches_filter(row, filter, &self.state.favorites.channels) {
                         return false;
                     }
-                    if !self.unread_only {
+                    if !self.settings.unread_only {
                         return true;
                     }
                     let channel_unread = match &row.target {
@@ -470,7 +470,7 @@ impl App {
                                     filter,
                                     self.state.threads.threads_loaded,
                                     self.state.favorites_loaded(),
-                                    self.unread_only,
+                                    self.settings.unread_only,
                                     self.state.is_busy(),
                                     !self.navigation_search.trim().is_empty(),
                                 ));
@@ -635,10 +635,9 @@ impl App {
     }
 
     pub(super) fn set_unread_only(&mut self, unread_only: bool) {
-        if self.unread_only == unread_only {
+        if self.settings.unread_only == unread_only {
             return;
         }
-        self.unread_only = unread_only;
         self.settings.unread_only = unread_only;
         self.persist_settings();
     }
@@ -805,7 +804,7 @@ impl App {
     }
 
     fn conversation_rows(&self) -> Vec<ConversationRow> {
-        build_conversation_rows(&self.state, &self.previews, self.unread_on_top)
+        build_conversation_rows(&self.state, &self.previews, self.settings.unread_on_top)
     }
 
     fn record_navigation_width(&mut self, width: f32, window_width: f32, user_resized: bool) {

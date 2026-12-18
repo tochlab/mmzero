@@ -1,7 +1,6 @@
 use crate::mattermost::{CustomStatus, OwnStatus, PresenceStatus};
 
 pub struct OwnStatusState {
-    pub loaded: bool,
     pub loading: bool,
     pub updating: bool,
     pub presence: PresenceStatus,
@@ -12,7 +11,6 @@ pub struct OwnStatusState {
 impl Default for OwnStatusState {
     fn default() -> Self {
         Self {
-            loaded: false,
             loading: false,
             updating: false,
             presence: PresenceStatus::Unknown,
@@ -34,7 +32,6 @@ impl OwnStatusState {
     pub fn apply_loaded(&mut self, status: OwnStatus) {
         self.apply_presence(status.presence, status.dnd_end_time);
         self.custom_status = status.custom_status;
-        self.loaded = true;
     }
 
     pub fn apply_presence(&mut self, presence: PresenceStatus, dnd_end_time: i64) {
@@ -79,7 +76,6 @@ mod tests {
             dnd_end_time: 1_800_000_000,
             custom_status: Some(custom("Away from desk")),
         });
-        assert!(state.loaded);
         assert!(state.is_dnd());
         assert_eq!(state.dnd_until(), Some(1_800_000_000));
         assert_eq!(state.custom_status.as_ref().unwrap().text, "Away from desk");

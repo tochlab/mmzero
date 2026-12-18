@@ -4,11 +4,12 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use image::ImageEncoder as _;
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-use windows_sys::Win32::System::Registry::{
+use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
     RegCreateKeyExW, RegSetValueExW,
 };
+use windows::core::{HSTRING, PCWSTR};
 
 use crate::icon_shape;
 
@@ -44,49 +45,49 @@ struct RegistryKey(HKEY);
 
 impl RegistryKey {
     fn create(path: &str) -> Result<Self, String> {
-        let mut key: HKEY = std::ptr::null_mut();
-        let path = wide(path);
-        // SAFETY: path is a NUL-terminated UTF-16 string; key and disposition pointers are valid.
+        let mut key = HKEY::default();
+        let path = HSTRING::from(path);
+        // SAFETY: path is a valid NUL-terminated UTF-16 string and key is a valid output pointer.
         let status = unsafe {
             RegCreateKeyExW(
                 HKEY_CURRENT_USER,
-                path.as_ptr(),
-                0,
-                std::ptr::null(),
+                &path,
+                None,
+                PCWSTR::null(),
                 REG_OPTION_NON_VOLATILE,
                 KEY_WRITE,
-                std::ptr::null(),
+                None,
                 &mut key,
-                std::ptr::null_mut(),
+                None,
             )
         };
         if status != ERROR_SUCCESS {
             return Err(format!(
-                "failed to create the AppUserModelId registry key: {status}"
+                "failed to create the AppUserModelId registry key: {}",
+                status.0
             ));
         }
         Ok(Self(key))
     }
 
     fn set_string(&self, name: &str, value: &OsStr) -> Result<(), String> {
-        let wide_name = wide(name);
-        let value: Vec<u16> = value.encode_wide().chain(std::iter::once(0)).collect();
-        let bytes =
-            u32::try_from(value.len() * 2).map_err(|_| "registry value is too large".to_owned())?;
-        // SAFETY: self.0 is an open key; wide_name is a NUL-terminated UTF-16 string; value is
-        // valid for the given byte length.
-        let status = unsafe {
-            RegSetValueExW(
-                self.0,
-                wide_name.as_ptr(),
-                0,
-                REG_SZ,
-                value.as_ptr().cast(),
-                bytes,
-            )
-        };
+        let wide_name = HSTRING::from(name);
+        let bytes: Vec<u8> = value
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .flat_map(u16::to_ne_bytes)
+            .collect();
+        if u32::try_from(bytes.len()).is_err() {
+            return Err("registry value is too large".to_owned());
+        }
+        // SAFETY: self.0 is an open key; wide_name is a valid NUL-terminated UTF-16 string; bytes
+        // contains a valid NUL-terminated UTF-16 REG_SZ buffer within u32 length.
+        let status = unsafe { RegSetValueExW(self.0, &wide_name, None, REG_SZ, Some(&bytes)) };
         if status != ERROR_SUCCESS {
-            return Err(format!("failed to set the {name} registry value: {status}"));
+            return Err(format!(
+                "failed to set the {name} registry value: {}",
+                status.0
+            ));
         }
         Ok(())
     }
@@ -96,13 +97,9 @@ impl Drop for RegistryKey {
     fn drop(&mut self) {
         // SAFETY: self.0 is an open registry key returned by RegCreateKeyExW and closed once.
         unsafe {
-            RegCloseKey(self.0);
+            let _ = RegCloseKey(self.0);
         }
     }
-}
-
-fn wide(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 fn notification_icon_path() -> Option<PathBuf> {

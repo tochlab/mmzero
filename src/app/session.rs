@@ -271,6 +271,7 @@ impl App {
             TaskKind::Posts,
             TaskKind::OlderPosts,
             TaskKind::Thread,
+            TaskKind::ThreadRoot,
             TaskKind::JumpPost,
             TaskKind::RefreshPosts,
             TaskKind::UnreadWindow,
@@ -406,9 +407,7 @@ impl App {
                     .apply_unread_window(posts, marker, self.settings.hide_join_leave);
             }
             Err(error) if error.is_unauthorized() => {
-                self.state.cancel_unread_window(true);
-                let actions = self.state.expire_session();
-                self.handle_actions(actions);
+                self.end_session(super::SessionEnd::Expired);
             }
             Err(error) => {
                 self.state.cancel_unread_window(true);
@@ -679,6 +678,7 @@ impl App {
                 TaskKind::Posts,
                 TaskKind::OlderPosts,
                 TaskKind::Thread,
+                TaskKind::ThreadRoot,
                 TaskKind::JumpPost,
                 TaskKind::RefreshPosts,
                 TaskKind::UnreadWindow,
@@ -1128,6 +1128,8 @@ impl App {
     pub(super) fn close_thread_view(&mut self) {
         self.cancel_edit_post();
         self.cancel_delete_post();
+        self.cancel_task(TaskKind::Thread);
+        self.cancel_task(TaskKind::ThreadRoot);
         self.state.close_thread();
         self.overlays.thread_menu = None;
 
@@ -1270,7 +1272,6 @@ impl App {
         self.requests.mention = self.requests.mention.wrapping_add(1);
         self.mention_input = crate::ui::MentionInputState::default();
         self.requests.direct_chat = self.requests.direct_chat.wrapping_add(1);
-        self.cancel_task(TaskKind::DirectChat);
         self.profiles.clear();
         self.overlays.profile_card = None;
         self.previews.clear();
@@ -1295,7 +1296,6 @@ impl App {
         self.edit_post = None;
         self.requests.edit_post = self.requests.edit_post.wrapping_add(1);
         self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
-        self.cancel_task(TaskKind::UnreadWindow);
         self.overlays.delete_post = None;
         self.overlays.untrusted_certificate = None;
         self.requests.delete_post = self.requests.delete_post.wrapping_add(1);

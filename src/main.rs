@@ -8,7 +8,6 @@ mod custom_status;
 mod display;
 mod download;
 mod emoji;
-#[allow(dead_code)]
 mod icon_shape;
 mod images;
 mod markdown;

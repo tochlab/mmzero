@@ -37,12 +37,7 @@ fn message_card_view(
     let markdown = &mut *caches.markdown;
     let emoji_textures = &mut *caches.emoji_textures;
     let custom_emoji = caches.custom_emoji;
-    let reaction_groups = caches.reactions.get_or_compute(
-        &post.id,
-        reaction_hash(post),
-        &post.metadata.reactions,
-        current_user_id,
-    );
+    let reactions = &mut *caches.reactions;
     let opens_thread = can_open_thread && post.root_id.is_empty();
     let can_edit = can_edit_post(post, is_own);
     let avatar_size = if compact {
@@ -177,6 +172,12 @@ fn message_card_view(
                             }
                         }
 
+                        let reaction_groups = reactions.get_or_compute(
+                            &post.id,
+                            reaction_hash(post),
+                            &post.metadata.reactions,
+                            current_user_id,
+                        );
                         if let Some(reaction_action) = reaction_row(
                             ui,
                             &post.id,

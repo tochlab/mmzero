@@ -5,7 +5,6 @@ use crate::images::{
     avatar_decode_side, decode_image, emoji_decode_side, fit_attachment_size, preview_decode_side,
 };
 use crate::mattermost::{ApiClient, ApiError, FileAttachment, FileVariant};
-use crate::state::Action;
 
 use super::App;
 use super::events::{AppEvent, TaskKind};
@@ -152,7 +151,7 @@ impl App {
                     self.images.fail(key);
                 }
                 if unauthorized {
-                    self.handle_action(Action::ExpireSession);
+                    self.end_session(super::SessionEnd::Expired);
                 }
             }
         }
@@ -184,7 +183,7 @@ impl App {
                     .set_status(format!("Copied \"{file_name}\" to clipboard"));
             }
             Err(error) if error.is_unauthorized() => {
-                self.handle_action(Action::ExpireSession);
+                self.end_session(super::SessionEnd::Expired);
             }
             Err(error) => self
                 .state

@@ -278,7 +278,9 @@ impl App {
         if let Some(choice) = chosen {
             let emoji_name = choice.name().to_owned();
             let own = self.state.has_own_reaction(&picker.post_id, &emoji_name);
-            self.persist_settings();
+            if picker.resized {
+                self.persist_settings();
+            }
             self.handle_action(Action::ToggleReaction {
                 post_id: picker.post_id,
                 emoji_name,
@@ -287,7 +289,9 @@ impl App {
             return;
         }
         if close || modal.should_close() {
-            self.persist_settings();
+            if picker.resized {
+                self.persist_settings();
+            }
             return;
         }
         self.overlays.emoji_picker = Some(picker);

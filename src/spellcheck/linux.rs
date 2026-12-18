@@ -238,7 +238,7 @@ fn wayland_session() -> bool {
 
 struct X11 {
     connection: RustConnection,
-    layouts: Vec<(String, String)>,
+    layouts: Vec<String>,
 }
 
 impl X11 {
@@ -283,13 +283,13 @@ impl X11 {
             .reply()
             .ok()?;
         let group = usize::from(u8::from(state.group));
-        let (layout, _) = self.layouts.get(group)?;
+        let layout = self.layouts.get(group)?;
         let language = layout_to_language(layout)?;
         Some(vec![language.to_owned()])
     }
 }
 
-fn parse_rules_names(value: &[u8]) -> Option<Vec<(String, String)>> {
+fn parse_rules_names(value: &[u8]) -> Option<Vec<String>> {
     let fields: Vec<&[u8]> = value.split(|byte| *byte == 0).collect();
     if fields.len() < 3 {
         return None;
@@ -298,27 +298,7 @@ fn parse_rules_names(value: &[u8]) -> Option<Vec<(String, String)>> {
         .split(',')
         .map(|item| item.trim().to_owned())
         .collect();
-    if layouts.is_empty() {
-        return None;
-    }
-    let variants: Vec<String> = fields
-        .get(3)
-        .map(|field| {
-            String::from_utf8_lossy(field)
-                .split(',')
-                .map(|item| item.trim().to_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    let pairs = layouts
-        .into_iter()
-        .enumerate()
-        .map(|(index, layout)| {
-            let variant = variants.get(index).cloned().unwrap_or_default();
-            (layout, variant)
-        })
-        .collect();
-    Some(pairs)
+    (!layouts.is_empty()).then_some(layouts)
 }
 
 fn layout_to_language(layout: &str) -> Option<&'static str> {
@@ -391,13 +371,7 @@ mod tests {
     fn parses_xkb_rules_names() {
         let value = b"evdev\0pc105\0us,ru\0,\0\0";
         let parsed = parse_rules_names(value).unwrap();
-        assert_eq!(
-            parsed,
-            vec![
-                ("us".to_owned(), String::new()),
-                ("ru".to_owned(), String::new())
-            ]
-        );
+        assert_eq!(parsed, vec!["us".to_owned(), "ru".to_owned()]);
         assert_eq!(layout_to_language("us"), Some("en-US"));
         assert_eq!(layout_to_language("ru"), Some("ru-RU"));
         assert_eq!(layout_to_language("unknown"), None);

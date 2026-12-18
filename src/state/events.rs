@@ -623,11 +623,12 @@ impl AppState {
                     self.custom_emoji.loaded(generation, emojis);
                 }
                 Err(error) => {
-                    if self.custom_emoji.failed(generation) && !error.is_unauthorized() {
-                        self.set_status(format!("Could not load custom emoji: {error}"));
-                    }
-                    if error.is_unauthorized() {
-                        actions.extend(self.expire_session());
+                    if self.custom_emoji.failed(generation) {
+                        if error.is_unauthorized() {
+                            actions.extend(self.expire_session());
+                        } else {
+                            self.set_status(format!("Could not load custom emoji: {error}"));
+                        }
                     }
                 }
             },
@@ -639,11 +640,12 @@ impl AppState {
                     self.recent_emoji.loaded(generation, entries);
                 }
                 Err(error) => {
-                    if self.recent_emoji.failed(generation) && !error.is_unauthorized() {
-                        self.set_status(format!("Could not load recent emoji: {error}"));
-                    }
-                    if error.is_unauthorized() {
-                        actions.extend(self.expire_session());
+                    if self.recent_emoji.failed(generation) {
+                        if error.is_unauthorized() {
+                            actions.extend(self.expire_session());
+                        } else {
+                            self.set_status(format!("Could not load recent emoji: {error}"));
+                        }
                     }
                 }
             },
