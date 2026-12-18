@@ -709,8 +709,12 @@ impl App {
 
         if close || esc_pressed {
             self.overlays.profile_card = None;
+            let channel_id = reply_channel;
             self.close_thread_view();
             self.focus_composer = true;
+            if let Some(channel_id) = channel_id {
+                self.jump_to_post(channel_id, root_id);
+            }
             return;
         }
         self.apply_message_actions(actions);
