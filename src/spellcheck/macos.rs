@@ -6,6 +6,7 @@ use objc2_foundation::{NSNotFound, NSString};
 
 use super::{language_from_locale, locale_languages};
 
+#[allow(dead_code)]
 pub(super) enum CheckFailure {
     MissingDictionary,
     Other(String),
