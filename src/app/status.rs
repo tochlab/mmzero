@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use crate::mattermost::{ApiError, CustomStatus, OwnStatus, PresenceStatus};
+use crate::mattermost::{ApiClient, ApiError, CustomStatus, OwnStatus, PresenceStatus};
 use crate::status::{StatusChoice, format_until};
 
 use super::App;
@@ -8,7 +8,7 @@ use super::events::{AppEvent, TaskKind};
 
 impl App {
     pub(super) fn load_own_status(&mut self) {
-        if self.state.api.is_none() || self.state.own_status.updating {
+        if self.state.own_status.updating {
             return;
         }
         let Some(api) = self.state.api.clone() else {
@@ -52,8 +52,7 @@ impl App {
                 self.state.own_status.apply_loaded(status);
             }
             Err(error) if error.is_unauthorized() => {
-                let actions = self.state.expire_session();
-                self.handle_actions(actions);
+                self.end_session(super::SessionEnd::Expired);
             }
             Err(error) => {
                 self.state
@@ -62,24 +61,21 @@ impl App {
         }
     }
 
-    pub(super) fn begin_status_update(&mut self) -> Option<u64> {
-        if self.state.api.is_none() || self.state.own_status.updating {
+    pub(super) fn begin_status_update(&mut self) -> Option<(u64, ApiClient)> {
+        if self.state.own_status.updating {
             return None;
         }
+        let api = self.state.api.clone()?;
         self.cancel_task(TaskKind::OwnStatusLoad);
         self.requests.own_status = self.requests.own_status.wrapping_add(1);
         self.state.own_status.loading = false;
         self.state.own_status.updating = true;
         self.requests.status_update = self.requests.status_update.wrapping_add(1);
-        Some(self.requests.status_update)
+        Some((self.requests.status_update, api))
     }
 
     pub(super) fn apply_status_choice(&mut self, choice: StatusChoice) {
-        let Some(request_id) = self.begin_status_update() else {
-            return;
-        };
-        let Some(api) = self.state.api.clone() else {
-            self.state.own_status.updating = false;
+        let Some((request_id, api)) = self.begin_status_update() else {
             return;
         };
         let now = chrono::Utc::now().timestamp();
@@ -123,8 +119,7 @@ impl App {
                 self.state.set_status(message);
             }
             Err(error) if error.is_unauthorized() => {
-                let actions = self.state.expire_session();
-                self.handle_actions(actions);
+                self.end_session(super::SessionEnd::Expired);
             }
             Err(error) => {
                 self.state
@@ -164,9 +159,7 @@ impl App {
                 });
             }
             Err(error) if error.is_unauthorized() => {
-                self.overlays.custom_status = None;
-                let actions = self.state.expire_session();
-                self.handle_actions(actions);
+                self.end_session(super::SessionEnd::Expired);
             }
             Err(error) => {
                 let message = format!("Could not update custom status: {error}");

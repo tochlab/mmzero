@@ -445,10 +445,9 @@ impl App {
     }
 
     pub(super) fn set_unread_on_top(&mut self, unread_on_top: bool) {
-        if self.unread_on_top == unread_on_top {
+        if self.settings.unread_on_top == unread_on_top {
             return;
         }
-        self.unread_on_top = unread_on_top;
         self.settings.unread_on_top = unread_on_top;
         self.persist_settings();
     }

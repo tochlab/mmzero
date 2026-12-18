@@ -2,10 +2,6 @@ const GRID: f64 = 32.0;
 
 const SUPERSAMPLE: usize = 4;
 
-const STATUS_DOT_CENTER: (f64, f64) = (26.0, 28.0);
-
-const STATUS_DOT_RADIUS: f64 = 3.3;
-
 const APP_BACKGROUND_COLOR: [u8; 4] = [43, 54, 64, 255];
 
 const APP_GLYPH_COLOR: [u8; 4] = [211, 211, 211, 255];
@@ -16,7 +12,7 @@ const APP_BACKGROUND_RADIUS: f64 = 7.0;
 
 const APP_GLYPH_SCALE: f64 = 0.64;
 
-pub(crate) fn bubble_contains(x: f64, y: f64) -> bool {
+fn bubble_contains(x: f64, y: f64) -> bool {
     let outer = (5.0..27.0).contains(&x) && (4.0..25.0).contains(&y);
     let band = (9.0..23.0).contains(&x) || (8.0..22.0).contains(&y);
     let body = outer && band;
@@ -24,13 +20,7 @@ pub(crate) fn bubble_contains(x: f64, y: f64) -> bool {
     body || tail
 }
 
-pub(crate) fn status_dot_contains(x: f64, y: f64) -> bool {
-    let dx = x - STATUS_DOT_CENTER.0;
-    let dy = y - STATUS_DOT_CENTER.1;
-    dx * dx + dy * dy <= STATUS_DOT_RADIUS * STATUS_DOT_RADIUS
-}
-
-pub(crate) fn app_background_contains(x: f64, y: f64) -> bool {
+fn app_background_contains(x: f64, y: f64) -> bool {
     rounded_rect_contains(
         x,
         y,
@@ -42,7 +32,7 @@ pub(crate) fn app_background_contains(x: f64, y: f64) -> bool {
     )
 }
 
-pub(crate) fn app_glyph_contains(x: f64, y: f64) -> bool {
+fn app_glyph_contains(x: f64, y: f64) -> bool {
     let center_x = 16.0;
     let center_y = 16.5;
     bubble_contains(
@@ -51,7 +41,7 @@ pub(crate) fn app_glyph_contains(x: f64, y: f64) -> bool {
     )
 }
 
-pub(crate) fn coverage(size: usize, contains: impl Fn(f64, f64) -> bool) -> Vec<u8> {
+fn coverage(size: usize, contains: impl Fn(f64, f64) -> bool) -> Vec<u8> {
     let scale = GRID / size as f64;
     let step = 1.0 / SUPERSAMPLE as f64;
     let samples = (SUPERSAMPLE * SUPERSAMPLE) as u32;
@@ -70,18 +60,6 @@ pub(crate) fn coverage(size: usize, contains: impl Fn(f64, f64) -> bool) -> Vec<
             }
         }
         *alpha = (hits * 255 / samples) as u8;
-    }
-    out
-}
-
-pub(crate) fn rgba(size: usize, color: [u8; 4], contains: impl Fn(f64, f64) -> bool) -> Vec<u8> {
-    let alpha = coverage(size, contains);
-    let mut out = vec![0u8; size * size * 4];
-    for (pixel, alpha) in out.as_chunks_mut::<4>().0.iter_mut().zip(alpha) {
-        pixel[0] = color[0];
-        pixel[1] = color[1];
-        pixel[2] = color[2];
-        pixel[3] = (color[3] as u32 * alpha as u32 / 255) as u8;
     }
     out
 }
@@ -155,6 +133,7 @@ const BADGE_BOTTOM: f64 = 30.5;
 const BADGE_DOT_CENTER: (f64, f64) = (25.5, 25.5);
 const BADGE_DOT_RADIUS: f64 = 5.0;
 
+#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn tray_icon_rgba(
     size: usize,
     glyph_color: [u8; 4],
@@ -181,6 +160,7 @@ pub(crate) fn tray_icon_rgba(
     out
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn tray_template_icon_rgba(size: usize, badge: Option<Badge>) -> Vec<u8> {
     let base = coverage(size, bubble_contains);
     let badge_alpha = badge
@@ -271,6 +251,7 @@ fn badge_glyph(character: char) -> Option<&'static [u8; 5]> {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn blend_over(pixel: &mut [u8; 4], color: [u8; 4], alpha: u8) {
     let source_alpha = color[3] as u32 * alpha as u32 / 255;
     if source_alpha == 0 {
@@ -295,7 +276,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_bubble_is_centred_and_the_status_dot_does_not_touch_it() {
+    fn the_bubble_is_centred() {
         let mut min_x = GRID;
         let mut max_x = 0.0f64;
         let mut min_y = GRID;
@@ -317,16 +298,6 @@ mod tests {
         assert_eq!((min_x, min_y), (5.0, 4.0));
         assert!((max_x - 26.75).abs() < 1e-9);
         assert!((max_y - 28.75).abs() < 1e-9);
-
-        let mut y = 0.0;
-        while y < GRID {
-            let mut x = 0.0;
-            while x < GRID {
-                assert!(!(bubble_contains(x, y) && status_dot_contains(x, y)));
-                x += 0.25;
-            }
-            y += 0.25;
-        }
     }
 
     #[test]

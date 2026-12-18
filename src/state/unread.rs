@@ -139,59 +139,6 @@ impl AppState {
             .count()
     }
 
-    #[cfg(test)]
-    pub fn tray_unread_state(&self) -> (bool, bool) {
-        let channel_unread = self
-            .channels
-            .iter()
-            .any(|channel| self.has_unread(&channel.id));
-        let direct_unread = self
-            .direct_channels
-            .iter()
-            .any(|channel| channel.channel_type == "D" && self.has_unread(&channel.id));
-        let group_unread = self
-            .direct_channels
-            .iter()
-            .any(|channel| channel.channel_type == "G" && self.has_unread(&channel.id));
-        let thread_unread = match self.threads.tray_signal {
-            TraySignal::Unread => true,
-            TraySignal::Read => false,
-            TraySignal::Unknown => self
-                .threads
-                .threads
-                .iter()
-                .any(|thread| self.is_thread_unread_visible(thread)),
-        };
-        let personal_thread_unread = !matches!(self.threads.tray_signal, TraySignal::Read)
-            && self.threads.threads.iter().any(|thread| {
-                thread.unread_mentions > 0
-                    || (self.is_thread_unread_visible(thread)
-                        && self.is_one_to_one_channel(&thread.post.channel_id))
-            });
-        let personal_unread = direct_unread
-            || self
-                .channels
-                .iter()
-                .chain(self.direct_channels.iter())
-                .any(|channel| {
-                    self.unread
-                        .unread
-                        .get(&channel.id)
-                        .is_some_and(|unread| unread.mention_count > 0)
-                })
-            || personal_thread_unread;
-        (
-            personal_unread,
-            channel_unread || group_unread || thread_unread,
-        )
-    }
-
-    #[cfg(test)]
-    pub fn tray_has_unread(&self) -> bool {
-        let (direct_unread, other_unread) = self.tray_unread_state();
-        direct_unread || other_unread
-    }
-
     pub fn unread_counts(&self) -> (usize, usize, usize) {
         let channels = self.count_unread(self.channels.iter(), |_| true);
         let direct = self.count_unread(self.direct_channels.iter(), is_direct_conversation);

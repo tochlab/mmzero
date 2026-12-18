@@ -167,9 +167,7 @@ impl App {
                 self.handle_actions(actions);
             }
             Err(error) if error.is_unauthorized() => {
-                self.overlays.delete_post = None;
-                let actions = self.state.expire_session();
-                self.handle_actions(actions);
+                self.end_session(super::SessionEnd::Expired);
             }
             Err(error) => {
                 if let Some(delete) = self.overlays.delete_post.as_mut() {

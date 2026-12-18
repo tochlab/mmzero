@@ -6,8 +6,7 @@ use crate::display;
 use crate::ui;
 
 use super::App;
-use super::chat::MAX_ATTACHMENTS;
-use super::events;
+use super::chat::{self, MAX_ATTACHMENTS};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PickerEntry {
@@ -496,10 +495,16 @@ impl App {
             return;
         }
         if self.current_composer_key().as_deref() == Some(composer_key.as_str()) {
-            self.sender().send_app(events::AppEvent::FilesSelected {
-                composer_key,
-                paths,
-            });
+            if !paths.is_empty() {
+                let selected = self.attachments.entry(composer_key).or_default();
+                let (added, skipped) = chat::merge_attachments(selected, &paths);
+                if skipped > 0 {
+                    self.state.set_status(format!(
+                        "Attached {added} file(s); {skipped} skipped \
+                         (only files are accepted, at most {MAX_ATTACHMENTS} per message)"
+                    ));
+                }
+            }
         } else {
             self.state
                 .set_status("Files were not attached because the conversation changed");
@@ -512,8 +517,14 @@ impl App {
         {
             return;
         }
-        self.sender()
-            .send_app(events::AppEvent::AttachmentPickerClosed { composer_key });
+        if self
+            .attachments
+            .get(&composer_key)
+            .is_none_or(Vec::is_empty)
+        {
+            self.state
+                .set_status("File picker closed without selecting files");
+        }
     }
 }
 

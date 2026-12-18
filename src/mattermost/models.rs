@@ -549,18 +549,6 @@ impl From<&String> for SharedString {
     }
 }
 
-impl From<Arc<str>> for SharedString {
-    fn from(value: Arc<str>) -> Self {
-        Self::with_value(value)
-    }
-}
-
-impl From<SharedString> for Arc<str> {
-    fn from(value: SharedString) -> Self {
-        value.0
-    }
-}
-
 impl From<SharedString> for String {
     fn from(value: SharedString) -> Self {
         value.to_string()

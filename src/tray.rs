@@ -1086,7 +1086,7 @@ impl Drop for SystemTray {
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub struct SystemTray {
-    _private: (),
+    requests: Arc<Requests>,
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]

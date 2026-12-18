@@ -353,10 +353,7 @@ impl App {
                 }
             }
             Err(error) if error.is_unauthorized() => {
-                let actions = self.state.expire_session();
-                for action in actions {
-                    self.handle_action(action);
-                }
+                self.end_session(super::SessionEnd::Expired);
             }
             Err(error) => {
                 if let Some(CreateChat::Channel(draft)) = &mut self.overlays.create_chat
@@ -412,10 +409,7 @@ impl App {
             _ => false,
         };
         if unauthorized {
-            let actions = self.state.expire_session();
-            for action in actions {
-                self.handle_action(action);
-            }
+            self.end_session(super::SessionEnd::Expired);
         }
     }
 

@@ -202,9 +202,7 @@ impl App {
                 }
             }
             Err(error) if error.is_unauthorized() => {
-                self.cancel_edit_post();
-                let actions = self.state.expire_session();
-                self.handle_actions(actions);
+                self.end_session(super::SessionEnd::Expired);
             }
             Err(error) => {
                 if matches {

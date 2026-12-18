@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use crate::download::DownloadError;
 use crate::mattermost::FileAttachment;
-use crate::state::Action;
 
 use super::App;
 use super::events::AppEvent;
@@ -51,7 +50,7 @@ impl App {
                 .state
                 .set_status(format!("File saved: {}", path.display())),
             Err(error) if error.is_unauthorized() => {
-                self.handle_action(Action::ExpireSession);
+                self.end_session(super::SessionEnd::Expired);
             }
             Err(error) => self
                 .state

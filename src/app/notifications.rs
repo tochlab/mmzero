@@ -1,5 +1,4 @@
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::state::PendingNotification;
@@ -22,47 +21,34 @@ struct Active {
 }
 
 pub(super) struct NotificationWorker {
-    sender: Option<SyncSender<Message>>,
-    thread: Option<JoinHandle<()>>,
+    sender: SyncSender<Message>,
 }
 
 impl NotificationWorker {
     pub(super) fn new() -> Option<Self> {
         let (sender, receiver) = sync_channel(QUEUE_CAPACITY);
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("mmzero-notifications".to_owned())
             .spawn(move || run(receiver))
             .map_err(|error| {
                 eprintln!("mmzero notification warning: failed to start the worker: {error}");
             })
             .ok()?;
-        Some(Self {
-            sender: Some(sender),
-            thread: Some(thread),
-        })
+        Some(Self { sender })
     }
 
     pub(super) fn send(&self, notification: PendingNotification) {
-        let Some(sender) = self.sender.as_ref() else {
-            return;
-        };
-        let _ = sender.try_send(Message::Show(notification));
+        let _ = self.sender.try_send(Message::Show(notification));
     }
 
     pub(super) fn clear(&self) {
-        let Some(sender) = self.sender.as_ref() else {
-            return;
-        };
-        let _ = sender.try_send(Message::Clear);
+        let _ = self.sender.try_send(Message::Clear);
     }
 }
 
 impl Drop for NotificationWorker {
     fn drop(&mut self) {
-        if let Some(sender) = self.sender.take() {
-            let _ = sender.try_send(Message::Shutdown);
-        }
-        self.thread.take();
+        let _ = self.sender.try_send(Message::Shutdown);
     }
 }
 
@@ -85,7 +71,7 @@ fn show(
     notification: &mut PendingNotification,
 ) {
     let now = Instant::now();
-    if let Some(index) = active
+    let count = if let Some(index) = active
         .iter()
         .position(|entry| entry.channel_id == notification.channel_id)
     {
@@ -97,10 +83,11 @@ fn show(
             1
         };
         notification.body = coalesced_body(count, &notification.body);
-        push(backend, active, notification, count, now);
+        count
     } else {
-        push(backend, active, notification, 1, now);
-    }
+        1
+    };
+    push(backend, active, notification, count, now);
     while active.len() > MAX_ACTIVE {
         let oldest = active.remove(0);
         backend.close(oldest.handle);

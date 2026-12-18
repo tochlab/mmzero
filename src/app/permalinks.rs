@@ -1,6 +1,5 @@
 use crate::markdown::block_disallowed_open_urls;
 use crate::mattermost::{ApiError, MessagePermalink, Post};
-use crate::state::Action;
 
 use super::App;
 use super::events::{AppEvent, TaskKind};
@@ -141,7 +140,7 @@ impl App {
         match result {
             Ok(post) => self.open_resolved_permalink(target, post),
             Err(error) if error.is_unauthorized() => {
-                self.handle_action(Action::ExpireSession);
+                self.end_session(super::SessionEnd::Expired);
             }
             Err(error) => self
                 .state
@@ -202,23 +201,22 @@ impl App {
     }
 
     pub(super) fn run_pending_permalink(&mut self) {
-        let Some(pending) = self.pending_permalink.as_ref() else {
+        let Some(pending) = self.pending_permalink.take() else {
             return;
         };
         if pending.login_generation != self.state.login_generation {
-            self.pending_permalink = None;
             return;
         }
         if self.state.selected_team.as_deref() != Some(pending.team_id.as_str()) {
-            if !self.state.channels_loading() {
-                self.pending_permalink = None;
+            if self.state.channels_loading() {
+                self.pending_permalink = Some(pending);
             }
             return;
         }
         if self.state.channels_loading() || !self.state.is_known_channel(&pending.channel_id) {
+            self.pending_permalink = Some(pending);
             return;
         }
-        let pending = self.pending_permalink.take().expect("checked above");
         self.open_channel_post(pending.channel_id, pending.post_id, pending.root_id);
     }
 
@@ -299,10 +297,8 @@ impl App {
                 self.load_older_thread();
             }
             ThreadFocusStep::GiveUp => {
-                if self.state.thread.thread_loaded {
-                    self.state
-                        .set_error_status("The linked reply is outside the loaded thread history");
-                }
+                self.state
+                    .set_error_status("The linked reply is outside the loaded thread history");
             }
         }
     }

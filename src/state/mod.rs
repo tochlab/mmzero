@@ -870,14 +870,10 @@ impl AppState {
         self.draft.clear();
         self.drafts.clear();
         self.posts.scroll_anchor_post_id = None;
-        self.thread.thread_scroll_anchor_post_id = None;
         self.posts.open_at_unread = false;
         self.posts.unread_window_loading = false;
         self.posts.unread_window_latest_at = 0;
         self.posts.seen_unread_id = None;
-        self.thread.thread_open_at_unread = false;
-        self.thread.thread_last_viewed_at = 0;
-        self.thread.thread_seen_unread_id = None;
         self.posts.pending_refresh_posts = None;
         self.pending_reactions.clear();
         self.begin_operation(OperationKind::Channels);
@@ -1026,44 +1022,26 @@ impl AppState {
     }
 
     pub fn close_thread(&mut self) {
-        self.thread.thread_generation = self.thread.thread_generation.wrapping_add(1);
-        self.thread.selected_thread = None;
-        self.thread.thread_root_post = None;
-        self.thread.thread_channel_id = None;
-        self.thread.thread_last_reply_at = 0;
-        self.thread.thread_loaded = false;
-        self.thread.thread_posts.clear();
-        self.thread.can_load_older_thread = false;
-        self.thread.thread_viewing_latest = true;
-        self.thread.thread_jump_to_latest = true;
-        self.thread.thread_focus_post_id = None;
-        self.thread.thread_draft.clear();
-        self.thread.thread_open_at_unread = false;
-        self.thread.thread_last_viewed_at = 0;
-        self.thread.thread_seen_unread_id = None;
-        self.thread.thread_unread_pages = 0;
+        let thread_generation = self.thread.thread_generation.wrapping_add(1);
+        self.thread = ThreadState {
+            thread_generation,
+            thread_viewing_latest: true,
+            thread_jump_to_latest: true,
+            ..ThreadState::default()
+        };
     }
 
     pub fn select_thread(&mut self, thread: UserThread) {
-        self.thread.thread_generation = self.thread.thread_generation.wrapping_add(1);
+        self.close_thread();
         self.thread.selected_thread = Some(thread.id.clone());
         self.thread.thread_channel_id = Some(thread.post.channel_id.to_string());
         self.thread.thread_last_reply_at = thread.last_reply_at.max(thread.post.create_at);
         self.thread.thread_open_at_unread = thread.is_unread();
         self.thread.thread_last_viewed_at = thread.last_viewed_at;
-        self.thread.thread_seen_unread_id = None;
-        self.thread.thread_unread_pages = 0;
         let mut root = thread.post;
 
         root.reply_count = root.reply_count.max(thread.reply_count);
         self.thread.thread_root_post = Some(root);
-        self.thread.thread_loaded = false;
-        self.thread.thread_posts.clear();
-        self.thread.can_load_older_thread = false;
-        self.thread.thread_viewing_latest = true;
-        self.thread.thread_jump_to_latest = true;
-        self.thread.thread_focus_post_id = None;
-        self.thread.thread_draft.clear();
 
         self.threads.thread_last_read_at.remove(&thread.id);
     }
@@ -1072,7 +1050,7 @@ impl AppState {
         if self.thread.selected_thread.as_deref() == Some(&root_id) {
             return;
         }
-        self.thread.thread_generation = self.thread.thread_generation.wrapping_add(1);
+        self.close_thread();
         self.thread.selected_thread = Some(root_id.clone());
         self.thread.thread_channel_id = self.selected_channel.clone();
         self.thread.thread_root_post = self
@@ -1081,18 +1059,6 @@ impl AppState {
             .iter()
             .find(|post| post.id == root_id)
             .cloned();
-        self.thread.thread_last_reply_at = 0;
-        self.thread.thread_loaded = false;
-        self.thread.thread_posts.clear();
-        self.thread.can_load_older_thread = false;
-        self.thread.thread_viewing_latest = true;
-        self.thread.thread_jump_to_latest = true;
-        self.thread.thread_focus_post_id = None;
-        self.thread.thread_draft.clear();
-        self.thread.thread_open_at_unread = false;
-        self.thread.thread_last_viewed_at = 0;
-        self.thread.thread_seen_unread_id = None;
-        self.thread.thread_unread_pages = 0;
 
         self.threads.thread_last_read_at.remove(&root_id);
     }
