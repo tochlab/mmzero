@@ -103,6 +103,12 @@ pub(super) enum AppEvent {
         custom_status: Option<CustomStatus>,
         result: Result<(), ApiError>,
     },
+    MembersAdded {
+        request_id: u64,
+        channel_id: String,
+        users: Vec<MentionUser>,
+        result: Result<(), ApiError>,
+    },
 }
 
 pub(super) enum IncomingEvent {
@@ -174,6 +180,7 @@ pub(super) enum TaskKind {
     UserDirectory,
     Pinned,
     Members,
+    AddMembers,
     JumpPost,
     Permalink,
     UnreadWindow,
@@ -220,6 +227,7 @@ impl TaskKind {
             | Self::UserDirectory
             | Self::Pinned
             | Self::Members
+            | Self::AddMembers
             | Self::JumpPost
             | Self::UnreadWindow
             | Self::Mute
@@ -396,6 +404,7 @@ impl App {
         self.recover_edit_after_event_overflow();
         self.recover_delete_after_event_overflow();
         self.recover_create_chat_after_event_overflow();
+        self.recover_add_members_after_event_overflow();
         if let Some(pending) = self.pending_send.take() {
             self.cancel_task(TaskKind::SendPost);
             if let Some(selected) = self.attachments.get_mut(&pending.composer_key) {
@@ -920,6 +929,12 @@ impl App {
                 custom_status,
                 result,
             } => self.complete_custom_status_update(request_id, custom_status, result),
+            AppEvent::MembersAdded {
+                request_id,
+                channel_id,
+                users,
+                result,
+            } => self.complete_add_members(request_id, channel_id, users, result),
         }
     }
 

@@ -6,7 +6,7 @@ use crate::display;
 use crate::emoji::{self, EmojiTextures};
 use crate::images::{ImageCache, ImageKey, ImageSlot, fit_attachment_size};
 use crate::markdown::MarkdownCache;
-use crate::mattermost::{FileAttachment, Post, UserProfile};
+use crate::mattermost::{Channel, FileAttachment, Post, UserProfile};
 use crate::reactions::{self, ReactionGroup};
 use crate::settings::DEFAULT_FONT_SIZE;
 use crate::state::{Action, CustomEmojiState};
@@ -837,10 +837,26 @@ impl App {
         let mut reload_latest = false;
         let mut toggle_pinned = false;
         let mut toggle_members = false;
+        let mut toggle_description = false;
         let mut reached_latest = false;
         let mut history_offset = None;
         let mut clear_focus = false;
         let previous_offset = self.history_scroll_offset;
+
+        let channel_header = channel_id.as_deref().and_then(|id| {
+            self.state
+                .channel(id)
+                .and_then(Channel::trimmed_header)
+                .map(str::to_owned)
+        });
+        let channel_purpose = channel_id.as_deref().and_then(|id| {
+            self.state
+                .channel(id)
+                .and_then(Channel::trimmed_purpose)
+                .map(str::to_owned)
+        });
+        let description_expanded = channel_id.is_some()
+            && self.expanded_channel_description.as_deref() == channel_id.as_deref();
 
         let label = channel_id
             .as_deref()
@@ -988,6 +1004,17 @@ impl App {
                     }
                 });
             });
+            if show_channel_description(
+                ui,
+                channel_id,
+                channel_header.as_deref(),
+                channel_purpose.as_deref(),
+                description_expanded,
+                markdown,
+                custom_emoji,
+            ) {
+                toggle_description = true;
+            }
             ui.separator();
 
             ui.horizontal(|ui| {
@@ -1154,6 +1181,13 @@ impl App {
             && toggle_members
         {
             self.handle_action(Action::ToggleMembers { channel_id });
+        }
+        if toggle_description && let Some(channel_id) = channel_id.clone() {
+            if description_expanded {
+                self.expanded_channel_description = None;
+            } else {
+                self.expanded_channel_description = Some(channel_id);
+            }
         }
         if let Some(favorite) = toggle_favorite
             && let Some(channel_id) = channel_id.clone()
@@ -1434,6 +1468,90 @@ fn remove_selected_files(
         }
     }
     attachments.get(key).is_none_or(Vec::is_empty)
+}
+
+const CHANNEL_DESCRIPTION_PREVIEW_CHARS: usize = 240;
+const CHANNEL_DESCRIPTION_MAX_HEIGHT: f32 = 140.0;
+
+fn channel_description_preview(header: Option<&str>, purpose: Option<&str>) -> Option<String> {
+    let source = header.or(purpose)?;
+    let mut line = String::new();
+    for part in source.split_whitespace() {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(part);
+    }
+    (!line.is_empty())
+        .then(|| crate::preview::truncate_with_ellipsis(&line, CHANNEL_DESCRIPTION_PREVIEW_CHARS))
+}
+
+fn show_channel_description(
+    ui: &mut egui::Ui,
+    channel_id: &str,
+    header: Option<&str>,
+    purpose: Option<&str>,
+    expanded: bool,
+    markdown: &mut MarkdownCache,
+    custom_emoji: &CustomEmojiState,
+) -> bool {
+    let Some(preview) = channel_description_preview(header, purpose) else {
+        return false;
+    };
+    if !expanded {
+        let mut toggled = false;
+        ui.horizontal(|ui| {
+            let response = ui
+                .add(
+                    egui::Label::new(egui::RichText::new(&preview).weak())
+                        .truncate()
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Click to show channel description");
+            if response.clicked() {
+                toggled = true;
+            }
+        });
+        return toggled;
+    }
+    let mut toggled = false;
+    egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.weak("Channel description");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Hide").clicked() {
+                        toggled = true;
+                    }
+                });
+            });
+            egui::ScrollArea::vertical()
+                .id_salt(("channel-description", channel_id))
+                .max_height(CHANNEL_DESCRIPTION_MAX_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let both = header.is_some() && purpose.is_some();
+                    if let Some(purpose) = purpose {
+                        if both {
+                            ui.label(egui::RichText::new("Purpose").weak().small());
+                        }
+                        ui.add(egui::Label::new(purpose).wrap().selectable(true));
+                    }
+                    if let Some(header) = header {
+                        if both {
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new("Header").weak().small());
+                        }
+                        let _ = markdown.render(ui, header, custom_emoji);
+                    }
+                });
+        });
+    toggled
 }
 
 fn side_panel_width(window_width: f32) -> f32 {

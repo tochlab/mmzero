@@ -10,6 +10,7 @@ use crate::state::AppState;
 use crate::ui;
 
 mod about;
+mod add_members;
 mod chat;
 mod chrome;
 mod create_chat;
@@ -32,6 +33,7 @@ mod settings_window;
 mod spellcheck;
 mod status;
 mod trusted_certificate;
+mod user_directory;
 
 use chat::ThreadMenu;
 use chrome::{apply_font_size, apply_theme, install_navigation_fonts, install_ui_icon_font};
@@ -67,6 +69,7 @@ struct RequestIds {
     direct_chat: u64,
     create_chat: u64,
     directory: u64,
+    add_members: u64,
     edit_post: u64,
     delete_post: u64,
     permalink: u64,
@@ -83,6 +86,7 @@ struct Overlays {
     conversation_menu: Option<ConversationMenu>,
     navigation_menu: Option<NavigationMenu>,
     create_chat: Option<CreateChat>,
+    add_members: Option<add_members::AddMembersModal>,
     delete_post: Option<delete_post::DeletePost>,
     untrusted_certificate: Option<crate::certificates::UntrustedCertificate>,
     emoji_picker: Option<reaction_picker::EmojiPicker>,
@@ -140,6 +144,7 @@ pub struct App {
     pending_thread_focus: Option<permalinks::PendingThreadFocus>,
     history_scroll_offset: Option<f32>,
     thread_scroll_offset: Option<f32>,
+    expanded_channel_description: Option<String>,
     emoji_textures: crate::emoji::EmojiTextures,
     emoji_loader: std::sync::Arc<emoji_loader::EmojiImageLoader>,
     recent_emoji_save_due: Option<std::time::Instant>,
@@ -250,6 +255,7 @@ impl App {
             pending_thread_focus: None,
             history_scroll_offset: None,
             thread_scroll_offset: None,
+            expanded_channel_description: None,
             emoji_textures: crate::emoji::EmojiTextures::default(),
             emoji_loader,
             recent_emoji_save_due: None,
@@ -316,6 +322,7 @@ impl App {
 impl App {
     pub(super) fn has_modal(&self) -> bool {
         self.overlays.create_chat.is_some()
+            || self.overlays.add_members.is_some()
             || self.overlays.delete_post.is_some()
             || self.overlays.untrusted_certificate.is_some()
             || self.overlays.emoji_picker.is_some()
@@ -488,6 +495,7 @@ impl App {
             self.overlays.conversation_menu = None;
             self.overlays.navigation_menu = None;
             self.overlays.create_chat = None;
+            self.overlays.add_members = None;
             self.overlays.delete_post = None;
             self.overlays.emoji_picker = None;
             self.overlays.custom_status = None;
@@ -536,6 +544,7 @@ impl App {
         self.show_delete_post_modal(&ctx);
         chat::show_profile_card(self, &ctx);
         self.show_create_chat(&ctx);
+        self.show_add_members_modal(&ctx);
         self.show_emoji_picker(&ctx);
         self.show_custom_status_modal(&ctx);
         if self.image_viewer.is_some() {

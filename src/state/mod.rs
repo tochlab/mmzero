@@ -782,11 +782,15 @@ impl AppState {
             .then_some(Action::RefreshPosts(channel_id))
     }
 
-    pub fn is_known_channel(&self, channel_id: &str) -> bool {
+    pub fn channel(&self, channel_id: &str) -> Option<&Channel> {
         self.channels
             .iter()
             .chain(self.direct_channels.iter())
-            .any(|channel| channel.id == channel_id)
+            .find(|channel| channel.id == channel_id)
+    }
+
+    pub fn is_known_channel(&self, channel_id: &str) -> bool {
+        self.channel(channel_id).is_some()
     }
 
     pub(crate) fn add_channel(&mut self, channel: Channel) {

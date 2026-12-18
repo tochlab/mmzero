@@ -2315,3 +2315,123 @@ mod composer_menu_tests {
         assert_eq!(draft, "~~hello world~~");
     }
 }
+
+#[test]
+fn channel_description_preview_prefers_header_and_collapses_whitespace() {
+    assert_eq!(channel_description_preview(None, None), None);
+    assert_eq!(channel_description_preview(Some("   \n\t "), None), None);
+    assert_eq!(
+        channel_description_preview(None, Some("Team  updates\nweekly")),
+        Some("Team updates weekly".to_owned())
+    );
+    assert_eq!(
+        channel_description_preview(Some("Line 1\n  Line 2"), Some("Purpose text")),
+        Some("Line 1 Line 2".to_owned())
+    );
+}
+
+#[test]
+fn channel_description_expands_on_click_and_renders_purpose_and_header() {
+    let ctx = egui::Context::default();
+    let mut markdown = MarkdownCache::default();
+    let custom_emoji = CustomEmojiState::default();
+    let header = Some("[Runbook](https://example.com/ops)");
+    let purpose = Some("Incident response channel");
+
+    let mut empty_height = 0.0;
+    let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let start = ui.cursor().top();
+            assert!(!show_channel_description(
+                ui,
+                "ch-empty",
+                None,
+                None,
+                false,
+                &mut markdown,
+                &custom_emoji,
+            ));
+            empty_height = ui.cursor().top() - start;
+        });
+    });
+    assert_eq!(empty_height, 0.0);
+
+    let mut preview_rect = egui::Rect::NOTHING;
+    let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let top = ui.cursor().top();
+            let _ = show_channel_description(
+                ui,
+                "ch-1",
+                header,
+                purpose,
+                false,
+                &mut markdown,
+                &custom_emoji,
+            );
+            preview_rect = egui::Rect::from_min_max(
+                egui::pos2(ui.min_rect().left(), top),
+                egui::pos2(ui.min_rect().left() + 80.0, ui.cursor().top()),
+            );
+        });
+    });
+    assert!(preview_rect.height() > 0.0);
+
+    let mut toggled = false;
+    let click = egui::RawInput {
+        events: vec![
+            egui::Event::PointerMoved(preview_rect.center()),
+            egui::Event::PointerButton {
+                pos: preview_rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: preview_rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        ..egui::RawInput::default()
+    };
+    let _ = ctx.run_test_ui(click, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            toggled = show_channel_description(
+                ui,
+                "ch-1",
+                header,
+                purpose,
+                false,
+                &mut markdown,
+                &custom_emoji,
+            );
+        });
+    });
+    assert!(
+        toggled,
+        "clicking the preview line should expand the description"
+    );
+
+    let mut expanded_height = 0.0;
+    let _ = ctx.run_test_ui(egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let top = ui.cursor().top();
+            let _ = show_channel_description(
+                ui,
+                "ch-1",
+                header,
+                purpose,
+                true,
+                &mut markdown,
+                &custom_emoji,
+            );
+            expanded_height = ui.cursor().top() - top;
+        });
+    });
+    assert!(
+        expanded_height > preview_rect.height(),
+        "expanded description should show both purpose and header"
+    );
+}
