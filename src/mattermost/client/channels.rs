@@ -66,6 +66,25 @@ impl ApiClient {
         .await?;
         Ok(())
     }
+    pub async fn add_channel_members(
+        &self,
+        channel_id: &str,
+        user_ids: &[String],
+    ) -> Result<(), ApiError> {
+        #[derive(Serialize)]
+        struct AddChannelMembers<'a> {
+            user_ids: &'a [String],
+        }
+        let channel_id = path_segment(channel_id);
+        let path = format!("channels/{channel_id}/members");
+        self.send_request(&|client| {
+            Ok(client
+                .authorized_json(client.http.post(client.endpoint(&path)?))?
+                .json(&AddChannelMembers { user_ids }))
+        })
+        .await?;
+        Ok(())
+    }
     pub async fn unread_snapshot(
         &self,
         channels: &[Channel],

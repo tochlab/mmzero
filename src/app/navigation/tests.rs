@@ -104,17 +104,9 @@ fn conversation_filters_keep_channels_directs_and_threads_separate() {
 fn direct_chat_avatars_use_the_other_participant() {
     let channel = |channel_type: &str| crate::mattermost::Channel {
         id: "channel".to_owned(),
-        display_name: String::new(),
         name: "me__peer".to_owned(),
         channel_type: channel_type.to_owned(),
-        last_post_at: 0,
-        last_root_post_at: None,
-        latest_root_post_at: 0,
-        root_post_time_confirmed: false,
-        total_msg_count: 0,
-        total_msg_count_root: None,
-        peer_name: None,
-        member_names: Vec::new(),
+        ..crate::mattermost::Channel::default()
     };
     assert_eq!(
         direct_avatar_user_id(&channel("D"), Some("me")).as_deref(),
@@ -156,11 +148,9 @@ fn channel_activity_timestamp_prefers_root_posts_over_thread_replies() {
         last_post_at: 50,
         last_root_post_at: Some(10),
         latest_root_post_at: 20,
-        root_post_time_confirmed: false,
         total_msg_count: 5,
         total_msg_count_root: Some(2),
-        peer_name: None,
-        member_names: Vec::new(),
+        ..crate::mattermost::Channel::default()
     };
     assert_eq!(channel.root_activity_timestamp(), 20);
 }
@@ -1056,12 +1046,9 @@ fn conversation_tabs_sort_chats_by_root_posts_and_threads_by_latest_thread_messa
             channel_type: channel_type.to_owned(),
             last_post_at,
             last_root_post_at: Some(last_root_post_at),
-            latest_root_post_at: 0,
-            root_post_time_confirmed: false,
             total_msg_count: 10,
             total_msg_count_root: Some(2),
-            peer_name: None,
-            member_names: Vec::new(),
+            ..crate::mattermost::Channel::default()
         }
     };
     state.set_channels(vec![
@@ -1167,12 +1154,9 @@ fn unread_chats_are_listed_first_and_sorted_by_time_within_the_group() {
         channel_type: channel_type.to_owned(),
         last_post_at,
         last_root_post_at: Some(last_post_at),
-        latest_root_post_at: 0,
-        root_post_time_confirmed: false,
         total_msg_count: 10,
         total_msg_count_root: Some(2),
-        peer_name: None,
-        member_names: Vec::new(),
+        ..crate::mattermost::Channel::default()
     };
     state.set_channels(vec![
         mk_channel("read-newest", "O", 400),

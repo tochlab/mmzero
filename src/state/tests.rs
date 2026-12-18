@@ -7,13 +7,8 @@ fn channel(id: &str, last_post_at: i64) -> Channel {
         name: id.to_owned(),
         channel_type: "O".to_owned(),
         last_post_at,
-        last_root_post_at: None,
-        latest_root_post_at: 0,
-        root_post_time_confirmed: false,
-        total_msg_count: 0,
         total_msg_count_root: Some(0),
-        peer_name: None,
-        member_names: Vec::new(),
+        ..Channel::default()
     }
 }
 fn post(id: &str, channel_id: &str, create_at: i64) -> Post {
@@ -1611,6 +1606,30 @@ fn member_order_uses_the_chat_author_name_priority() {
             .collect::<Vec<_>>(),
         vec!["beta", "zed"]
     );
+}
+#[test]
+fn added_members_are_merged_sorted_and_deduplicated() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.members.open = true;
+    let generation = state.begin_members_load("a").unwrap();
+    state.apply_members(generation, "a", Ok(vec![mention_user("u2", "Zoe")]));
+    state.apply_added_members(
+        "a",
+        vec![mention_user("u1", "Alice"), mention_user("u2", "Zoe")],
+    );
+    assert_eq!(
+        state
+            .members
+            .members
+            .iter()
+            .map(|member| member.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["u1", "u2"]
+    );
+
+    state.apply_added_members("b", vec![mention_user("u3", "Bob")]);
+    assert_eq!(state.members.members.len(), 2);
 }
 #[test]
 fn members_for_a_channel_that_is_no_longer_selected_are_ignored() {

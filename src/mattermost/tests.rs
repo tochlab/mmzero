@@ -490,6 +490,31 @@ fn channel_parses_total_message_count() {
     assert_eq!(channel.total_msg_count_root, Some(40));
 }
 #[test]
+fn channel_parses_header_and_purpose_and_handles_nulls() {
+    let channel: Channel = serde_json::from_value(serde_json::json!({
+        "id": "abc123",
+        "name": "ops",
+        "header": "  [Runbook](https://example.com)  ",
+        "purpose": "  On-call coordination  "
+    }))
+    .unwrap();
+    assert_eq!(
+        channel.trimmed_header(),
+        Some("[Runbook](https://example.com)")
+    );
+    assert_eq!(channel.trimmed_purpose(), Some("On-call coordination"));
+
+    let empty: Channel = serde_json::from_value(serde_json::json!({
+        "id": "empty",
+        "name": "empty",
+        "header": null,
+        "purpose": "   "
+    }))
+    .unwrap();
+    assert_eq!(empty.trimmed_header(), None);
+    assert_eq!(empty.trimmed_purpose(), None);
+}
+#[test]
 fn channel_member_accepts_null_view_and_notify_fields() {
     let member: ChannelMember = serde_json::from_value(serde_json::json!({
         "channel_id": "c",
@@ -2845,6 +2870,28 @@ mod test_server {
             request.starts_with("DELETE /api/v4/channels/channel-1/members/me "),
             "unexpected request: {request}"
         );
+    }
+
+    #[tokio::test]
+    async fn adding_channel_members_posts_user_ids_in_one_request() {
+        let (base, captured) =
+            serve_capturing([Response::ok(b"{}".to_vec()).with_status("201 Created")], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        client
+            .add_channel_members("channel-1", &["u1".to_owned(), "u2".to_owned()])
+            .await
+            .unwrap();
+
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(
+            request.starts_with("POST /api/v4/channels/channel-1/members "),
+            "unexpected request: {request}"
+        );
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["user_ids"], serde_json::json!(["u1", "u2"]));
     }
 
     #[tokio::test]

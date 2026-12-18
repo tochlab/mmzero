@@ -25,7 +25,7 @@ pub struct Team {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Channel {
     pub id: String,
     #[serde(
@@ -42,6 +42,10 @@ pub struct Channel {
         deserialize_with = "deserialize_default_on_null"
     )]
     pub channel_type: String,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub header: String,
+    #[serde(default, deserialize_with = "deserialize_default_on_null")]
+    pub purpose: String,
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub last_post_at: i64,
     #[serde(default)]
@@ -179,6 +183,16 @@ impl Channel {
 
     pub(crate) fn is_team_channel(&self) -> bool {
         matches!(self.channel_type.as_str(), "O" | "P")
+    }
+
+    pub fn trimmed_header(&self) -> Option<&str> {
+        let header = self.header.trim();
+        (!header.is_empty()).then_some(header)
+    }
+
+    pub fn trimmed_purpose(&self) -> Option<&str> {
+        let purpose = self.purpose.trim();
+        (!purpose.is_empty()).then_some(purpose)
     }
 
     pub(crate) fn peer_id(&self, current_user_id: &str) -> Option<&str> {

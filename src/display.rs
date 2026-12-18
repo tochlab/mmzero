@@ -128,17 +128,10 @@ mod tests {
     fn formats_slug_if_display_name_is_missing() {
         let channel = Channel {
             id: "abc123".to_owned(),
-            display_name: String::new(),
             name: "town-square".to_owned(),
             channel_type: "O".to_owned(),
-            last_post_at: 0,
-            last_root_post_at: None,
-            latest_root_post_at: 0,
-            root_post_time_confirmed: false,
-            total_msg_count: 0,
             total_msg_count_root: Some(0),
-            peer_name: None,
-            member_names: Vec::new(),
+            ..Channel::default()
         };
         assert_eq!(channel_display_label(&channel), "Town Square");
     }
@@ -147,17 +140,11 @@ mod tests {
     fn labels_group_direct_messages_by_participant_names() {
         let channel = Channel {
             id: "group-id".to_owned(),
-            display_name: String::new(),
             name: "group-hash".to_owned(),
             channel_type: "G".to_owned(),
-            last_post_at: 0,
-            last_root_post_at: None,
-            latest_root_post_at: 0,
-            root_post_time_confirmed: false,
-            total_msg_count: 0,
             total_msg_count_root: Some(0),
-            peer_name: None,
             member_names: vec!["Alice Example".to_owned(), "Bob Example".to_owned()],
+            ..Channel::default()
         };
         assert_eq!(
             channel_display_label(&channel),

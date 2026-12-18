@@ -56,13 +56,7 @@ impl AppState {
         self.members.loading = false;
         match result {
             Ok(mut members) => {
-                members.sort_by_cached_key(|member| {
-                    (
-                        member.message_author_name().to_lowercase(),
-                        member.username.to_lowercase(),
-                    )
-                });
-                members.dedup_by(|first, second| first.id == second.id);
+                sort_and_dedup_members(&mut members);
                 self.members.members = members;
                 self.members.loaded = true;
                 self.members.failed = false;
@@ -79,4 +73,22 @@ impl AppState {
             }
         }
     }
+
+    pub(crate) fn apply_added_members(&mut self, channel_id: &str, mut added: Vec<MentionUser>) {
+        if self.members.channel_id.as_deref() != Some(channel_id) || !self.members.loaded {
+            return;
+        }
+        self.members.members.append(&mut added);
+        sort_and_dedup_members(&mut self.members.members);
+    }
+}
+
+fn sort_and_dedup_members(members: &mut Vec<MentionUser>) {
+    members.sort_by_cached_key(|member| {
+        (
+            member.message_author_name().to_lowercase(),
+            member.username.to_lowercase(),
+        )
+    });
+    members.dedup_by(|first, second| first.id == second.id);
 }

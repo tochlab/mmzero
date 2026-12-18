@@ -203,6 +203,7 @@ impl App {
             return;
         };
         self.close_create_chat();
+        self.close_add_members();
         self.overlays.navigation_menu = None;
         self.overlays.conversation_menu = None;
         self.cancel_team_tasks();
@@ -694,6 +695,7 @@ impl App {
             self.markdown.clear();
             self.history_scroll_offset = None;
             self.thread_scroll_offset = None;
+            self.expanded_channel_description = None;
             ui::reset_composer_panel_height(&self.events.ctx);
         }
         if was_selected || had_open_thread {
@@ -1201,10 +1203,10 @@ impl App {
         let events = self.sender();
         self.spawn_task(TaskKind::UserDirectory, async move {
             let result = if term.is_empty() {
-                api.team_users_page(&team_id, 0, super::create_chat::DIRECTORY_PAGE_SIZE + 1)
+                api.team_users_page(&team_id, 0, super::user_directory::DIRECTORY_PAGE_SIZE + 1)
                     .await
             } else {
-                api.search_users_by_name(&term, &team_id, super::create_chat::SEARCH_LIMIT + 1)
+                api.search_users_by_name(&term, &team_id, super::user_directory::SEARCH_LIMIT + 1)
                     .await
             };
             events.send_app(AppEvent::UserDirectoryLoaded {
@@ -1307,6 +1309,7 @@ impl App {
         self.pending_thread_focus = None;
         self.history_scroll_offset = None;
         self.thread_scroll_offset = None;
+        self.expanded_channel_description = None;
         self.overlays.settings_open = false;
         self.overlays.about_open = false;
         self.overlays.thread_menu = None;
@@ -1314,6 +1317,7 @@ impl App {
         self.overlays.conversation_menu = None;
         self.overlays.navigation_menu = None;
         self.overlays.create_chat = None;
+        self.overlays.add_members = None;
         self.overlays.emoji_picker = None;
         self.overlays.custom_status = None;
         self.emoji_textures.clear();
@@ -1321,6 +1325,7 @@ impl App {
         self.emoji_loader.clear();
         self.requests.create_chat = self.requests.create_chat.wrapping_add(1);
         self.requests.directory = self.requests.directory.wrapping_add(1);
+        self.requests.add_members = self.requests.add_members.wrapping_add(1);
         self.threads_refresh_due = None;
         self.last_threads_refresh = None;
         self.recent_emoji_save_due = None;

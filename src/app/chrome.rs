@@ -243,6 +243,7 @@ impl App {
         self.overlays.conversation_menu = None;
         self.overlays.navigation_menu = None;
         self.close_create_chat();
+        self.close_add_members();
         self.overlays.emoji_picker = None;
         self.overlays.custom_status = None;
         self.close_image_viewer();

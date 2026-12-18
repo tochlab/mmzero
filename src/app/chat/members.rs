@@ -19,6 +19,7 @@ impl App {
         }
         let width = side_panel_width(ui.ctx().content_rect().width());
         let mut close = false;
+        let mut add = false;
         let mut retry = false;
         let mut clicked_member = None;
         let load_images = self.image_viewer.is_none();
@@ -42,6 +43,13 @@ impl App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Close").clicked() {
                                 close = true;
+                            }
+                            if ui
+                                .small_button("Add")
+                                .on_hover_text("Add members to this channel")
+                                .clicked()
+                            {
+                                add = true;
                             }
                         });
                     });
@@ -92,6 +100,10 @@ impl App {
         self.state.presence = presence;
         if close {
             self.state.hide_members();
+            return;
+        }
+        if add {
+            self.open_add_members(channel_id);
             return;
         }
         if let Some((user_id, anchor, fallback_name)) = clicked_member {
