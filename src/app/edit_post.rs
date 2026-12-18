@@ -29,6 +29,10 @@ impl EditPost {
         &self.draft
     }
 
+    pub(super) fn request_focus(&mut self) {
+        self.focus = true;
+    }
+
     fn can_save(&self) -> bool {
         !self.pending && !self.draft.trim().is_empty() && self.draft != self.original
     }
