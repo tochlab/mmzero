@@ -1350,6 +1350,22 @@ fn jumping_to_a_post_puts_the_target_first_and_focuses_it() {
     assert_eq!(state.posts.scroll_anchor_post_id.as_deref(), Some("target"));
 }
 #[test]
+fn focusing_a_loaded_post_leaves_latest_view_and_anchors_to_it() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("old", "a", 10), post("new", "a", 20)];
+    state.posts.viewing_latest_messages = true;
+    state.posts.jump_to_latest = true;
+
+    assert!(state.focus_loaded_post("a", "old"));
+
+    assert!(!state.posts.viewing_latest_messages);
+    assert!(!state.posts.jump_to_latest);
+    assert_eq!(state.posts.focus_post_id.as_deref(), Some("old"));
+    assert_eq!(state.posts.scroll_anchor_post_id.as_deref(), Some("old"));
+}
+
+#[test]
 fn stale_jump_results_do_not_replace_the_visible_history() {
     let mut state = state_with_channels();
     state.selected_channel = Some("a".to_owned());

@@ -737,6 +737,7 @@ impl AppState {
         self.posts.focus_post_id = Some(post_id.to_owned());
         self.posts.scroll_anchor_post_id = Some(post_id.to_owned());
         self.posts.jump_to_latest = false;
+        self.posts.viewing_latest_messages = false;
         true
     }
 
