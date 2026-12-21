@@ -321,6 +321,7 @@ fn message_frame_with_custom(
         images,
         load_images,
         custom_emoji,
+        &mut crate::state::ReactorNamesState::default(),
     )
 }
 
@@ -338,6 +339,7 @@ fn message_frame_owned(
         &mut ImageCache::default(),
         true,
         &CustomEmojiState::default(),
+        &mut crate::state::ReactorNamesState::default(),
     )
 }
 
@@ -351,6 +353,7 @@ fn message_frame_with_owner(
     images: &mut ImageCache,
     load_images: bool,
     custom_emoji: &CustomEmojiState,
+    reactor_names: &mut crate::state::ReactorNamesState,
 ) -> (Vec<RenderedText>, MessageAction, Option<String>) {
     ctx.add_plugin(SelectionCapture::new());
     let mut markdown = MarkdownCache::default();
@@ -370,6 +373,7 @@ fn message_frame_with_owner(
         current_user_id: Some("me"),
         caches: &mut caches,
         presence: &mut presence,
+        reactor_names,
         load_images,
     };
     let action = std::cell::RefCell::new(MessageAction::None);
@@ -1287,6 +1291,131 @@ fn reaction_chips_show_group_counts_and_toggle_the_users_own_reaction() {
 }
 
 #[test]
+fn reaction_hash_includes_reaction_timestamps() {
+    let mut post = sample_post(0);
+    post.metadata.reactions = vec![Reaction {
+        user_id: "u1".into(),
+        post_id: "post-1".into(),
+        emoji_name: "smile".to_owned(),
+        create_at: 100,
+    }];
+    let base = super::message::reaction_hash(&post);
+    post.metadata.reactions[0].create_at = 200;
+    assert_ne!(base, super::message::reaction_hash(&post));
+}
+
+#[test]
+fn reaction_cache_invalidates_when_a_reaction_timestamp_changes() {
+    let mut cache = ReactionCache::default();
+    let mut post = sample_post(0);
+    post.metadata.reactions = vec![Reaction {
+        user_id: "u1".into(),
+        post_id: "post-1".into(),
+        emoji_name: "smile".to_owned(),
+        create_at: 100,
+    }];
+    let hash_v1 = super::message::reaction_hash(&post);
+    let create_at_v1 =
+        cache.get_or_compute("post-1", hash_v1, &post.metadata.reactions, Some("me"))[0].reactors
+            [0]
+        .create_at;
+    assert_eq!(create_at_v1, 100);
+
+    post.metadata.reactions[0].create_at = 200;
+    let hash_v2 = super::message::reaction_hash(&post);
+    assert_ne!(hash_v1, hash_v2);
+    let create_at_v2 =
+        cache.get_or_compute("post-1", hash_v2, &post.metadata.reactions, Some("me"))[0].reactors
+            [0]
+        .create_at;
+    assert_eq!(create_at_v2, 200);
+}
+
+#[test]
+fn reaction_hover_panel_lists_reactors_with_names_and_times() {
+    let ctx = egui::Context::default();
+    let mut post = sample_post(0);
+    post.metadata.reactions = vec![
+        Reaction {
+            user_id: "u2".into(),
+            post_id: "post-1".into(),
+            emoji_name: "smile".to_owned(),
+            create_at: 1,
+        },
+        Reaction {
+            user_id: "u3".into(),
+            post_id: "post-1".into(),
+            emoji_name: "smile".to_owned(),
+            create_at: 2,
+        },
+        Reaction {
+            user_id: "u4".into(),
+            post_id: "post-1".into(),
+            emoji_name: "smile".to_owned(),
+            create_at: 3,
+        },
+    ];
+    let mut reactor_names = crate::state::ReactorNamesState::default();
+    reactor_names.mark_visible("u3");
+    reactor_names.mark_visible("u4");
+    let (request_id, _) = reactor_names
+        .take_request(std::time::Instant::now())
+        .unwrap();
+    let result: Result<Vec<(String, Option<String>)>, crate::mattermost::ApiError> =
+        Ok(vec![("u3".to_owned(), Some("Bob".to_owned()))]);
+    assert!(reactor_names.complete_request(request_id, &result, std::time::Instant::now()));
+
+    let mut images = ImageCache::default();
+    let custom_emoji = CustomEmojiState::default();
+    let (texts, _, _) = message_frame_with_owner(
+        &ctx,
+        &post,
+        true,
+        false,
+        Vec::new(),
+        &mut images,
+        true,
+        &custom_emoji,
+        &mut reactor_names,
+    );
+    let pos = text_rect(&texts, "3").center();
+    let hover = vec![egui::Event::PointerMoved(pos)];
+    // The first hover frame only runs egui's tooltip sizing pass, which measures the panel
+    // without painting it; the panel is painted on the following frame.
+    message_frame_with_owner(
+        &ctx,
+        &post,
+        true,
+        false,
+        hover.clone(),
+        &mut images,
+        true,
+        &custom_emoji,
+        &mut reactor_names,
+    );
+    let (texts, _, _) = message_frame_with_owner(
+        &ctx,
+        &post,
+        true,
+        false,
+        hover,
+        &mut images,
+        true,
+        &custom_emoji,
+        &mut reactor_names,
+    );
+    assert!(has_text(&texts, "3 reactions"), "{texts:?}");
+    assert!(has_text(&texts, "Bob"), "{texts:?}");
+    assert!(has_text(&texts, "Loading\u{2026}"), "{texts:?}");
+    assert!(
+        has_text(&texts, crate::mattermost::UNKNOWN_USER),
+        "{texts:?}"
+    );
+    let time = crate::display::format_full_local(3);
+    assert!(has_text(&texts, &time), "{texts:?}");
+}
+
+#[test]
 fn custom_emoji_reactions_fall_back_to_text_and_toggle() {
     let ctx = egui::Context::default();
     let mut post = sample_post(0);
@@ -1767,6 +1896,7 @@ fn render_cull_frame(
     let mut emoji_textures = EmojiTextures::default();
     let mut reactions = ReactionCache::default();
     let mut presence = crate::state::PresenceState::default();
+    let mut reactor_names = crate::state::ReactorNamesState::default();
     let custom_emoji = CustomEmojiState::default();
     let output = ctx.run_test_ui(raw_input(Vec::new()), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1796,6 +1926,7 @@ fn render_cull_frame(
                         current_user_id: None,
                         caches: &mut caches,
                         presence: &mut presence,
+                        reactor_names: &mut reactor_names,
                         load_images: true,
                     };
                     for post in posts {
@@ -1843,6 +1974,7 @@ fn message_cards_fill_the_available_width() {
     let mut heights = HeightCache::default();
     let mut reactions = ReactionCache::default();
     let mut presence = crate::state::PresenceState::default();
+    let mut reactor_names = crate::state::ReactorNamesState::default();
     let custom_emoji = CustomEmojiState::default();
     let output = ctx.run_test_ui(raw_input(Vec::new()), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1859,6 +1991,7 @@ fn message_cards_fill_the_available_width() {
                 current_user_id: Some("me"),
                 caches: &mut caches,
                 presence: &mut presence,
+                reactor_names: &mut reactor_names,
                 load_images: true,
             };
             let _ = message_card(ui, &post, true, false, &mut card_context);

@@ -100,6 +100,10 @@ pub enum UiEvent {
         user_id: String,
         custom_status: Option<crate::mattermost::CustomStatus>,
     },
+    ReactorNamesLoaded {
+        request_id: u64,
+        result: Result<Vec<(String, Option<String>)>, ApiError>,
+    },
     ChannelsChanged,
     ThreadsChanged,
     UnreadRefreshed {
@@ -590,6 +594,16 @@ impl AppState {
                 }
                 self.custom_statuses
                     .apply_status(&user_id, custom_status, Instant::now());
+            }
+            UiEvent::ReactorNamesLoaded { request_id, result } => {
+                if self
+                    .reactor_names
+                    .complete_request(request_id, &result, Instant::now())
+                    && let Err(error) = &result
+                    && error.is_unauthorized()
+                {
+                    actions.extend(self.expire_session());
+                }
             }
             UiEvent::WebSocketDisconnected {
                 message,

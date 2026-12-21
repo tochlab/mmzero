@@ -1,6 +1,6 @@
 use super::*;
-use crate::reactions::ReactionGroup;
-use crate::state::PresenceState;
+use crate::reactions::{ReactionGroup, ReactionReactor};
+use crate::state::{PresenceState, ReactorNameStatus, ReactorNamesState};
 
 pub(super) fn message_card(
     ui: &mut egui::Ui,
@@ -32,6 +32,7 @@ fn message_card_view(
     let current_user_id = context.current_user_id;
     let load_images = context.load_images;
     let presence = &mut *context.presence;
+    let reactor_names = &mut *context.reactor_names;
     let caches = &mut *context.caches;
     let images = &mut *caches.images;
     let markdown = &mut *caches.markdown;
@@ -185,6 +186,7 @@ fn message_card_view(
                             images,
                             emoji_textures,
                             custom_emoji,
+                            reactor_names,
                         ) {
                             action = reaction_action;
                         }
@@ -255,6 +257,7 @@ fn reaction_row(
     images: &mut ImageCache,
     textures: &mut EmojiTextures,
     custom_emoji: &CustomEmojiState,
+    reactor_names: &mut ReactorNamesState,
 ) -> Option<MessageAction> {
     if groups.is_empty() {
         return None;
@@ -270,27 +273,15 @@ fn reaction_row(
             } else {
                 String::new()
             };
-            let tooltip = format!(
-                ":{emoji_name}: {}",
-                if group.count == 1 {
-                    "reaction".to_owned()
-                } else {
-                    format!("{} reactions", group.count)
-                }
-            );
-            let chip = match emoji::find_display(&emoji_name) {
-                Some(entry) => textures
-                    .texture(ui.ctx(), entry)
-                    .map(|texture| reaction_chip(ui, &texture, &count, group.own)),
+            let texture: Option<egui::TextureHandle> = match emoji::find_display(&emoji_name) {
+                Some(entry) => textures.texture(ui.ctx(), entry),
                 None => custom_emoji.get(&emoji_name).and_then(|custom| {
                     let key = ImageKey::custom_emoji(custom.id.as_str());
-                    images
-                        .ready_or_request(&key)
-                        .map(|texture| reaction_chip(ui, &texture, &count, group.own))
+                    images.ready_or_request(&key)
                 }),
             };
-            let response = match chip {
-                Some(response) => response,
+            let response = match &texture {
+                Some(texture) => reaction_chip(ui, texture, &count, group.own),
                 None => {
                     let label = if group.count > 1 {
                         format!(":{emoji_name}: {}", group.count)
@@ -300,7 +291,36 @@ fn reaction_row(
                     ui.small_button(label)
                 }
             };
-            if response.on_hover_text(tooltip).clicked() {
+            let tooltip_id = response.id.with(("reaction-tooltip", emoji_name.as_str()));
+            let ctx = ui.ctx();
+            let chip_hovered = response.hovered() && ui.rect_contains_pointer(response.rect);
+            let pointer_in_tooltip_region = ctx
+                .data(|d| d.get_temp::<egui::Rect>(tooltip_id))
+                .is_some_and(|tooltip_rect| {
+                    ctx.pointer_interact_pos()
+                        .is_some_and(|pos| response.rect.union(tooltip_rect).contains(pos))
+                });
+            if chip_hovered || pointer_in_tooltip_region {
+                for reactor in &group.reactors {
+                    reactor_names.mark_visible(reactor.user_id.as_str());
+                }
+                let names: &ReactorNamesState = reactor_names;
+                let shown = egui::Tooltip::always_open(
+                    ctx.clone(),
+                    response.layer_id,
+                    tooltip_id,
+                    response.rect,
+                )
+                .show(|ui| {
+                    reaction_hover_panel(ui, group, names, texture.as_ref(), &emoji_name);
+                });
+                if let Some(shown) = shown {
+                    ctx.data_mut(|d| d.insert_temp(tooltip_id, shown.response.rect));
+                }
+            } else {
+                ctx.data_mut(|d| d.remove::<egui::Rect>(tooltip_id));
+            }
+            if response.clicked() {
                 action = Some(MessageAction::ToggleReaction {
                     post_id: post_id.to_owned(),
                     emoji_name,
@@ -318,6 +338,60 @@ fn reaction_row(
         }
     });
     action
+}
+
+fn reaction_hover_panel(
+    ui: &mut egui::Ui,
+    group: &ReactionGroup,
+    reactor_names: &ReactorNamesState,
+    texture: Option<&egui::TextureHandle>,
+    emoji_name: &str,
+) {
+    let mut reactors: Vec<&ReactionReactor> = group.reactors.iter().collect();
+    reactors.sort_by(|a, b| {
+        b.create_at
+            .cmp(&a.create_at)
+            .then_with(|| a.user_id.cmp(&b.user_id))
+    });
+
+    ui.horizontal(|ui| {
+        match texture {
+            Some(texture) => {
+                ui.add(
+                    egui::Image::new(egui::load::SizedTexture::new(
+                        texture.id(),
+                        egui::vec2(16.0, 16.0),
+                    ))
+                    .sense(egui::Sense::hover()),
+                );
+            }
+            None => {
+                ui.label(format!(":{emoji_name}:"));
+            }
+        }
+        ui.label(if group.count == 1 {
+            "1 reaction".to_owned()
+        } else {
+            format!("{} reactions", group.count)
+        });
+    });
+    ui.separator();
+
+    egui::ScrollArea::vertical()
+        .max_height(240.0)
+        .show(ui, |ui| {
+            for reactor in reactors {
+                let name = match reactor_names.status(reactor.user_id.as_str()) {
+                    ReactorNameStatus::Resolved(name) => name.to_owned(),
+                    ReactorNameStatus::Loading => "Loading\u{2026}".to_owned(),
+                    ReactorNameStatus::Unavailable => crate::mattermost::UNKNOWN_USER.to_owned(),
+                };
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    ui.weak(display::format_full_local(reactor.create_at));
+                });
+            }
+        });
 }
 
 fn reaction_chip(
@@ -528,13 +602,14 @@ fn attachment_color(value: &str) -> Option<egui::Color32> {
     Some(egui::Color32::from_rgb(red, green, blue))
 }
 
-fn reaction_hash(post: &Post) -> u128 {
+pub(super) fn reaction_hash(post: &Post) -> u128 {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for reaction in &post.metadata.reactions {
         reaction.user_id.as_str().hash(&mut hasher);
         reaction.emoji_name.hash(&mut hasher);
+        reaction.create_at.hash(&mut hasher);
     }
     u128::from(hasher.finish())
 }
@@ -600,6 +675,7 @@ pub(super) struct CardContext<'a, 'b> {
     pub(super) current_user_id: Option<&'a str>,
     pub(super) caches: &'b mut CardCaches<'a>,
     pub(super) presence: &'b mut PresenceState,
+    pub(super) reactor_names: &'b mut ReactorNamesState,
     pub(super) load_images: bool,
 }
 

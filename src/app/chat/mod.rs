@@ -540,6 +540,7 @@ impl App {
         let heights = &mut self.heights;
         let reactions = &mut self.reactions;
         let mut presence = std::mem::take(&mut self.state.presence);
+        let mut reactor_names = std::mem::take(&mut self.state.reactor_names);
         let mut caches = CardCaches {
             images,
             markdown,
@@ -552,6 +553,7 @@ impl App {
             current_user_id: current_user_id.as_deref(),
             caches: &mut caches,
             presence: &mut presence,
+            reactor_names: &mut reactor_names,
             load_images,
         };
         egui::CentralPanel::default().show(ui, |ui| {
@@ -695,6 +697,7 @@ impl App {
                 >= output.content_size.y - 12.0;
         });
         self.state.presence = presence;
+        self.state.reactor_names = reactor_names;
         if let Some(offset) = thread_offset {
             self.thread_scroll_offset = Some(offset);
         }
@@ -927,6 +930,7 @@ impl App {
         let reactions = &mut self.reactions;
         let mut presence = std::mem::take(&mut self.state.presence);
         let mut custom_statuses = std::mem::take(&mut self.state.custom_statuses);
+        let mut reactor_names = std::mem::take(&mut self.state.reactor_names);
 
         egui::CentralPanel::default().show(ui, |ui| {
             let Some(channel_id) = channel_id.as_deref() else {
@@ -1078,6 +1082,7 @@ impl App {
                         current_user_id: current_user_id.as_deref(),
                         caches: &mut caches,
                         presence: &mut presence,
+                        reactor_names: &mut reactor_names,
                         load_images,
                     };
                     for post in posts {
@@ -1158,6 +1163,7 @@ impl App {
         });
         self.state.presence = presence;
         self.state.custom_statuses = custom_statuses;
+        self.state.reactor_names = reactor_names;
         if let Some(offset) = history_offset {
             self.history_scroll_offset = Some(offset);
         }

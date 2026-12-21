@@ -191,6 +191,7 @@ pub(super) enum TaskKind {
     Profile,
     Presence,
     CustomStatuses,
+    ReactorNames,
     OwnStatusLoad,
     OwnStatusUpdate,
     Mute,
@@ -249,6 +250,7 @@ impl TaskKind {
             | Self::Profile
             | Self::Presence
             | Self::CustomStatuses
+            | Self::ReactorNames
             | Self::OwnStatusLoad
             | Self::OwnStatusUpdate
             | Self::Reaction

@@ -130,6 +130,30 @@ impl App {
         });
     }
 
+    pub(super) fn request_visible_reactor_names(&mut self) {
+        let Some(api) = self.state.api.clone() else {
+            self.state.reactor_names.discard_visible();
+            return;
+        };
+        let Some((request_id, user_ids)) = self
+            .state
+            .reactor_names
+            .take_request(std::time::Instant::now())
+        else {
+            return;
+        };
+        let events = self.sender();
+        self.spawn_tracked_task(TaskKind::ReactorNames, async move {
+            let result = api.user_display_names(&user_ids).await.map(|users| {
+                users
+                    .into_iter()
+                    .map(|(user_id, name)| (user_id, Some(name)))
+                    .collect::<Vec<_>>()
+            });
+            events.send(UiEvent::ReactorNamesLoaded { request_id, result });
+        });
+    }
+
     pub(super) fn login(&mut self) {
         let url = self.state.server_url.clone();
         let username = self.state.username.clone();

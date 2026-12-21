@@ -21,6 +21,7 @@ mod notifications;
 mod pinned;
 mod posts;
 mod presence;
+mod reactor_names;
 mod recent_emoji;
 mod status;
 mod unread;
@@ -38,6 +39,7 @@ pub use notifications::{NotificationLevel, NotificationPrefs, PendingNotificatio
 pub(crate) use posts::{enforce_text_budget, merge_loaded_posts};
 pub(crate) use presence::PRESENCE_RETRY_COOLDOWN;
 pub use presence::PresenceState;
+pub use reactor_names::{ReactorNameStatus, ReactorNamesState};
 pub use recent_emoji::RecentEmojiState;
 pub use status::OwnStatusState;
 
@@ -353,6 +355,7 @@ pub struct AppState {
 
     pub presence: PresenceState,
     pub custom_statuses: CustomStatusState,
+    pub reactor_names: ReactorNamesState,
     pub own_status: OwnStatusState,
 
     pub unread: UnreadState,
@@ -402,6 +405,7 @@ impl AppState {
             recent_emoji: RecentEmojiState::default(),
             presence: PresenceState::default(),
             custom_statuses: CustomStatusState::default(),
+            reactor_names: ReactorNamesState::default(),
             own_status: OwnStatusState::default(),
             unread: UnreadState::default(),
             notices: Notices::default(),
@@ -1127,6 +1131,7 @@ impl AppState {
         self.members.loading = false;
         self.presence.clear_pending();
         self.custom_statuses.clear_pending();
+        self.reactor_names.clear_pending();
         self.own_status.loading = false;
         self.own_status.updating = false;
         self.custom_emoji.load.clear_pending();
@@ -1156,6 +1161,7 @@ impl AppState {
         self.recent_emoji = RecentEmojiState::default();
         self.presence = PresenceState::default();
         self.custom_statuses = CustomStatusState::default();
+        self.reactor_names = ReactorNamesState::default();
         self.own_status = OwnStatusState::default();
         self.thread = ThreadState {
             thread_generation: self.thread.thread_generation.wrapping_add(1),

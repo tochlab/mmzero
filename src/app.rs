@@ -557,6 +557,7 @@ impl App {
         self.start_queued_image_loads();
         self.request_visible_presence();
         self.request_visible_custom_statuses();
+        self.request_visible_reactor_names();
         self.handle_message_links(&ctx);
     }
 

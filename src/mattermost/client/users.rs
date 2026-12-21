@@ -500,6 +500,30 @@ impl ApiClient {
         trim_user_names(&mut names.message);
         Ok(())
     }
+    pub async fn user_display_names(
+        &self,
+        user_ids: &[String],
+    ) -> Result<Vec<(String, String)>, ApiError> {
+        let ids: HashSet<String> = user_ids
+            .iter()
+            .filter(|user_id| !user_id.is_empty())
+            .cloned()
+            .collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.resolve_users(&ids).await?;
+        let names = lock_unpoisoned(&self.user_names);
+        Ok(ids
+            .iter()
+            .filter_map(|user_id| {
+                names
+                    .display
+                    .get(user_id)
+                    .map(|(name, _)| (user_id.clone(), name.to_string()))
+            })
+            .collect())
+    }
     pub(super) fn message_name_shared(&self, user_id: &str) -> Option<SharedString> {
         let mut names = lock_unpoisoned(&self.user_names);
         let expired = names
