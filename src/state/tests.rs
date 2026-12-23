@@ -1602,7 +1602,7 @@ fn member_order_uses_the_chat_author_name_priority() {
             .members
             .members
             .iter()
-            .map(MentionUser::message_author_name)
+            .map(MentionUser::full_name)
             .collect::<Vec<_>>(),
         vec!["beta", "zed"]
     );

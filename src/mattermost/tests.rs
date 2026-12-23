@@ -93,7 +93,7 @@ fn every_system_post_type_is_recognized() {
     assert!(!test_post("other", 10, "me", "").is_system_post());
 }
 #[test]
-fn mention_user_author_name_prefers_full_name_then_username() {
+fn mention_user_full_name_prefers_full_name_then_username_then_nickname() {
     let mut user = MentionUser {
         id: "u1".to_owned(),
         username: "username".to_owned(),
@@ -102,12 +102,14 @@ fn mention_user_author_name_prefers_full_name_then_username() {
         last_name: "Last".to_owned(),
         nickname: "Nick".to_owned(),
     };
-    assert_eq!(user.message_author_name(), "First Last");
+    assert_eq!(user.full_name(), "First Last");
     user.first_name.clear();
     user.last_name.clear();
-    assert_eq!(user.message_author_name(), "username");
+    assert_eq!(user.full_name(), "username");
     user.username.clear();
-    assert_eq!(user.message_author_name(), "Nick");
+    assert_eq!(user.full_name(), "Nick");
+    user.nickname.clear();
+    assert_eq!(user.full_name(), "Unknown user");
 }
 #[test]
 fn post_attachments_deserialize_from_an_array_or_a_json_string() {
@@ -2310,7 +2312,7 @@ mod test_server {
         let users = client.mention_users("channel", None).await.unwrap();
         assert_eq!(users.len(), 2);
         assert_eq!(users[0].username, "alice");
-        assert_eq!(users[0].display_name, "Ali");
+        assert_eq!(users[0].display_name, "Alice Example");
         assert_eq!(users[0].first_name, "Alice");
         assert_eq!(users[1].username, "current");
         let requests = requests.lock().unwrap();
@@ -2384,6 +2386,7 @@ mod test_server {
 
         let profile = user.into_user_profile(Some(status));
         assert_eq!(profile.author_name, "Alice Example");
+        assert_eq!(profile.full_name(), "Alice Example");
         assert_eq!(profile.position, "Engineer");
         assert_eq!(profile.email, "alice@example.org");
         assert_eq!(profile.timezone, "Europe/Paris");
@@ -2415,6 +2418,7 @@ mod test_server {
         assert_eq!(profile.timezone, "Europe/Berlin");
         assert!(profile.status.is_none());
         assert!(profile.custom_status.is_none());
+        assert_eq!(profile.full_name(), "");
     }
 
     #[test]

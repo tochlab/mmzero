@@ -86,7 +86,7 @@ impl AppState {
 fn sort_and_dedup_members(members: &mut Vec<MentionUser>) {
     members.sort_by_cached_key(|member| {
         (
-            member.message_author_name().to_lowercase(),
+            member.full_name().to_lowercase(),
             member.username.to_lowercase(),
         )
     });

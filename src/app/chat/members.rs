@@ -130,7 +130,7 @@ pub(super) fn member_row(
     load_images: bool,
     row_height: f32,
 ) -> Option<(String, egui::Rect, String)> {
-    let name = user.message_author_name();
+    let name = user.full_name();
     let row_width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(row_width, row_height), egui::Sense::hover());
     let mut child = ui.new_child(

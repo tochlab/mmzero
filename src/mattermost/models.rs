@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::mattermost::PAGE_SIZE;
+use crate::mattermost::{PAGE_SIZE, UNKNOWN_USER};
 
 pub(crate) const MAX_POST_MESSAGE_CHARS: usize = 32_000;
 
@@ -861,24 +861,7 @@ pub struct MentionUser {
 
 impl MentionUser {
     pub fn full_name(&self) -> String {
-        let name = [self.first_name.trim(), self.last_name.trim()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !name.is_empty() {
-            name
-        } else if !self.nickname.trim().is_empty() {
-            self.nickname.trim().to_owned()
-        } else if !self.username.trim().is_empty() {
-            self.username.trim().to_owned()
-        } else {
-            "Unknown user".to_owned()
-        }
-    }
-
-    pub fn message_author_name(&self) -> String {
-        compose_message_author_name(
+        compose_user_name(
             &self.first_name,
             &self.last_name,
             &self.username,
@@ -887,25 +870,24 @@ impl MentionUser {
     }
 }
 
-fn compose_message_author_name(
-    first_name: &str,
-    last_name: &str,
-    username: &str,
-    nickname: &str,
-) -> String {
-    let name = [first_name.trim(), last_name.trim()]
+fn compose_full_name(first_name: &str, last_name: &str) -> String {
+    [first_name.trim(), last_name.trim()]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
-        .join(" ");
-    if !name.is_empty() {
-        name
+        .join(" ")
+}
+
+fn compose_user_name(first_name: &str, last_name: &str, username: &str, nickname: &str) -> String {
+    let full_name = compose_full_name(first_name, last_name);
+    if !full_name.is_empty() {
+        full_name
     } else if !username.trim().is_empty() {
         username.trim().to_owned()
     } else if !nickname.trim().is_empty() {
         nickname.trim().to_owned()
     } else {
-        "Unknown user".to_owned()
+        UNKNOWN_USER.to_owned()
     }
 }
 
@@ -929,6 +911,12 @@ pub struct UserProfile {
     pub timezone: String,
     pub status: Option<UserPresence>,
     pub custom_status: Option<CustomStatus>,
+}
+
+impl UserProfile {
+    pub fn full_name(&self) -> String {
+        compose_full_name(&self.first_name, &self.last_name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -967,7 +955,7 @@ impl User {
     }
 
     pub(crate) fn message_author_name(&self) -> String {
-        compose_message_author_name(
+        compose_user_name(
             &self.first_name,
             &self.last_name,
             &self.username,
@@ -975,23 +963,8 @@ impl User {
         )
     }
 
-    pub(crate) fn display_name(&self) -> String {
-        if !self.nickname.trim().is_empty() {
-            self.nickname.trim().to_owned()
-        } else {
-            let full_name = format!("{} {}", self.first_name.trim(), self.last_name.trim());
-            if !full_name.trim().is_empty() {
-                full_name.trim().to_owned()
-            } else if !self.username.trim().is_empty() {
-                self.username.clone()
-            } else {
-                "Unknown user".to_owned()
-            }
-        }
-    }
-
     pub(crate) fn into_mention_user(self) -> MentionUser {
-        let display_name = self.display_name();
+        let display_name = self.message_author_name();
         MentionUser {
             id: self.id,
             username: self.username,

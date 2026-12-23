@@ -451,18 +451,13 @@ impl ApiClient {
         let users = self.fetch_users_by_ids(&missing).await?;
         let mut names = lock_unpoisoned(&self.user_names);
         for user in users {
-            let display_name = SharedString::from(user.display_name());
-            if let Some(message_name) =
-                trimmed_name(&SharedString::from(user.message_author_name()))
-                && message_name.as_str() != crate::mattermost::UNKNOWN_USER
-            {
+            let name = SharedString::from(user.message_author_name());
+            if name.as_str() != crate::mattermost::UNKNOWN_USER {
                 names
                     .message
-                    .insert(user.id.clone(), (message_name, Instant::now()));
+                    .insert(user.id.clone(), (name.clone(), Instant::now()));
             }
-            names
-                .display
-                .insert(user.id, (display_name, Instant::now()));
+            names.display.insert(user.id, (name, Instant::now()));
         }
         trim_user_names(&mut names.display);
         trim_user_names(&mut names.message);

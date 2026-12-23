@@ -212,9 +212,9 @@ pub(super) fn profile_details(
             if !profile.username.is_empty() {
                 profile_field(ui, "Username", format!("@{}", profile.username));
             }
-            let full_name = format!("{} {}", profile.first_name.trim(), profile.last_name.trim());
-            if !full_name.trim().is_empty() {
-                profile_field(ui, "Full name", full_name.trim());
+            let full_name = profile.full_name();
+            if !full_name.is_empty() {
+                profile_field(ui, "Full name", full_name);
             }
             if !profile.nickname.trim().is_empty() {
                 profile_field(ui, "Nickname", profile.nickname.trim());
