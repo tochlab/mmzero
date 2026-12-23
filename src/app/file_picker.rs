@@ -495,15 +495,9 @@ impl App {
             return;
         }
         if self.current_composer_key().as_deref() == Some(composer_key.as_str()) {
-            if !paths.is_empty() {
-                let selected = self.attachments.entry(composer_key).or_default();
-                let (added, skipped) = chat::merge_attachments(selected, &paths);
-                if skipped > 0 {
-                    self.state.set_status(format!(
-                        "Attached {added} file(s); {skipped} skipped \
-                         (only files are accepted, at most {MAX_ATTACHMENTS} per message)"
-                    ));
-                }
+            let (added, skipped) = chat::attach_paths(&mut self.attachments, &composer_key, &paths);
+            if let Some(status) = chat::skipped_attachment_status(added, skipped) {
+                self.state.set_status(status);
             }
         } else {
             self.state

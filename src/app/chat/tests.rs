@@ -2589,10 +2589,6 @@ fn long_messages_wrap_inside_the_card() {
     );
 }
 
-
-
-
-
 #[test]
 fn zz_debug_widths() {
     let ctx = egui::Context::default();
@@ -2604,7 +2600,10 @@ fn zz_debug_widths() {
     let p2 = "message='Unauthorized', url='https://gitlab.tel.yadro.com/api/v4/projects/soc-bsp-te";
     for frame in 0..2 {
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(3000.0, 200.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(3000.0, 200.0),
+            )),
             ..Default::default()
         };
         let output = ctx.run_test_ui(input, |ui| {

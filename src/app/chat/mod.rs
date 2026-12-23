@@ -1451,6 +1451,31 @@ pub(super) fn merge_attachments(
     (added, skipped)
 }
 
+pub(super) fn attach_paths(
+    attachments: &mut HashMap<String, Vec<std::path::PathBuf>>,
+    key: &str,
+    paths: &[std::path::PathBuf],
+) -> (usize, usize) {
+    if paths.is_empty() {
+        return (0, 0);
+    }
+    let mut selected = attachments.remove(key).unwrap_or_default();
+    let (added, skipped) = merge_attachments(&mut selected, paths);
+    if !selected.is_empty() {
+        attachments.insert(key.to_owned(), selected);
+    }
+    (added, skipped)
+}
+
+pub(super) fn skipped_attachment_status(added: usize, skipped: usize) -> Option<String> {
+    (skipped > 0).then(|| {
+        format!(
+            "Attached {added} file(s); {skipped} skipped \
+             (only files are accepted, at most {MAX_ATTACHMENTS} per message)"
+        )
+    })
+}
+
 fn remove_selected_files(
     attachments: &mut HashMap<String, Vec<std::path::PathBuf>>,
     key: &str,

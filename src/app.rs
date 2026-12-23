@@ -17,6 +17,7 @@ mod create_chat;
 mod custom_status;
 mod delete_post;
 mod download;
+mod drop_files;
 mod edit_post;
 mod emoji_loader;
 mod events;
@@ -530,6 +531,7 @@ impl App {
 
         self.discard_stale_edit_post();
         self.discard_stale_delete_post();
+        self.handle_dropped_files(&ctx);
         self.show_navigation(ui);
         if self.state.thread.selected_thread.is_some() {
             self.show_thread_screen(ui);
@@ -560,6 +562,7 @@ impl App {
         self.request_visible_reactor_names();
         self.handle_message_links(&ctx);
         self.start_custom_emoji_lookups();
+        self.show_file_drop_overlay(&ctx);
     }
 
     pub(crate) fn on_exit(&mut self) {
