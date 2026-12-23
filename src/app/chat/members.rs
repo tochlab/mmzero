@@ -1,5 +1,6 @@
 use crate::mattermost::MentionUser;
 
+use super::side_panel::{SidePanelConfig, show_side_panel};
 use super::*;
 
 const MEMBER_AVATAR_SIZE: f32 = 28.0;
@@ -18,62 +19,41 @@ impl App {
             return;
         }
         let width = side_panel_width(ui.ctx().content_rect().width());
-        let mut close = false;
         let mut add = false;
-        let mut retry = false;
         let mut clicked_member = None;
         let load_images = self.image_viewer.is_none();
         let mut presence = std::mem::take(&mut self.state.presence);
-        {
+        let outcome = {
             let members = &self.state.members;
             let images = &mut self.images;
-            egui::Panel::right("channel-members")
-                .resizable(false)
-                .default_size(width)
-                .min_size(width)
-                .max_size(width)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let title = if members.loaded {
-                            format!("Members ({})", members.members.len())
-                        } else {
-                            "Members".to_owned()
-                        };
-                        ui.strong(title);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Close").clicked() {
-                                close = true;
-                            }
-                            if ui
-                                .small_button("Add")
-                                .on_hover_text("Add members to this channel")
-                                .clicked()
-                            {
-                                add = true;
-                            }
-                        });
-                    });
-                    ui.separator();
-                    if members.loading && members.members.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.weak("Loading members…");
-                        });
-                        return;
+            let title = if members.loaded {
+                format!("Members ({})", members.members.len())
+            } else {
+                "Members".to_owned()
+            };
+            show_side_panel(
+                ui,
+                SidePanelConfig {
+                    id: "channel-members",
+                    width,
+                    title: &title,
+                    loading: members.loading,
+                    failed: members.failed,
+                    empty: members.members.is_empty(),
+                    loading_text: "Loading members…",
+                    error_text: "Could not load members",
+                    empty_text: "No members",
+                },
+                |ui| {
+                    if ui
+                        .small_button("Add")
+                        .on_hover_text("Add members to this channel")
+                        .clicked()
+                    {
+                        add = true;
                     }
-                    if members.failed {
-                        ui.colored_label(ui.visuals().error_fg_color, "Could not load members");
-                        if ui.button("Retry").clicked() {
-                            retry = true;
-                        }
-                        if members.members.is_empty() {
-                            return;
-                        }
-                    }
-                    if members.members.is_empty() {
-                        ui.weak("No members");
-                        return;
-                    }
+                },
+                |ui| {
                     let area = ui.available_rect_before_wrap();
                     let key_scrolled = ui::keyboard_scroll_in(ui, area, area.height());
                     let row_height = member_row_height(ui);
@@ -95,10 +75,11 @@ impl App {
                                 }
                             }
                         });
-                });
-        }
+                },
+            )
+        };
         self.state.presence = presence;
-        if close {
+        if outcome.close {
             self.state.hide_members();
             return;
         }
@@ -110,7 +91,7 @@ impl App {
             self.open_user_profile(user_id, anchor, fallback_name);
             return;
         }
-        if retry {
+        if outcome.retry {
             self.handle_action(Action::LoadMembers { channel_id });
         }
     }

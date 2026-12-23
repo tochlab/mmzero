@@ -11,65 +11,43 @@ impl ApiClient {
         let url = self.endpoint(&variant.path(file_id))?;
         let limit = variant.byte_limit();
         let total_timeout = variant.total_timeout(&self.timeouts);
-        let mut attempt = 0;
-        loop {
-            let result: Result<Vec<u8>, ApiError> = async {
-                let _permit = self.acquire_transfer_permit().await?;
-                let response = self
-                    .authorized(self.http.get(url.clone()))?
-                    .timeout(total_timeout)
-                    .send()
-                    .await?;
-                read_limited(checked(response).await?, limit).await
-            }
-            .await;
-            match result {
-                Ok(bytes) => return Ok(bytes),
-                Err(error) if error.is_retryable() && attempt < MAX_RETRIES => {
-                    attempt += 1;
-                    tokio::time::sleep(retry_delay(&error, attempt)).await;
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        self.with_retry(true, || async {
+            let _permit = self.acquire_transfer_permit().await?;
+            let response = self
+                .authorized(self.http.get(url.clone()))?
+                .timeout(total_timeout)
+                .send()
+                .await?;
+            read_limited(checked(response).await?, limit).await
+        })
+        .await
     }
     pub async fn user_avatar_bytes(&self, user_id: &str) -> Result<Option<Vec<u8>>, ApiError> {
         let url = self.endpoint(&format!("users/{}/image", path_segment(user_id)))?;
-        let mut attempt = 0;
-        loop {
-            let result: Result<Option<Vec<u8>>, ApiError> = async {
-                let _permit = self.acquire_transfer_permit().await?;
-                let response = self
-                    .authorized(self.http.get(url.clone()))?
-                    .timeout(self.timeouts.preview_total)
-                    .send()
-                    .await?;
-                if response.status() == reqwest::StatusCode::NOT_FOUND {
-                    let _ = read_limited(response, PREVIEW_BYTES_LIMIT).await;
-                    return Ok(None);
-                }
-                let custom = response
-                    .headers()
-                    .get(reqwest::header::ETAG)
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(has_custom_avatar_etag);
-                let response = checked(response).await?;
-                if !custom {
-                    let _ = read_limited(response, PREVIEW_BYTES_LIMIT).await;
-                    return Ok(None);
-                }
-                Ok(Some(read_limited(response, PREVIEW_BYTES_LIMIT).await?))
+        self.with_retry(true, || async {
+            let _permit = self.acquire_transfer_permit().await?;
+            let response = self
+                .authorized(self.http.get(url.clone()))?
+                .timeout(self.timeouts.preview_total)
+                .send()
+                .await?;
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                let _ = read_limited(response, PREVIEW_BYTES_LIMIT).await;
+                return Ok(None);
             }
-            .await;
-            match result {
-                Ok(bytes) => return Ok(bytes),
-                Err(error) if error.is_retryable() && attempt < MAX_RETRIES => {
-                    attempt += 1;
-                    tokio::time::sleep(retry_delay(&error, attempt)).await;
-                }
-                Err(error) => return Err(error),
+            let custom = response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(has_custom_avatar_etag);
+            let response = checked(response).await?;
+            if !custom {
+                let _ = read_limited(response, PREVIEW_BYTES_LIMIT).await;
+                return Ok(None);
             }
-        }
+            Ok(Some(read_limited(response, PREVIEW_BYTES_LIMIT).await?))
+        })
+        .await
     }
     pub async fn download_file<W>(
         &self,

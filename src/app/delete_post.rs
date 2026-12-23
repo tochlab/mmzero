@@ -57,12 +57,7 @@ impl App {
         let mut open = true;
         let mut confirm = false;
         let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 420.0);
-        let modal = egui::Modal::new(egui::Id::unique("delete-post-modal")).show(ctx, |ui| {
-            ui.set_min_width(width);
-            ui.set_max_width(width);
-            if ui::modal_header(ui, "Delete message") {
-                open = false;
-            }
+        let modal = ui::show_modal(ctx, "delete-post-modal", "Delete message", width, |ui| {
             ui.label("This message will be deleted for everyone. This cannot be undone.");
             if let Some(error) = error.as_deref() {
                 ui.add(
@@ -90,7 +85,7 @@ impl App {
                 }
             });
         });
-        if !pending && (!open || modal.should_close()) {
+        if !pending && (!open || modal.header_closed || modal.dismissed) {
             self.cancel_delete_post();
             return;
         }

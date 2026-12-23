@@ -3,18 +3,18 @@ use std::collections::HashSet;
 use crate::images::ImageCache;
 use crate::mattermost::{ApiError, MentionUser};
 use crate::state::{Action, PresenceState};
-use crate::ui;
 
 use super::App;
 use super::events::{AppEvent, TaskKind};
-use super::user_directory::{
-    DIRECTORY_PAGE_SIZE, SEARCH_LIMIT, UserDirectorySearch, poll_directory_search,
+use super::user_directory::poll_directory_search;
+use super::user_picker::{
+    UserPicker, UserPickerAction, UserPickerConfig, UserPickerKeys, UserPickerRender,
+    show_user_picker,
 };
 
 pub(super) struct AddMembersModal {
     channel_id: String,
-    pub(super) search: UserDirectorySearch,
-    selected: Vec<MentionUser>,
+    pub(super) picker: UserPicker,
     submitting: bool,
     request_id: Option<u64>,
     submit_error: Option<String>,
@@ -24,51 +24,17 @@ impl AddMembersModal {
     fn new(channel_id: String) -> Self {
         Self {
             channel_id,
-            search: UserDirectorySearch::new(),
-            selected: Vec::new(),
+            picker: UserPicker::new(),
             submitting: false,
             request_id: None,
             submit_error: None,
         }
-    }
-
-    fn is_selected(&self, user_id: &str) -> bool {
-        self.selected.iter().any(|user| user.id == user_id)
-    }
-
-    fn toggle_selection(&mut self, user: &MentionUser) {
-        if let Some(index) = self.selected.iter().position(|entry| entry.id == user.id) {
-            self.selected.remove(index);
-        } else {
-            self.selected.push(user.clone());
-        }
-        self.submit_error = None;
-    }
-
-    fn remove_selected(&mut self, user_id: &str) {
-        self.selected.retain(|user| user.id != user_id);
-        self.submit_error = None;
-    }
-
-    fn begin_search(&mut self, ctx: &egui::Context) {
-        self.submit_error = None;
-        self.search.begin_search(ctx);
-    }
-
-    fn can_submit(&self) -> bool {
-        !self.selected.is_empty() && !self.submitting && !self.search.loading
     }
 }
 
 enum AddMembersAction {
     Close,
     Submit(Vec<MentionUser>),
-}
-
-#[derive(Clone, Copy)]
-struct ModalKeys {
-    escape: bool,
-    enter: bool,
 }
 
 impl App {
@@ -94,7 +60,7 @@ impl App {
         let request_id = self.requests.directory;
         self.requests.add_members = self.requests.add_members.wrapping_add(1);
         let mut modal = AddMembersModal::new(channel_id);
-        modal.search.generation = request_id;
+        modal.picker.search.generation = request_id;
         self.overlays.add_members = Some(modal);
         self.handle_action(Action::LoadUserDirectory {
             team_id,
@@ -116,7 +82,7 @@ impl App {
             let Some(modal) = self.overlays.add_members.as_mut() else {
                 return;
             };
-            poll_directory_search(ctx, &mut modal.search, selected_team)
+            poll_directory_search(ctx, &mut modal.picker.search, selected_team)
         };
         let Some((team_id, term)) = request else {
             return;
@@ -124,7 +90,7 @@ impl App {
         self.requests.directory = self.requests.directory.wrapping_add(1);
         let request_id = self.requests.directory;
         if let Some(modal) = self.overlays.add_members.as_mut() {
-            modal.search.generation = request_id;
+            modal.picker.search.generation = request_id;
         }
         self.handle_action(Action::LoadUserDirectory {
             team_id,
@@ -172,7 +138,7 @@ impl App {
             &mut images,
             &mut presence,
             load_images,
-            ModalKeys { escape, enter },
+            UserPickerKeys { escape, enter },
         );
         self.images = images;
         self.state.presence = presence;
@@ -266,10 +232,10 @@ impl App {
     pub(super) fn recover_add_members_after_event_overflow(&mut self) {
         let mut cancel_task = false;
         if let Some(modal) = self.overlays.add_members.as_mut() {
-            if modal.search.loading {
-                modal.search.loading = false;
-                modal.search.pending_search = None;
-                modal.search.error =
+            if modal.picker.search.loading {
+                modal.picker.search.loading = false;
+                modal.picker.search.pending_search = None;
+                modal.picker.search.error =
                     Some("The people search result was lost; try again".to_owned());
             }
             if modal.submitting {
@@ -293,270 +259,41 @@ fn add_members_modal(
     images: &mut ImageCache,
     presence: &mut PresenceState,
     load_images: bool,
-    keys: ModalKeys,
+    keys: UserPickerKeys,
 ) -> Option<AddMembersAction> {
-    let width = (ctx.content_rect().width() - 48.0).clamp(300.0, 520.0);
-    let mut action = None;
-    let mut close = false;
-    let modal_response = egui::Modal::new(egui::Id::unique("add-members-modal")).show(ctx, |ui| {
-        ui.set_min_width(width);
-        ui.set_max_width(width);
-        if ui::modal_header(ui, "Add members") {
-            close = true;
-        }
-        ui.label("Search for teammates by username or name.");
-        ui.add_space(6.0);
-        let filter_response = ui.add(
-            egui::TextEdit::singleline(&mut modal.search.filter)
-                .hint_text("Search by username or name")
-                .desired_width(f32::INFINITY),
-        );
-        if modal.search.focus_filter {
-            modal.search.focus_filter = false;
-            filter_response.request_focus();
-        }
-        if filter_response.changed() {
-            modal.begin_search(ui.ctx());
-        }
-        if let Some(error) = &modal.search.error {
-            ui.add_space(6.0);
-            ui.colored_label(ui.visuals().error_fg_color, error);
-            if ui.button("Retry").clicked() {
-                modal.begin_search(ui.ctx());
-            }
-        }
-        if let Some(error) = &modal.submit_error {
-            ui.add_space(6.0);
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-        if !modal.selected.is_empty() {
-            let mut remove = None;
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.weak(format!("Selected ({})", modal.selected.len()));
-                for user in &modal.selected {
-                    let label = format!("@{} ×", user.username);
-                    if ui
-                        .add_enabled(!modal.submitting, egui::Button::new(label).small())
-                        .on_hover_text(format!("Remove {}", user.full_name()))
-                        .clicked()
-                    {
-                        remove = Some(user.id.clone());
-                    }
-                }
-            });
-            if let Some(user_id) = remove {
-                modal.remove_selected(&user_id);
-            }
-        }
-        ui.add_space(6.0);
-        let mut clicked = None;
-        egui::ScrollArea::vertical()
-            .id_salt("add-members-people")
-            .max_height(300.0)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if modal.search.loading {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.weak("Searching…");
-                    });
-                }
-                if modal.search.users.is_empty() {
-                    if !modal.search.loading && modal.search.error.is_none() {
-                        ui.weak(if modal.search.filter.trim().is_empty() {
-                            "No teammates found"
-                        } else {
-                            "No matches"
-                        });
-                    }
-                    return;
-                }
-                for user in &modal.search.users {
-                    let already_member = member_ids.contains(&user.id);
-                    let selected = modal.is_selected(&user.id);
-                    let response = add_user_row(
-                        ui,
-                        user,
-                        selected,
-                        already_member,
-                        images,
-                        presence,
-                        load_images,
-                    );
-                    if !already_member && !modal.submitting && response.clicked() {
-                        clicked = Some(user.clone());
-                    }
-                }
-            });
-        if let Some(user) = clicked {
-            modal.toggle_selection(&user);
-        }
-        if modal.search.truncated {
-            if modal.search.filter.trim().is_empty() {
-                ui.weak(format!(
-                    "Showing the first {DIRECTORY_PAGE_SIZE} teammates. Type to search."
-                ));
-            } else {
-                ui.weak(format!(
-                    "Showing the first {SEARCH_LIMIT} matches. Refine your search."
-                ));
-            }
-        }
-        ui.add_space(12.0);
-        let pending = modal.submitting;
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let add_enabled = modal.can_submit();
-                if ui
-                    .add_enabled(add_enabled, egui::Button::new("Add"))
-                    .clicked()
-                {
-                    action = Some(AddMembersAction::Submit(modal.selected.clone()));
-                }
-                if ui
-                    .add_enabled(!pending, egui::Button::new("Cancel"))
-                    .clicked()
-                {
-                    close = true;
-                }
-                if pending {
-                    ui.spinner();
-                    ui.weak("Adding…");
-                }
-            });
-        });
-    });
-    if action.is_none() && keys.enter && modal.can_submit() {
-        action = Some(AddMembersAction::Submit(modal.selected.clone()));
-    }
-    if action.is_none()
-        && (close || modal_response.should_close() || (keys.escape && !modal.submitting))
-    {
-        action = Some(AddMembersAction::Close);
-    }
-    action
-}
-
-fn add_user_row(
-    ui: &mut egui::Ui,
-    user: &MentionUser,
-    selected: bool,
-    already_member: bool,
-    images: &mut ImageCache,
-    presence: &mut PresenceState,
-    load_images: bool,
-) -> egui::Response {
-    let name = user.full_name();
-    ui.push_id(("add-member-user", &user.id), |ui| {
-        let background = ui.painter().add(egui::Shape::Noop);
-        let response = egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(6, 4))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    paint_checkbox(ui, selected && !already_member, !already_member);
-                    crate::avatar::user_avatar(
-                        ui,
-                        &user.id,
-                        &name,
-                        24.0,
-                        images,
-                        presence,
-                        load_images,
-                    );
-                    let font_id = egui::TextStyle::Body.resolve(ui.style());
-                    let mut job = egui::text::LayoutJob::default();
-                    job.append(
-                        &name,
-                        0.0,
-                        egui::TextFormat {
-                            font_id: font_id.clone(),
-                            color: ui.visuals().text_color(),
-                            ..Default::default()
-                        },
-                    );
-                    job.append(
-                        &format!("  @{}", user.username),
-                        0.0,
-                        egui::TextFormat {
-                            font_id,
-                            color: ui.visuals().weak_text_color(),
-                            ..Default::default()
-                        },
-                    );
-                    ui.add(egui::Label::new(job).truncate());
-                    if already_member {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.weak("Already in channel");
-                        });
-                    }
-                });
-            })
-            .response
-            .interact(if already_member {
-                egui::Sense::hover()
-            } else {
-                egui::Sense::click()
-            });
-        let fill = if selected && !already_member {
-            ui.visuals().selection.bg_fill
-        } else if response.hovered() && !already_member {
-            ui.visuals().widgets.hovered.weak_bg_fill
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        ui.painter().set(
-            background,
-            egui::epaint::RectShape::new(
-                response.rect,
-                egui::CornerRadius::same(6),
-                fill,
-                egui::Stroke::NONE,
-                egui::epaint::StrokeKind::Inside,
-            ),
-        );
-        if response.hovered() && !already_member {
-            response.on_hover_cursor(egui::CursorIcon::PointingHand)
-        } else {
-            response
-        }
-    })
-    .inner
-}
-
-fn paint_checkbox(ui: &mut egui::Ui, checked: bool, enabled: bool) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-    let visuals = ui.visuals();
-    let fill = if checked && enabled {
-        visuals.selection.bg_fill
-    } else if enabled {
-        visuals.extreme_bg_color
-    } else {
-        visuals.widgets.noninteractive.bg_fill
+    let config = UserPickerConfig {
+        modal_id: "add-members-modal",
+        list_id: "add-members-people",
+        title: "Add members",
+        description: "Search for teammates by username or name.",
+        search_hint: "Search by username or name",
+        min_width: 300.0,
+        max_width: 520.0,
+        submit_label: "Add",
+        pending_label: "Adding…",
+        multi: true,
+        pending: modal.submitting,
+        close_on_backdrop: true,
+        disabled_label: Some("Already in channel"),
     };
-    let stroke = if enabled {
-        visuals.widgets.inactive.bg_stroke
-    } else {
-        visuals.widgets.noninteractive.bg_stroke
-    };
-    ui.painter().rect(
-        rect,
-        egui::CornerRadius::same(3),
-        fill,
-        stroke,
-        egui::epaint::StrokeKind::Inside,
-    );
-    if checked && enabled {
-        let center = rect.center();
-        ui.painter().add(egui::Shape::line(
-            vec![
-                center + egui::vec2(-4.0, 0.0),
-                center + egui::vec2(-1.0, 3.0),
-                center + egui::vec2(4.5, -3.0),
-            ],
-            egui::Stroke::new(2.0, visuals.strong_text_color()),
-        ));
+    match show_user_picker(
+        ctx,
+        &mut modal.picker,
+        UserPickerRender {
+            images,
+            presence,
+            load_images,
+        },
+        Some(member_ids),
+        &mut modal.submit_error,
+        keys,
+        &config,
+    ) {
+        Some(UserPickerAction::Submit) => {
+            Some(AddMembersAction::Submit(modal.picker.selected.clone()))
+        }
+        Some(UserPickerAction::Close) => Some(AddMembersAction::Close),
+        None => None,
     }
 }
 

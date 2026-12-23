@@ -2,13 +2,15 @@ use crate::display;
 use crate::images::ImageCache;
 use crate::mattermost::{ApiError, Channel, MentionUser};
 use crate::state::{Action, AppState};
+use crate::ui;
 
 use super::App;
 use super::events::TaskKind;
 use super::navigation::NavigationFilter;
-use super::user_directory::{
-    DIRECTORY_PAGE_SIZE, SEARCH_LIMIT, UserDirectorySearch, apply_directory_result,
-    poll_directory_search,
+use super::user_directory::{apply_directory_result, poll_directory_search};
+use super::user_picker::{
+    UserPicker, UserPickerAction, UserPickerConfig, UserPickerKeys, UserPickerRender,
+    show_user_picker,
 };
 
 const MAX_CHANNEL_NAME_CHARS: usize = 64;
@@ -68,8 +70,7 @@ impl ChannelDraft {
 }
 
 pub(super) struct DirectPicker {
-    search: UserDirectorySearch,
-    selected: Option<String>,
+    picker: UserPicker,
     pending_request: Option<u64>,
     error: Option<String>,
 }
@@ -77,17 +78,10 @@ pub(super) struct DirectPicker {
 impl DirectPicker {
     fn new() -> Self {
         Self {
-            search: UserDirectorySearch::new(),
-            selected: None,
+            picker: UserPicker::new(),
             pending_request: None,
             error: None,
         }
-    }
-
-    fn begin_search(&mut self, ctx: &egui::Context) {
-        self.selected = None;
-        self.error = None;
-        self.search.begin_search(ctx);
     }
 }
 
@@ -137,10 +131,10 @@ impl App {
                 );
             }
             Some(CreateChat::Direct(picker)) => {
-                if picker.search.loading {
-                    picker.search.loading = false;
-                    picker.search.pending_search = None;
-                    picker.search.error =
+                if picker.picker.search.loading {
+                    picker.picker.search.loading = false;
+                    picker.picker.search.pending_search = None;
+                    picker.picker.search.error =
                         Some("The people search result was lost; try again".to_owned());
                 }
                 if picker.pending_request.is_some() {
@@ -239,7 +233,7 @@ impl App {
         let requested = self.open_direct_chat(user_id.clone(), name);
         if let Some(request_id) = requested {
             if let Some(CreateChat::Direct(picker)) = &mut self.overlays.create_chat
-                && picker.selected.as_deref() == Some(user_id.as_str())
+                && picker.picker.selected_id() == Some(user_id.as_str())
             {
                 picker.pending_request = Some(request_id);
             }
@@ -262,7 +256,7 @@ impl App {
             let Some(CreateChat::Direct(picker)) = self.overlays.create_chat.as_mut() else {
                 return;
             };
-            poll_directory_search(ctx, &mut picker.search, selected_team)
+            poll_directory_search(ctx, &mut picker.picker.search, selected_team)
         };
         if let Some((team_id, term)) = request {
             self.start_user_directory_request(team_id, term);
@@ -273,7 +267,7 @@ impl App {
         self.requests.directory = self.requests.directory.wrapping_add(1);
         let request_id = self.requests.directory;
         if let Some(CreateChat::Direct(picker)) = &mut self.overlays.create_chat {
-            picker.search.generation = request_id;
+            picker.picker.search.generation = request_id;
         }
         self.handle_action(Action::LoadUserDirectory {
             team_id,
@@ -337,28 +331,42 @@ impl App {
         let current_user_id = self.state.current_user_id().map(str::to_owned);
         let unauthorized = if let Some(CreateChat::Direct(picker)) = &mut self.overlays.create_chat
         {
-            if picker.search.generation != request_id {
+            if picker.picker.search.generation != request_id {
                 return;
             }
-            picker.search.loading = false;
+            picker.picker.search.loading = false;
             let unauthorized = apply_directory_result(
-                &mut picker.search,
+                &mut picker.picker.search,
                 &term,
                 result,
                 current_user_id.as_deref(),
             );
-            if let Some(selected) = picker.selected.as_deref()
-                && !picker.search.users.iter().any(|user| user.id == selected)
-            {
-                picker.selected = None;
+            if let Some(selected) = picker.picker.selected_id().map(str::to_owned) {
+                if let Some(user) = picker
+                    .picker
+                    .search
+                    .users
+                    .iter()
+                    .find(|user| user.id == selected)
+                    .cloned()
+                {
+                    picker.picker.set_only(user);
+                } else {
+                    picker.picker.clear_selection();
+                }
             }
             unauthorized
         } else if let Some(modal) = &mut self.overlays.add_members {
-            if modal.search.generation != request_id {
+            if modal.picker.search.generation != request_id {
                 return;
             }
-            modal.search.loading = false;
-            apply_directory_result(&mut modal.search, &term, result, current_user_id.as_deref())
+            modal.picker.search.loading = false;
+            apply_directory_result(
+                &mut modal.picker.search,
+                &term,
+                result,
+                current_user_id.as_deref(),
+            )
         } else {
             return;
         };
@@ -397,105 +405,112 @@ fn channel_modal(
 ) -> Option<CreateChatAction> {
     let mut action = None;
     let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 460.0);
-    egui::Modal::new(egui::Id::unique("create-channel-modal")).show(ctx, |ui| {
-        ui.set_min_width(width);
-        ui.heading("Create a channel");
-        ui.label("Channels keep your team's conversations organized.");
-        ui.add_space(8.0);
+    let modal = ui::show_modal(
+        ctx,
+        "create-channel-modal",
+        "Create a channel",
+        width,
+        |ui| {
+            ui.label("Channels keep your team's conversations organized.");
+            ui.add_space(8.0);
 
-        ui.label("Channel name");
-        let display_response = ui.add(
-            egui::TextEdit::singleline(&mut draft.display_name)
-                .hint_text("e.g. Project Alpha")
-                .desired_width(f32::INFINITY),
-        );
-        if draft.focus_display {
-            draft.focus_display = false;
-            display_response.request_focus();
-        }
-        if display_response.changed() {
-            draft.error = None;
-            if !draft.url_edited {
-                draft.url_name = channel_name_from_display_name(&draft.display_name);
+            ui.label("Channel name");
+            let display_response = ui.add(
+                egui::TextEdit::singleline(&mut draft.display_name)
+                    .hint_text("e.g. Project Alpha")
+                    .desired_width(f32::INFINITY),
+            );
+            if draft.focus_display {
+                draft.focus_display = false;
+                display_response.request_focus();
             }
-        }
-        if display_response.lost_focus()
-            && draft.url_name.trim().is_empty()
-            && !draft.display_name.trim().is_empty()
-        {
-            draft.url_name = random_channel_slug();
-        }
-
-        ui.add_space(8.0);
-        ui.label("URL name");
-        let url_response = ui.add(
-            egui::TextEdit::singleline(&mut draft.url_name)
-                .hint_text("project-alpha")
-                .desired_width(f32::INFINITY),
-        );
-        if url_response.changed() {
-            draft.url_edited = true;
-            draft.error = None;
-            let normalized = normalize_channel_url_input(&draft.url_name);
-            if normalized != draft.url_name {
-                draft.url_name = normalized;
+            if display_response.changed() {
+                draft.error = None;
+                if !draft.url_edited {
+                    draft.url_name = channel_name_from_display_name(&draft.display_name);
+                }
             }
-        }
-        if url_response.lost_focus()
-            && draft.url_name.trim().is_empty()
-            && !draft.display_name.trim().is_empty()
-        {
-            draft.url_name = random_channel_slug();
-        }
-        if enter && draft.url_name.trim().is_empty() && !draft.display_name.trim().is_empty() {
-            draft.url_name = random_channel_slug();
-        }
-        ui.weak(format!("{url_prefix}{}", draft.url_name));
+            if display_response.lost_focus()
+                && draft.url_name.trim().is_empty()
+                && !draft.display_name.trim().is_empty()
+            {
+                draft.url_name = random_channel_slug();
+            }
 
-        ui.add_space(8.0);
-        ui.label("Visibility");
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut draft.visibility, ChannelVisibility::Public, "Public");
-            ui.radio_value(&mut draft.visibility, ChannelVisibility::Private, "Private");
-        });
-        ui.weak(draft.visibility.description());
+            ui.add_space(8.0);
+            ui.label("URL name");
+            let url_response = ui.add(
+                egui::TextEdit::singleline(&mut draft.url_name)
+                    .hint_text("project-alpha")
+                    .desired_width(f32::INFINITY),
+            );
+            if url_response.changed() {
+                draft.url_edited = true;
+                draft.error = None;
+                let normalized = normalize_channel_url_input(&draft.url_name);
+                if normalized != draft.url_name {
+                    draft.url_name = normalized;
+                }
+            }
+            if url_response.lost_focus()
+                && draft.url_name.trim().is_empty()
+                && !draft.display_name.trim().is_empty()
+            {
+                draft.url_name = random_channel_slug();
+            }
+            if enter && draft.url_name.trim().is_empty() && !draft.display_name.trim().is_empty() {
+                draft.url_name = random_channel_slug();
+            }
+            ui.weak(format!("{url_prefix}{}", draft.url_name));
 
-        let display_valid = valid_display_name(&draft.display_name);
-        let url_valid = valid_channel_name(&draft.url_name);
-        if let Some(error) = &draft.error {
-            ui.add_space(6.0);
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        } else if let Some(hint) = channel_hint(draft, display_valid, url_valid) {
-            ui.add_space(6.0);
-            ui.weak(hint);
-        }
-
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        display_valid && url_valid && !draft.submitting,
-                        egui::Button::new("Create"),
-                    )
-                    .clicked()
-                {
-                    action = Some(CreateChatAction::SubmitChannel);
-                }
-                if ui
-                    .add_enabled(!draft.submitting, egui::Button::new("Cancel"))
-                    .clicked()
-                {
-                    action = Some(CreateChatAction::Close);
-                }
-                if draft.submitting {
-                    ui.spinner();
-                    ui.weak("Creating…");
-                }
+            ui.add_space(8.0);
+            ui.label("Visibility");
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut draft.visibility, ChannelVisibility::Public, "Public");
+                ui.radio_value(&mut draft.visibility, ChannelVisibility::Private, "Private");
             });
-        });
-    });
+            ui.weak(draft.visibility.description());
 
+            let display_valid = valid_display_name(&draft.display_name);
+            let url_valid = valid_channel_name(&draft.url_name);
+            if let Some(error) = &draft.error {
+                ui.add_space(6.0);
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            } else if let Some(hint) = channel_hint(draft, display_valid, url_valid) {
+                ui.add_space(6.0);
+                ui.weak(hint);
+            }
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            display_valid && url_valid && !draft.submitting,
+                            egui::Button::new("Create"),
+                        )
+                        .clicked()
+                    {
+                        action = Some(CreateChatAction::SubmitChannel);
+                    }
+                    if ui
+                        .add_enabled(!draft.submitting, egui::Button::new("Cancel"))
+                        .clicked()
+                    {
+                        action = Some(CreateChatAction::Close);
+                    }
+                    if draft.submitting {
+                        ui.spinner();
+                        ui.weak("Creating…");
+                    }
+                });
+            });
+        },
+    );
+
+    if action.is_none() && modal.header_closed && !draft.submitting {
+        action = Some(CreateChatAction::Close);
+    }
     if action.is_none()
         && enter
         && !draft.submitting
@@ -518,230 +533,45 @@ fn direct_modal(
     escape: bool,
     enter: bool,
 ) -> Option<CreateChatAction> {
-    let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 520.0);
-    let (up, down) = ctx.input_mut(|input| {
-        if picker.search.users.is_empty() {
-            (false, false)
-        } else {
-            (
-                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-            )
-        }
-    });
-    let moved = up || down;
-    if moved {
-        let current = picker
-            .selected
-            .as_deref()
-            .and_then(|id| picker.search.users.iter().position(|user| user.id == id));
-        if let Some(index) =
-            super::navigation::next_selection_index(current, picker.search.users.len(), up)
-        {
-            picker.selected = Some(picker.search.users[index].id.clone());
-        }
-    }
-
-    let mut action = None;
-    egui::Modal::new(egui::Id::unique("create-direct-modal")).show(ctx, |ui| {
-        ui.set_min_width(width);
-        ui.heading("Start a direct message");
-        ui.label("Search for a teammate by name or username.");
-        ui.add_space(8.0);
-        let filter_response = ui.add(
-            egui::TextEdit::singleline(&mut picker.search.filter)
-                .hint_text("Search people")
-                .desired_width(f32::INFINITY),
-        );
-        if picker.search.focus_filter {
-            picker.search.focus_filter = false;
-            filter_response.request_focus();
-        }
-        if filter_response.changed() {
-            picker.begin_search(ui.ctx());
-        }
-
-        if let Some(error) = &picker.search.error {
-            ui.add_space(6.0);
-            ui.colored_label(ui.visuals().error_fg_color, error);
-            if ui.button("Retry").clicked() {
-                picker.begin_search(ui.ctx());
-            }
-        }
-        if let Some(error) = &picker.error {
-            ui.add_space(6.0);
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-
-        ui.add_space(6.0);
-        let mut clicked = None;
-        let mut started = None;
-        egui::ScrollArea::vertical()
-            .id_salt("direct-people")
-            .max_height(300.0)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if picker.search.loading {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.weak("Searching…");
-                    });
-                }
-                if picker.search.users.is_empty() {
-                    if !picker.search.loading && picker.search.error.is_none() {
-                        ui.weak(if picker.search.filter.trim().is_empty() {
-                            "No teammates found"
-                        } else {
-                            "No matches"
-                        });
-                    }
-                    return;
-                }
-                for user in &picker.search.users {
-                    let selected = picker.selected.as_deref() == Some(user.id.as_str());
-                    let response =
-                        direct_user_row(ui, user, selected, images, presence, moved && selected);
-                    if response.clicked() {
-                        clicked = Some(user.id.clone());
-                    }
-                    if response.double_clicked() {
-                        started = Some((user.id.clone(), user.full_name()));
-                    }
-                }
-            });
-        if let Some(id) = clicked {
-            picker.selected = Some(id);
-        }
-        if let Some((id, name)) = started {
-            picker.selected = Some(id.clone());
-            action = Some(CreateChatAction::StartDirect { user_id: id, name });
-        }
-        if picker.search.truncated {
-            if picker.search.filter.trim().is_empty() {
-                ui.weak(format!(
-                    "Showing the first {DIRECTORY_PAGE_SIZE} teammates. Type to search."
-                ));
-            } else {
-                ui.weak(format!(
-                    "Showing the first {SEARCH_LIMIT} matches. Refine your search."
-                ));
-            }
-        }
-
-        ui.add_space(12.0);
-        let pending = picker.pending_request.is_some();
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let start_enabled = picker.selected.is_some() && !pending && !picker.search.loading;
-                if ui
-                    .add_enabled(start_enabled, egui::Button::new("Start"))
-                    .clicked()
-                    && let Some(id) = picker.selected.clone()
-                    && let Some(user) = picker.search.users.iter().find(|user| user.id == id)
-                {
-                    action = Some(CreateChatAction::StartDirect {
-                        user_id: id,
-                        name: user.full_name(),
-                    });
-                }
-                if ui
-                    .add_enabled(!pending, egui::Button::new("Cancel"))
-                    .clicked()
-                {
-                    action = Some(CreateChatAction::Close);
-                }
-                if pending {
-                    ui.spinner();
-                    ui.weak("Starting…");
-                }
-            });
-        });
-    });
-
-    if action.is_none() && enter && !picker.search.loading && picker.pending_request.is_none() {
-        if picker.selected.is_none() {
-            picker.selected = picker.search.users.first().map(|user| user.id.clone());
-        }
-        if let Some(id) = picker.selected.clone()
-            && let Some(user) = picker.search.users.iter().find(|user| user.id == id)
-        {
-            action = Some(CreateChatAction::StartDirect {
-                user_id: id,
-                name: user.full_name(),
-            });
-        }
-    }
-    if action.is_none() && escape && picker.pending_request.is_none() {
-        action = Some(CreateChatAction::Close);
-    }
-    action
-}
-
-fn direct_user_row(
-    ui: &mut egui::Ui,
-    user: &MentionUser,
-    selected: bool,
-    images: &mut ImageCache,
-    presence: &mut crate::state::PresenceState,
-    scroll_to: bool,
-) -> egui::Response {
-    let name = user.full_name();
-    let response = ui.push_id(("direct-user", &user.id), |ui| {
-        let background = ui.painter().add(egui::Shape::Noop);
-        let response = egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(6, 4))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    crate::avatar::user_avatar(ui, &user.id, &name, 24.0, images, presence, false);
-                    let font_id = egui::TextStyle::Body.resolve(ui.style());
-                    let mut job = egui::text::LayoutJob::default();
-                    job.append(
-                        &name,
-                        0.0,
-                        egui::TextFormat {
-                            font_id: font_id.clone(),
-                            color: ui.visuals().text_color(),
-                            ..Default::default()
-                        },
-                    );
-                    job.append(
-                        &format!("  @{}", user.username),
-                        0.0,
-                        egui::TextFormat {
-                            font_id,
-                            color: ui.visuals().weak_text_color(),
-                            ..Default::default()
-                        },
-                    );
-                    ui.add(egui::Label::new(job).truncate());
-                });
+    let config = UserPickerConfig {
+        modal_id: "create-direct-modal",
+        list_id: "direct-people",
+        title: "Start a direct message",
+        description: "Search for a teammate by name or username.",
+        search_hint: "Search people",
+        min_width: 240.0,
+        max_width: 520.0,
+        submit_label: "Start",
+        pending_label: "Starting…",
+        multi: false,
+        pending: picker.pending_request.is_some(),
+        close_on_backdrop: false,
+        disabled_label: None,
+    };
+    match show_user_picker(
+        ctx,
+        &mut picker.picker,
+        UserPickerRender {
+            images,
+            presence,
+            load_images: false,
+        },
+        None,
+        &mut picker.error,
+        UserPickerKeys { escape, enter },
+        &config,
+    ) {
+        Some(UserPickerAction::Submit) => {
+            let user = picker.picker.selected.first()?.clone();
+            let name = user.full_name();
+            Some(CreateChatAction::StartDirect {
+                user_id: user.id,
+                name,
             })
-            .response
-            .interact(egui::Sense::click());
-        let fill = if selected {
-            ui.visuals().selection.bg_fill
-        } else if response.hovered() {
-            ui.visuals().widgets.hovered.weak_bg_fill
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        ui.painter().set(
-            background,
-            egui::epaint::RectShape::new(
-                response.rect,
-                egui::CornerRadius::same(6),
-                fill,
-                egui::Stroke::NONE,
-                egui::epaint::StrokeKind::Inside,
-            ),
-        );
-        if scroll_to {
-            response.scroll_to_me(None);
         }
-        response
-    });
-    response.inner
+        Some(UserPickerAction::Close) => Some(CreateChatAction::Close),
+        None => None,
+    }
 }
 
 fn channel_hint(

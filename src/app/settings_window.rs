@@ -11,7 +11,6 @@ impl App {
         if !self.overlays.settings_open {
             return;
         }
-        let mut open = true;
         let mut theme = self.settings.theme;
         let mut font_size = self.settings.font_size;
         let mut send_shortcut = self.settings.send_shortcut;
@@ -36,12 +35,7 @@ impl App {
         let mut remove_trusted_certificate = None;
         let width = (ctx.content_rect().width() - 48.0).clamp(360.0, 640.0);
         let max_body_height = (ctx.content_rect().height() - 72.0).max(200.0);
-        let modal = egui::Modal::new(egui::Id::unique("settings-modal")).show(ctx, |ui| {
-            ui.set_min_width(width);
-            ui.set_max_width(width);
-            if ui::modal_header(ui, "Settings") {
-                open = false;
-            }
+        let modal = ui::show_modal(ctx, "settings-modal", "Settings", width, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("settings-modal-scroll")
                 .auto_shrink([false, true])
@@ -256,7 +250,7 @@ impl App {
                     });
                 });
         });
-        if !open || modal.should_close() {
+        if modal.header_closed || modal.dismissed {
             self.overlays.settings_open = false;
         }
         if theme != self.settings.theme {

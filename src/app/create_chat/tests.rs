@@ -160,8 +160,8 @@ fn channel_modal_renders_its_fields() {
 fn direct_modal_starts_the_first_user_with_enter() {
     let ctx = egui::Context::default();
     let mut picker = DirectPicker::new();
-    picker.search.loading = false;
-    picker.search.users = vec![user("u1", "alice", "Alice", "Example", "")];
+    picker.picker.search.loading = false;
+    picker.picker.search.users = vec![user("u1", "alice", "Alice", "Example", "")];
     let mut images = ImageCache::default();
     let mut presence = crate::state::PresenceState::default();
     let mut action = None;
@@ -179,8 +179,8 @@ fn direct_modal_starts_the_first_user_with_enter() {
 fn direct_modal_renders_the_filter_and_people() {
     let ctx = egui::Context::default();
     let mut picker = DirectPicker::new();
-    picker.search.loading = false;
-    picker.search.users = vec![user("u1", "alice", "Alice", "Example", "Ali")];
+    picker.picker.search.loading = false;
+    picker.picker.search.users = vec![user("u1", "alice", "Alice", "Example", "Ali")];
     let mut images = ImageCache::default();
     let mut presence = crate::state::PresenceState::default();
     let _ = ctx.run_test_ui(modal_input(), |ctx| {

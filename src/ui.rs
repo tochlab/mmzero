@@ -170,6 +170,34 @@ pub fn modal_header(ui: &mut egui::Ui, title: &str) -> bool {
     close
 }
 
+pub struct ModalResult {
+    pub header_closed: bool,
+    pub dismissed: bool,
+}
+
+pub fn show_modal(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    width: f32,
+    content: impl FnOnce(&mut egui::Ui),
+) -> ModalResult {
+    let mut header_closed = false;
+    let modal = egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
+        ui.set_min_width(width);
+        ui.set_max_width(width);
+        if modal_header(ui, title) {
+            header_closed = true;
+        }
+        content(ui);
+    });
+    let dismissed = modal.should_close();
+    ModalResult {
+        header_closed,
+        dismissed,
+    }
+}
+
 pub fn keyboard_available(ui: &egui::Ui) -> bool {
     ui.ctx()
         .memory(|memory| memory.is_above_modal_layer(ui.layer_id()))

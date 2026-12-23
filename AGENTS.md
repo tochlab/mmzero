@@ -120,7 +120,8 @@ First-version target: one server, team switching, joined channels, DMs incl. gro
 - `src/app/create_chat.rs` — create-channel + DM picker modals: slug rules, visibility, user paging/search, debounce/generations, keyboard, inline errors.
 - `src/app/file_picker.rs` — built-in attachment picker: folder navigation, path edit, hidden files, table/virtualization, selection limit, generation/composer-key guards.
 - `src/app/drop_files.rs` — window-wide file drag-and-drop: consumes `RawInput.dropped_files`, checks active composer/guards, merges attachments via `chat::attach_paths`, and draws the foreground hover overlay; tests in `drop_files/tests.rs`.
-- `src/app/chat/` — channel/thread screens, composer (`composer.rs`, context menu), pinned/members panels, message cards/attachment cards/reactions/edited marker/culling (`message.rs`), profile card (`profile.rs`), message context menu (`menu.rs`), `tests.rs`, shared context-menu/edit helpers.
+- `src/app/user_directory.rs` | `src/app/user_picker.rs` — shared user directory search state and the shared single/multi-select user picker modal used by direct chats and channel member invites.
+- `src/app/chat/` — channel/thread screens, composer (`composer.rs`, context menu), pinned/members panels sharing `side_panel.rs`, message cards/attachment cards/reactions/edited marker/culling (`message.rs`), profile card (`profile.rs`), message context menu (`menu.rs`), `tests.rs`, shared context-menu/edit helpers.
 - `src/app/edit_post.rs` / `delete_post.rs` — composed-text edit mode / delete confirmation modal with request IDs, cancellation, error handling, shared post update/removal paths.
 - `src/attachments.rs` — private clipboard-image temp dir/files (`0700`/`0600`), PNG encoding, safe deletion.
 - `src/app/profiles.rs` — bounded profile-card cache with hover lookup, concurrency limit, cooldown, eviction.
@@ -128,7 +129,7 @@ First-version target: one server, team switching, joined channels, DMs incl. gro
 - `src/app/emoji_loader.rs` — egui `TextureLoader` for inline emoji (`emoji://`, `emoji-custom://`) with bounded caches and sign-out generation guard.
 - `src/app/chrome.rs` — menu button, status bar, sign-in form, theme/fonts, settings persistence, window geometry.
 - `src/app/settings_window.rs` — Settings modal: theme, send shortcut, unread-on-top, hide join/leave, tray/menu-bar settings, notifications, trusted certificates list with Forget, font size.
-- `src/ui.rs` — shared UI helpers: scrolling, text input, modal headers, composer panel ID/row/clipboard image insertion/selection, strikethrough wrapping.
+- `src/ui.rs` — shared UI helpers: scrolling, text input, modal shell (`show_modal`) and headers, composer panel ID/row/clipboard image insertion/selection, strikethrough wrapping.
 - `src/settings.rs` — INI load/validate/atomic save; theme/shortcut/UI/tray/notification/window/navigation/reaction-picker settings, `[TLS] TrustedCertificates` JSON pins; platform config paths.
 - `src/download.rs` — downloads dir, safe non-overwriting names, streaming saves.
 - `src/avatar.rs` — initials/colors, presence dot colors/geometry, avatar widget + visible marking.

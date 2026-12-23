@@ -9,14 +9,8 @@ impl App {
         if !self.overlays.about_open {
             return;
         }
-        let mut open = true;
         let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 480.0);
-        let modal = egui::Modal::new(egui::Id::unique("about-modal")).show(ctx, |ui| {
-            ui.set_min_width(width);
-            ui.set_max_width(width);
-            if ui::modal_header(ui, "About mmzero") {
-                open = false;
-            }
+        let modal = ui::show_modal(ctx, "about-modal", "About mmzero", width, |ui| {
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(8.0);
             ui.label(AFFILIATION_NOTICE);
@@ -29,10 +23,9 @@ impl App {
             ui.add_space(8.0);
             ui.small("The window and tray icons are original designs, not the Mattermost logo.");
         });
-        if !open || modal.should_close() {
-            open = false;
+        if modal.header_closed || modal.dismissed {
+            self.overlays.about_open = false;
         }
-        self.overlays.about_open = open;
     }
 }
 

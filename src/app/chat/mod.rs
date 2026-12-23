@@ -27,6 +27,7 @@ mod menu;
 mod message;
 mod pinned;
 mod profile;
+mod side_panel;
 
 pub(crate) use self::composer::{ComposerMenu, show_composer_context_menu};
 use self::menu::thread_context_menu;

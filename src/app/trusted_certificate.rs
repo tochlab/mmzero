@@ -47,14 +47,12 @@ impl App {
         let mut open = true;
         let mut accept = false;
         let width = (ctx.content_rect().width() - 48.0).clamp(260.0, 520.0);
-        let modal = egui::Modal::new(egui::Id::unique("untrusted-certificate-modal")).show(
+        let modal = ui::show_modal(
             ctx,
+            "untrusted-certificate-modal",
+            "Untrusted server certificate",
+            width,
             |ui| {
-                ui.set_min_width(width);
-                ui.set_max_width(width);
-                if ui::modal_header(ui, "Untrusted server certificate") {
-                    open = false;
-                }
                 ui.label(
                     "mmzero cannot verify that this server is authentic. If you continue, \
                      someone could intercept your connection or steal your password.",
@@ -101,11 +99,11 @@ impl App {
                 );
             },
         );
-        if accept && open && !modal.should_close() {
+        if accept && open && !modal.header_closed && !modal.dismissed {
             self.accept_untrusted_certificate();
             return;
         }
-        if !open || modal.should_close() {
+        if !open || modal.header_closed || modal.dismissed {
             self.reject_untrusted_certificate();
         }
     }

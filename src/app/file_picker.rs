@@ -366,12 +366,7 @@ impl App {
         let mut cancelled = false;
         let width = (ctx.content_rect().width() - 48.0).clamp(300.0, 760.0);
         let list_height = (ctx.content_rect().height() - 260.0).clamp(120.0, 360.0);
-        let modal = egui::Modal::new(egui::Id::unique("file-picker-modal")).show(ctx, |ui| {
-            ui.set_min_width(width);
-            ui.set_max_width(width);
-            if ui::modal_header(ui, "Attach files") {
-                cancelled = true;
-            }
+        let modal = ui::show_modal(ctx, "file-picker-modal", "Attach files", width, |ui| {
             ui.horizontal(|ui| {
                 let can_go_up = picker.current_dir.parent().is_some();
                 if ui.add_enabled(can_go_up, egui::Button::new("Up")).clicked() {
@@ -476,7 +471,7 @@ impl App {
                 ui.weak(format!("{count} of {limit} files selected"));
             });
         });
-        if cancelled || modal.should_close() {
+        if cancelled || modal.header_closed || modal.dismissed {
             self.finish_file_picker_cancelled(picker.generation, picker.composer_key);
         } else if let Some(paths) = picked {
             self.finish_file_picker_picked(picker.generation, picker.composer_key, paths);

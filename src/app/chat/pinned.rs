@@ -1,3 +1,4 @@
+use super::side_panel::{SidePanelConfig, show_side_panel};
 use super::*;
 
 impl App {
@@ -11,13 +12,11 @@ impl App {
         };
         let width = side_panel_width(ui.ctx().content_rect().width());
         let focus_post_id = self.state.posts.focus_post_id.clone();
-        let mut close = false;
-        let mut retry = false;
         let mut jump = None;
         let mut unpin = None;
         let load_images = self.image_viewer.is_none();
         let current_user_id = self.state.current_user_id().map(str::to_owned);
-        {
+        let outcome = {
             let pinned = &self.state.pinned;
             let custom_emoji = &self.state.custom_emoji;
             let markdown = &mut self.markdown;
@@ -42,44 +41,21 @@ impl App {
                 reactor_names: &mut reactor_names,
                 load_images,
             };
-            egui::Panel::right("pinned-messages")
-                .resizable(false)
-                .default_size(width)
-                .min_size(width)
-                .max_size(width)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong("Pinned messages");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Close").clicked() {
-                                close = true;
-                            }
-                        });
-                    });
-                    ui.separator();
-                    if pinned.loading && pinned.posts.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.weak("Loading pinned messages…");
-                        });
-                        return;
-                    }
-                    if pinned.failed {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            "Could not load pinned messages",
-                        );
-                        if ui.button("Retry").clicked() {
-                            retry = true;
-                        }
-                        if pinned.posts.is_empty() {
-                            return;
-                        }
-                    }
-                    if pinned.posts.is_empty() {
-                        ui.weak("No pinned messages");
-                        return;
-                    }
+            let outcome = show_side_panel(
+                ui,
+                SidePanelConfig {
+                    id: "pinned-messages",
+                    width,
+                    title: "Pinned messages",
+                    loading: pinned.loading,
+                    failed: pinned.failed,
+                    empty: pinned.posts.is_empty(),
+                    loading_text: "Loading pinned messages…",
+                    error_text: "Could not load pinned messages",
+                    empty_text: "No pinned messages",
+                },
+                |_| {},
+                |ui| {
                     let area = ui.available_rect_before_wrap();
                     let key_scrolled = ui::keyboard_scroll_in(ui, area, area.height());
                     egui::ScrollArea::vertical()
@@ -118,15 +94,17 @@ impl App {
                                 ui.add_space(4.0);
                             }
                         });
-                });
+                },
+            );
             self.state.presence = presence;
             self.state.reactor_names = reactor_names;
-        }
-        if close {
+            outcome
+        };
+        if outcome.close {
             self.state.hide_pinned();
             return;
         }
-        if retry {
+        if outcome.retry {
             self.handle_action(Action::LoadPinned { channel_id });
             return;
         }

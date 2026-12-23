@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::user_picker::{UserRowOptions, user_row};
 use crate::ui::TestContextExt;
 
 fn user(id: &str, username: &str, first: &str, last: &str) -> MentionUser {
@@ -37,32 +38,32 @@ fn collect_labels(shape: &egui::epaint::Shape, labels: &mut Vec<String>) {
 #[test]
 fn selection_toggles_multiple_users_and_removes_them() {
     let mut modal = AddMembersModal::new("channel-1".to_owned());
-    modal.search.loading = false;
+    modal.picker.search.loading = false;
     let alice = user("u1", "alice", "Alice", "Example");
     let bob = user("u2", "bob", "Bob", "Example");
-    assert!(!modal.can_submit());
-    modal.toggle_selection(&alice);
-    modal.toggle_selection(&bob);
-    assert!(modal.is_selected("u1"));
-    assert!(modal.is_selected("u2"));
-    assert!(modal.can_submit());
-    modal.toggle_selection(&alice);
-    assert!(!modal.is_selected("u1"));
-    assert!(modal.is_selected("u2"));
-    modal.remove_selected("u2");
-    assert!(!modal.can_submit());
+    assert!(modal.picker.selected.is_empty());
+    modal.picker.toggle(&alice);
+    modal.picker.toggle(&bob);
+    assert!(modal.picker.is_selected("u1"));
+    assert!(modal.picker.is_selected("u2"));
+    assert!(!modal.picker.selected.is_empty());
+    modal.picker.toggle(&alice);
+    assert!(!modal.picker.is_selected("u1"));
+    assert!(modal.picker.is_selected("u2"));
+    modal.picker.remove("u2");
+    assert!(modal.picker.selected.is_empty());
 }
 
 #[test]
 fn modal_renders_users_and_submits_selected_with_enter() {
     let ctx = egui::Context::default();
     let mut modal = AddMembersModal::new("channel-1".to_owned());
-    modal.search.loading = false;
-    modal.search.users = vec![
+    modal.picker.search.loading = false;
+    modal.picker.search.users = vec![
         user("u1", "alice", "Alice", "Example"),
         user("u2", "bob", "Bob", "Example"),
     ];
-    modal.selected = vec![user("u1", "alice", "Alice", "Example")];
+    modal.picker.selected = vec![user("u1", "alice", "Alice", "Example")];
     let member_ids = HashSet::from(["u2".to_owned()]);
     let mut images = ImageCache::default();
     let mut presence = PresenceState::default();
@@ -74,7 +75,7 @@ fn modal_renders_users_and_submits_selected_with_enter() {
             &mut images,
             &mut presence,
             false,
-            ModalKeys {
+            UserPickerKeys {
                 escape: false,
                 enter: false,
             },
@@ -88,7 +89,7 @@ fn modal_renders_users_and_submits_selected_with_enter() {
             &mut images,
             &mut presence,
             false,
-            ModalKeys {
+            UserPickerKeys {
                 escape: false,
                 enter: false,
             },
@@ -126,7 +127,7 @@ fn modal_renders_users_and_submits_selected_with_enter() {
             &mut images,
             &mut presence,
             false,
-            ModalKeys {
+            UserPickerKeys {
                 escape: false,
                 enter: true,
             },
@@ -168,14 +169,19 @@ fn click_row(already_member: bool) -> bool {
         let mut presence = PresenceState::default();
         let _ = ctx.run_test_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let response = add_user_row(
+                let response = user_row(
                     ui,
                     &user,
-                    false,
-                    already_member,
+                    UserRowOptions {
+                        selected: false,
+                        disabled: already_member,
+                        checkbox: true,
+                        scroll_to: false,
+                        disabled_label: already_member.then_some("Already in channel"),
+                        load_images: false,
+                    },
                     &mut images,
                     &mut presence,
-                    false,
                 );
                 if response.clicked() {
                     clicked.set(true);

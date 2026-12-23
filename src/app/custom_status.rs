@@ -153,17 +153,15 @@ impl App {
         let updating = self.state.own_status.updating;
         let width = (ctx.content_rect().width() - 48.0).clamp(320.0, 480.0);
         let mut action = None;
-        let mut close = false;
         let mut images = std::mem::take(&mut self.images);
         let mut textures = std::mem::take(&mut self.emoji_textures);
         let custom = &self.state.custom_emoji;
-        let modal_response =
-            egui::Modal::new(egui::Id::unique("custom-status-modal")).show(ctx, |ui| {
-                ui.set_min_width(width);
-                ui.set_max_width(width);
-                if ui::modal_header(ui, "Set custom status") {
-                    close = true;
-                }
+        let modal_response = ui::show_modal(
+            ctx,
+            "custom-status-modal",
+            "Set custom status",
+            width,
+            |ui| {
                 let max_height = (ctx.content_rect().height() - 96.0).max(120.0);
                 egui::ScrollArea::vertical()
                     .id_salt("custom-status-modal-scroll")
@@ -371,7 +369,8 @@ impl App {
                             }
                         });
                     });
-            });
+            },
+        );
         self.images = images;
         self.emoji_textures = textures;
         if let Some(action) = action {
@@ -390,7 +389,7 @@ impl App {
             self.overlays.custom_status = Some(modal);
             return;
         }
-        if close || modal_response.should_close() {
+        if modal_response.header_closed || modal_response.dismissed {
             return;
         }
         self.overlays.custom_status = Some(modal);

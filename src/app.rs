@@ -35,6 +35,7 @@ mod spellcheck;
 mod status;
 mod trusted_certificate;
 mod user_directory;
+mod user_picker;
 
 use chat::ThreadMenu;
 use chrome::{apply_font_size, apply_theme, install_navigation_fonts, install_ui_icon_font};

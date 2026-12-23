@@ -324,19 +324,14 @@ impl ApiClient {
         checked(response).await
     }
 
-    async fn request_json<F, T>(&self, build: F, retry: bool) -> Result<T, ApiError>
+    async fn with_retry<T, F, Fut>(&self, retry: bool, mut operation: F) -> Result<T, ApiError>
     where
-        F: Fn(&Self) -> Result<reqwest::RequestBuilder, ApiError>,
-        T: for<'de> Deserialize<'de>,
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T, ApiError>>,
     {
         let mut attempt = 0;
         loop {
-            let result: Result<T, ApiError> = async {
-                let response = self.send_request(&build).await?;
-                decode(response).await
-            }
-            .await;
-            match result {
+            match operation().await {
                 Ok(value) => return Ok(value),
                 Err(error) if retry && error.is_retryable() && attempt < MAX_RETRIES => {
                     attempt += 1;
@@ -345,6 +340,18 @@ impl ApiClient {
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    async fn request_json<F, T>(&self, build: F, retry: bool) -> Result<T, ApiError>
+    where
+        F: Fn(&Self) -> Result<reqwest::RequestBuilder, ApiError>,
+        T: for<'de> Deserialize<'de>,
+    {
+        self.with_retry(retry, || async {
+            let response = self.send_request(&build).await?;
+            decode(response).await
+        })
+        .await
     }
 
     pub fn user_id(&self) -> Option<&str> {
