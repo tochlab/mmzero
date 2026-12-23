@@ -481,12 +481,9 @@ impl AppState {
                         for post in &self.thread.thread_posts {
                             self.posts.counted_replies.remember(post.id.as_str());
                         }
-                        let latest_reply = self
-                            .thread
-                            .thread_posts
-                            .last()
-                            .map(|post| post.create_at)
-                            .unwrap_or(0);
+                        let latest_post = self.thread.thread_posts.last().cloned();
+                        let latest_reply =
+                            latest_post.as_ref().map(|post| post.create_at).unwrap_or(0);
                         self.thread.thread_last_reply_at =
                             self.thread.thread_last_reply_at.max(latest_reply);
                         if latest_reply > 0
@@ -497,6 +494,14 @@ impl AppState {
                                 .find(|thread| thread.id == root_id)
                         {
                             thread.last_reply_at = thread.last_reply_at.max(latest_reply);
+                            if let Some(post) = latest_post
+                                && thread
+                                    .last_reply
+                                    .as_ref()
+                                    .is_none_or(|reply| post.create_at >= reply.create_at)
+                            {
+                                thread.last_reply = Some(post);
+                            }
                         }
                         self.thread.can_load_older_thread = page.has_older;
                         self.thread.thread_viewing_latest = true;
@@ -943,8 +948,35 @@ impl AppState {
                 match result {
                     Ok(response) => {
                         let page_len = response.threads.len();
+                        let previous_replies = self
+                            .threads
+                            .threads
+                            .iter()
+                            .filter_map(|thread| {
+                                thread.last_reply.as_ref().map(|reply| {
+                                    (thread.id.clone(), (thread.last_reply_at, reply.clone()))
+                                })
+                            })
+                            .collect::<HashMap<_, _>>();
                         let mut incoming = response.threads;
 
+                        for thread in &mut incoming {
+                            let Some((known_at, known_reply)) = previous_replies.get(&thread.id)
+                            else {
+                                continue;
+                            };
+                            if *known_at < thread.last_reply_at {
+                                continue;
+                            }
+
+                            let keep_known = *known_at > thread.last_reply_at
+                                || (*known_at == thread.last_reply_at
+                                    && thread.last_reply.is_none());
+                            if keep_known {
+                                thread.last_reply_at = thread.last_reply_at.max(*known_at);
+                                thread.last_reply = Some(known_reply.clone());
+                            }
+                        }
                         for thread in &mut incoming {
                             if let Some(read_at) = self.threads.thread_last_read_at.get(&thread.id)
                                 && *read_at >= thread.last_reply_at

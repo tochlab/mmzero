@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::mattermost::{ApiClient, ApiError, Post, Reaction, THREADS_PAGE_SIZE, UserThread};
@@ -1070,9 +1071,31 @@ impl App {
         let Some((generation, page)) = self.state.begin_threads_load(reset) else {
             return;
         };
+        let known_replies = self
+            .state
+            .threads
+            .threads
+            .iter()
+            .filter_map(|thread| {
+                thread
+                    .last_reply
+                    .as_ref()
+                    .map(|_| (thread.id.clone(), thread.last_reply_at))
+            })
+            .collect::<HashMap<_, _>>();
         let events = self.sender();
         self.spawn_task(TaskKind::Threads, async move {
-            let result = api.user_threads(&team_id, THREADS_PAGE_SIZE, page).await;
+            let result = if known_replies.is_empty() {
+                api.user_threads(&team_id, THREADS_PAGE_SIZE, page).await
+            } else {
+                api.user_threads_with_known_replies(
+                    &team_id,
+                    THREADS_PAGE_SIZE,
+                    page,
+                    &known_replies,
+                )
+                .await
+            };
             events.send(UiEvent::ThreadsLoaded {
                 generation,
                 reset,

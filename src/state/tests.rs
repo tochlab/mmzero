@@ -2657,11 +2657,25 @@ fn realtime_and_own_thread_replies_update_followed_thread_timestamp_without_movi
     dm_reply.channel_id = "dm".to_owned().into();
     state.apply_realtime_post(dm_reply, false);
     assert_eq!(state.threads.threads[1].last_reply_at, 120);
+    assert_eq!(
+        state.threads.threads[1]
+            .last_reply
+            .as_ref()
+            .map(|reply| reply.id.as_str()),
+        Some("r1")
+    );
     assert_eq!(state.direct_channels[0].root_activity_timestamp(), 5);
 
     let own_reply = reply("r2", "t1", 150);
     state.apply_own_post(own_reply);
     assert_eq!(state.threads.threads[0].last_reply_at, 150);
+    assert_eq!(
+        state.threads.threads[0]
+            .last_reply
+            .as_ref()
+            .map(|reply| reply.id.as_str()),
+        Some("r2")
+    );
     assert_eq!(
         state
             .channels
@@ -2688,6 +2702,89 @@ fn thread_loaded_updates_followed_thread_last_reply_at() {
     });
     assert_eq!(state.threads.threads[0].last_reply_at, 95);
     assert_eq!(state.thread.thread_last_reply_at, 95);
+    assert_eq!(
+        state.threads.threads[0]
+            .last_reply
+            .as_ref()
+            .map(|reply| reply.id.as_str()),
+        Some("r")
+    );
+}
+#[test]
+fn threads_reload_preserves_cached_last_reply_and_accepts_newer_reply() {
+    let mut state = state_with_channels();
+    let mut thread = user_thread("t1", "a", 20);
+    thread.last_reply = Some(reply("r1", "t1", 20));
+    state.threads.threads = vec![thread];
+
+    let (generation, page) = state.begin_threads_load(true).unwrap();
+    state.apply_event(UiEvent::ThreadsLoaded {
+        generation,
+        reset: true,
+        page,
+        result: Ok(ThreadsPage {
+            threads: vec![user_thread("t1", "a", 20)],
+            total: 1,
+        }),
+    });
+    assert_eq!(
+        state.threads.threads[0]
+            .last_reply
+            .as_ref()
+            .map(|reply| reply.id.as_str()),
+        Some("r1")
+    );
+
+    let mut incoming = user_thread("t1", "a", 30);
+    incoming.last_reply = Some(reply("r2", "t1", 30));
+    let (generation, page) = state.begin_threads_load(true).unwrap();
+    state.apply_event(UiEvent::ThreadsLoaded {
+        generation,
+        reset: true,
+        page,
+        result: Ok(ThreadsPage {
+            threads: vec![incoming],
+            total: 1,
+        }),
+    });
+    assert_eq!(
+        state.threads.threads[0]
+            .last_reply
+            .as_ref()
+            .map(|reply| reply.id.as_str()),
+        Some("r2")
+    );
+}
+#[test]
+fn editing_the_latest_reply_updates_the_thread_preview() {
+    let mut state = state_with_channels();
+    let mut thread = user_thread("t1", "a", 10);
+    thread.last_reply = Some(reply("r1", "t1", 10));
+    state.threads.threads = vec![thread];
+    let mut edited = reply("r1", "t1", 10);
+    edited.message = "edited reply".to_owned().into();
+    edited.edit_at = 20;
+
+    state.apply_post_edit(&edited);
+
+    assert_eq!(
+        state.threads.threads[0]
+            .last_reply
+            .as_ref()
+            .map(|reply| reply.message.as_str()),
+        Some("edited reply")
+    );
+}
+#[test]
+fn deleting_the_latest_reply_clears_the_thread_preview() {
+    let mut state = state_with_channels();
+    let mut thread = user_thread("t1", "a", 10);
+    thread.last_reply = Some(reply("r1", "t1", 10));
+    state.threads.threads = vec![thread];
+
+    state.remove_post("r1", Some("t1"));
+
+    assert!(state.threads.threads[0].last_reply.is_none());
 }
 #[test]
 fn loaded_history_supplies_official_recent_activity_correction_including_system_posts() {
@@ -2963,6 +3060,7 @@ fn user_thread(id: &str, channel_id: &str, last_reply_at: i64) -> UserThread {
         unread_replies: 2,
         unread_mentions: 0,
         post: post(id, channel_id, last_reply_at - 1),
+        last_reply: None,
     }
 }
 #[test]
@@ -4597,6 +4695,7 @@ fn realtime_reply_updates_every_root_copy() {
         last_viewed_at: 0,
         unread_replies: 0,
         unread_mentions: 0,
+        last_reply: None,
         post: root,
     }];
     state.apply_realtime_post(reply("r", "root", 2), false);

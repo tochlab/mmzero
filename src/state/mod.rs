@@ -576,6 +576,11 @@ impl AppState {
             last_viewed_at: 0,
             unread_replies: 0,
             unread_mentions: 0,
+            last_reply: if self.thread.selected_thread.as_deref() == Some(thread_id) {
+                self.thread.thread_posts.last().cloned()
+            } else {
+                None
+            },
             post,
         })
     }

@@ -51,7 +51,55 @@ struct ConversationRow {
     custom_status: Option<CustomStatusDisplay>,
     muted: bool,
     selected: bool,
+    unread: bool,
     target: ConversationTarget,
+}
+
+impl ConversationRow {
+    fn is_channel(&self) -> bool {
+        matches!(self.target, ConversationTarget::Channel { .. })
+    }
+
+    fn is_direct_channel(&self) -> bool {
+        matches!(self.target, ConversationTarget::Channel { direct: true })
+    }
+
+    fn matches_filter(&self, filter: NavigationFilter, favorites: &HashSet<String>) -> bool {
+        match filter {
+            NavigationFilter::All => self.is_channel(),
+            NavigationFilter::Favorites => self.is_channel() && favorites.contains(&self.id),
+            NavigationFilter::Channels => {
+                matches!(self.target, ConversationTarget::Channel { direct: false })
+            }
+            NavigationFilter::Direct => self.is_direct_channel(),
+            NavigationFilter::Threads => matches!(self.target, ConversationTarget::Thread),
+        }
+    }
+
+    fn matches_unread_filter(&self, unread_only: bool) -> bool {
+        !unread_only || self.unread
+    }
+
+    fn matches_search(&self, needle: &str) -> bool {
+        self.title.to_lowercase().contains(needle)
+            || self.subtitle.plain().to_lowercase().contains(needle)
+    }
+
+    fn shows_custom_status(&self, filter: NavigationFilter) -> bool {
+        filter == NavigationFilter::Direct && self.is_direct_channel()
+    }
+
+    fn menu_target(&self) -> ConversationMenuTarget {
+        match self.target {
+            ConversationTarget::Channel { direct } => ConversationMenuTarget::Channel {
+                channel_id: self.id.clone(),
+                direct,
+            },
+            ConversationTarget::Thread => ConversationMenuTarget::Thread {
+                thread_id: self.id.clone(),
+            },
+        }
+    }
 }
 
 pub(super) struct ConversationMenu {
@@ -116,6 +164,17 @@ struct ConversationSubtitle {
 }
 
 impl ConversationSubtitle {
+    fn message(text: String) -> Self {
+        Self {
+            author: String::new(),
+            text,
+        }
+    }
+
+    fn author_message(author: String, text: String) -> Self {
+        Self { author, text }
+    }
+
     fn is_empty(&self) -> bool {
         self.author.is_empty() && self.text.is_empty()
     }
@@ -186,10 +245,10 @@ fn conversation_title(
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConversationTarget {
     Channel { direct: bool },
-    Thread(String),
+    Thread,
 }
 
 #[derive(Debug, Default)]
@@ -408,32 +467,12 @@ impl App {
                 ui.separator();
 
                 rows.retain(|row| {
-                    if !row_matches_filter(row, filter, &self.state.favorites.channels) {
-                        return false;
-                    }
-                    if !self.settings.unread_only {
-                        return true;
-                    }
-                    let channel_unread = match &row.target {
-                        ConversationTarget::Channel { .. } => self.state.unread_for(&row.id),
-                        ConversationTarget::Thread(_) => None,
-                    };
-                    let thread_unread = matches!(row.target, ConversationTarget::Thread(_))
-                        && self
-                            .state
-                            .threads
-                            .threads
-                            .iter()
-                            .find(|thread| thread.id == row.id)
-                            .is_some_and(|thread| self.state.is_thread_unread_visible(thread));
-                    unread_filter_matches(row, channel_unread, thread_unread)
+                    row_matches_filter(row, filter, &self.state.favorites.channels)
+                        && row.matches_unread_filter(self.settings.unread_only)
                 });
                 let needle = self.navigation_search.trim().to_lowercase();
                 if !needle.is_empty() {
-                    rows.retain(|row| {
-                        row.title.to_lowercase().contains(&needle)
-                            || row.subtitle.plain().to_lowercase().contains(&needle)
-                    });
+                    rows.retain(|row| row.matches_search(&needle));
                 }
 
                 let area = ui.available_rect_before_wrap();
@@ -481,16 +520,17 @@ impl App {
                                 .highlighted_conversation
                                 .as_deref()
                                 .is_some_and(|id| id == row.id);
+                            let show_custom_status = row.shows_custom_status(filter);
                             let response = conversation_button(
                                 ui,
                                 row,
                                 cursor,
                                 &mut images,
                                 &mut presence,
-                                filter == NavigationFilter::Direct,
+                                show_custom_status,
                                 load_images,
                             );
-                            if filter == NavigationFilter::Direct
+                            if show_custom_status
                                 && let Some(user_id) = row.avatar_user_id.as_deref()
                                 && ui.clip_rect().intersects(response.rect)
                             {
@@ -504,20 +544,7 @@ impl App {
                                 && response.rect.contains(pos)
                                 && ui.clip_rect().contains(pos)
                             {
-                                let target = match &row.target {
-                                    ConversationTarget::Channel { direct } => {
-                                        ConversationMenuTarget::Channel {
-                                            channel_id: row.id.clone(),
-                                            direct: *direct,
-                                        }
-                                    }
-                                    ConversationTarget::Thread(thread_id) => {
-                                        ConversationMenuTarget::Thread {
-                                            thread_id: thread_id.clone(),
-                                        }
-                                    }
-                                };
-                                menu_request = Some((target, pos));
+                                menu_request = Some((row.menu_target(), pos));
                             }
                             if response.clicked() && !row.selected && !menu_open {
                                 clicked_row = Some(index);
@@ -527,17 +554,17 @@ impl App {
                         if let Some(index) = row_to_open.filter(|index| !rows[*index].selected) {
                             let row = &rows[index];
                             self.highlighted_conversation = Some(row.id.clone());
-                            match &row.target {
+                            match row.target {
                                 ConversationTarget::Channel { .. } => {
                                     channel_to_load = Some(row.id.clone());
                                 }
-                                ConversationTarget::Thread(thread_id) => {
+                                ConversationTarget::Thread => {
                                     thread_to_open = self
                                         .state
                                         .threads
                                         .threads
                                         .iter()
-                                        .find(|thread| thread.id == *thread_id)
+                                        .find(|thread| thread.id == row.id)
                                         .cloned();
                                 }
                             }
@@ -838,91 +865,103 @@ fn build_conversation_rows(
     let mut rows = state
         .channels
         .iter()
-        .map(|channel| (channel, false))
-        .chain(state.direct_channels.iter().map(|channel| (channel, true)))
-        .map(|(channel, direct)| {
-            let title = state.channel_label(&channel.id).to_owned();
-            let preview = previews.get(&channel.id);
-            let subtitle = preview
-                .map(|preview| {
-                    let author = if preview.user_id == state.current_user_id().unwrap_or("") {
-                        "You".to_owned()
-                    } else {
-                        preview.username.clone()
-                    };
-                    ConversationSubtitle {
-                        author,
-                        text: message_preview(&preview.message),
-                    }
-                })
-                .filter(|subtitle| !subtitle.is_empty())
-                .unwrap_or_else(|| ConversationSubtitle {
-                    text: match channel.channel_type.as_str() {
-                        "D" => "Direct message".to_owned(),
-                        "G" => "Group chat".to_owned(),
-                        _ => "Channel".to_owned(),
-                    },
-                    ..ConversationSubtitle::default()
-                });
-            let avatar_user_id = direct_avatar_user_id(channel, state.current_user_id());
-            let custom_status = avatar_user_id
-                .as_deref()
-                .and_then(|user_id| state.custom_statuses.get(user_id))
-                .and_then(|custom| CustomStatusDisplay::new(custom, &state.custom_emoji));
-            ConversationRow {
-                id: channel.id.clone(),
-                avatar: crate::avatar::text(&title),
-                avatar_user_id,
-                title,
-                subtitle,
-                timestamp: channel.root_activity_timestamp(),
-                badge: state
-                    .unread_for(&channel.id)
-                    .and_then(|unread| unread_badge(unread, channel.channel_type == "D")),
-                custom_status,
-                muted: state.is_channel_muted(&channel.id),
-                selected: state.thread.selected_thread.is_none()
-                    && state.selected_channel.as_deref() == Some(channel.id.as_str()),
-                target: ConversationTarget::Channel { direct },
-            }
-        })
+        .map(|channel| channel_row(state, previews, channel, false))
+        .chain(
+            state
+                .direct_channels
+                .iter()
+                .map(|channel| channel_row(state, previews, channel, true)),
+        )
         .collect::<Vec<_>>();
+    rows.extend(
+        state
+            .threads
+            .threads
+            .iter()
+            .map(|thread| thread_row(state, thread)),
+    );
+    sort_conversation_rows(&mut rows, unread_on_top);
+    rows
+}
 
-    rows.extend(state.threads.threads.iter().map(|thread| {
-        let channel = state.channel_label(&thread.post.channel_id);
+fn channel_row(
+    state: &crate::state::AppState,
+    previews: &crate::preview::PreviewCache,
+    channel: &crate::mattermost::Channel,
+    direct: bool,
+) -> ConversationRow {
+    let title = channel_title(state, &channel.id);
+    let subtitle = previews
+        .get(&channel.id)
+        .map(|preview| {
+            ConversationSubtitle::author_message(
+                author_label(state, &preview.user_id, &preview.username),
+                message_preview(&preview.message),
+            )
+        })
+        .filter(|subtitle| !subtitle.is_empty())
+        .unwrap_or_else(|| {
+            ConversationSubtitle::message(
+                match channel.channel_type.as_str() {
+                    "D" => "Direct message",
+                    "G" => "Group chat",
+                    _ => "Channel",
+                }
+                .to_owned(),
+            )
+        });
+    let avatar_user_id = direct_avatar_user_id(channel, state.current_user_id());
+    let custom_status = avatar_user_id
+        .as_deref()
+        .and_then(|user_id| state.custom_statuses.get(user_id))
+        .and_then(|custom| CustomStatusDisplay::new(custom, &state.custom_emoji));
+    let unread = state.unread_for(&channel.id);
+    ConversationRow {
+        id: channel.id.clone(),
+        avatar: crate::avatar::text(&title),
+        avatar_user_id,
+        title,
+        subtitle,
+        timestamp: channel.root_activity_timestamp(),
+        badge: unread.and_then(|unread| unread_badge(unread, channel.channel_type == "D")),
+        custom_status,
+        muted: state.is_channel_muted(&channel.id),
+        selected: state.thread.selected_thread.is_none()
+            && state.selected_channel.as_deref() == Some(channel.id.as_str()),
+        unread: unread.is_some_and(ChannelUnread::is_unread),
+        target: ConversationTarget::Channel { direct },
+    }
+}
 
-        let prompt = message_preview(preview::summary(&thread.post));
-        let title = if prompt.is_empty() {
-            if channel.is_empty() {
-                "Untitled".to_owned()
-            } else {
-                channel.to_owned()
-            }
-        } else {
-            prompt
-        };
-        let subtitle = ConversationSubtitle {
-            author: thread.post.username.to_string(),
-            text: String::new(),
-        };
-        ConversationRow {
-            id: thread.id.clone(),
-            avatar: crate::avatar::text(&thread.post.username),
-            avatar_user_id: None,
-            title,
-            subtitle,
-            timestamp: thread.last_reply_at.max(thread.post.create_at),
-            badge: thread_badge(
-                thread,
-                state.is_thread_unread_visible(thread),
-                state.is_one_to_one_channel(&thread.post.channel_id),
-            ),
-            custom_status: None,
-            muted: false,
-            selected: state.thread.selected_thread.as_deref() == Some(thread.id.as_str()),
-            target: ConversationTarget::Thread(thread.id.clone()),
-        }
-    }));
+fn thread_row(state: &crate::state::AppState, thread: &UserThread) -> ConversationRow {
+    let title = channel_title(state, &thread.post.channel_id);
+    let reply = thread.last_reply.as_ref().unwrap_or(&thread.post);
+    let subtitle = ConversationSubtitle::author_message(
+        author_label(state, &reply.user_id, &reply.username),
+        message_preview(preview::summary(reply)),
+    );
+    let unread = state.is_thread_unread_visible(thread);
+    ConversationRow {
+        id: thread.id.clone(),
+        avatar: crate::avatar::text(&title),
+        avatar_user_id: None,
+        title,
+        subtitle,
+        timestamp: thread.last_reply_at.max(thread.post.create_at),
+        badge: unread_badge_parts(
+            thread.unread_mentions,
+            unread,
+            state.is_one_to_one_channel(&thread.post.channel_id),
+        ),
+        custom_status: None,
+        muted: false,
+        selected: state.thread.selected_thread.as_deref() == Some(thread.id.as_str()),
+        unread,
+        target: ConversationTarget::Thread,
+    }
+}
+
+fn sort_conversation_rows(rows: &mut [ConversationRow], unread_on_top: bool) {
     if unread_on_top {
         rows.sort_by_cached_key(|row| {
             (
@@ -934,7 +973,26 @@ fn build_conversation_rows(
     } else {
         rows.sort_by_cached_key(|row| (std::cmp::Reverse(row.timestamp), row.title.to_lowercase()));
     }
-    rows
+}
+
+fn channel_title(state: &crate::state::AppState, channel_id: &str) -> String {
+    let label = state.channel_label(channel_id);
+    if label.is_empty() {
+        "Untitled".to_owned()
+    } else {
+        label.to_owned()
+    }
+}
+
+fn author_label(state: &crate::state::AppState, user_id: &str, username: &str) -> String {
+    if state
+        .current_user_id()
+        .is_some_and(|current_user_id| user_id == current_user_id)
+    {
+        "You".to_owned()
+    } else {
+        username.to_owned()
+    }
 }
 
 fn create_chat_menu(ctx: &egui::Context, menu: &mut NavigationMenu) -> CreateMenuResult {
@@ -1223,35 +1281,12 @@ fn paint_unread_filter_icon(
     }
 }
 
-fn unread_filter_matches(
-    row: &ConversationRow,
-    channel_unread: Option<ChannelUnread>,
-    thread_unread: bool,
-) -> bool {
-    match row.target {
-        ConversationTarget::Channel { .. } => channel_unread.is_some_and(ChannelUnread::is_unread),
-        ConversationTarget::Thread(_) => thread_unread,
-    }
-}
-
 fn row_matches_filter(
     row: &ConversationRow,
     filter: NavigationFilter,
     favorites: &HashSet<String>,
 ) -> bool {
-    match filter {
-        NavigationFilter::All => matches!(row.target, ConversationTarget::Channel { .. }),
-        NavigationFilter::Favorites => {
-            matches!(row.target, ConversationTarget::Channel { .. }) && favorites.contains(&row.id)
-        }
-        NavigationFilter::Channels => {
-            matches!(row.target, ConversationTarget::Channel { direct: false })
-        }
-        NavigationFilter::Direct => {
-            matches!(row.target, ConversationTarget::Channel { direct: true })
-        }
-        NavigationFilter::Threads => matches!(row.target, ConversationTarget::Thread(_)),
-    }
+    row.matches_filter(filter, favorites)
 }
 
 fn cursor_index(highlighted: &Option<String>, rows: &[ConversationRow]) -> Option<usize> {
@@ -1353,10 +1388,6 @@ fn unread_badge_color(visuals: &egui::Visuals, personal: bool) -> egui::Color32 
     } else {
         egui::Color32::from_rgb(22, 130, 62)
     }
-}
-
-fn thread_badge(thread: &UserThread, unread: bool, personal: bool) -> Option<ConversationBadge> {
-    unread_badge_parts(thread.unread_mentions, unread, personal)
 }
 
 fn message_preview(message: &str) -> String {

@@ -172,6 +172,9 @@ impl AppState {
             (self.notification_prefs.enabled && !edited && !is_own && !post.is_system_post())
                 .then(|| self.build_notification_candidate(&post, is_root));
 
+        if !edited && !is_root {
+            self.note_thread_reply_activity(&root_id, &post);
+        }
         if edited {
             self.apply_post_edit(&post);
         } else if active_channel {
@@ -184,9 +187,6 @@ impl AppState {
             } else if self.posts.latest_loaded {
                 self.insert_root_post(post);
             }
-        }
-        if !edited && !is_root {
-            self.note_thread_reply_activity(&root_id, create_at);
         }
         let is_new_post = if edited {
             false
@@ -264,6 +264,7 @@ impl AppState {
         };
         self.threads.followed_threads.insert(thread_id);
         if !is_root {
+            self.note_thread_reply_activity(&root_id, &post);
             if self.selected_channel.as_deref() == Some(channel_id.as_str())
                 && self.thread.selected_thread.as_deref() == Some(root_id.as_str())
             {
@@ -271,7 +272,6 @@ impl AppState {
             } else {
                 self.add_reply_to_root(post.id.as_str(), &root_id);
             }
-            self.note_thread_reply_activity(&root_id, create_at);
         } else if self.selected_channel.as_deref() == Some(channel_id.as_str())
             && self.posts.latest_loaded
         {
@@ -281,7 +281,8 @@ impl AppState {
         self.note_channel_activity(&channel_id, create_at, is_root);
     }
 
-    fn note_thread_reply_activity(&mut self, root_id: &str, create_at: i64) {
+    fn note_thread_reply_activity(&mut self, root_id: &str, post: &Post) {
+        let create_at = post.create_at;
         if self.thread.selected_thread.as_deref() == Some(root_id) {
             self.thread.thread_last_reply_at = self.thread.thread_last_reply_at.max(create_at);
         }
@@ -292,6 +293,13 @@ impl AppState {
             .find(|thread| thread.id == root_id)
         {
             thread.last_reply_at = thread.last_reply_at.max(create_at);
+            if thread
+                .last_reply
+                .as_ref()
+                .is_none_or(|reply| post.create_at >= reply.create_at)
+            {
+                thread.last_reply = Some(post.clone());
+            }
         }
     }
 
@@ -378,6 +386,15 @@ impl AppState {
         {
             apply(&mut thread.post);
         }
+        for thread in &mut self.threads.threads {
+            if let Some(reply) = thread
+                .last_reply
+                .as_mut()
+                .filter(|reply| reply.id == post_id)
+            {
+                apply(reply);
+            }
+        }
     }
 
     pub(crate) fn any_post_copy(&self, post_id: &str, predicate: impl Fn(&Post) -> bool) -> bool {
@@ -410,6 +427,13 @@ impl AppState {
                 .iter()
                 .filter(|thread| thread.post.id == post_id)
                 .any(|thread| predicate(&thread.post))
+            || self.threads.threads.iter().any(|thread| {
+                thread
+                    .last_reply
+                    .as_ref()
+                    .filter(|reply| reply.id == post_id)
+                    .is_some_and(&predicate)
+            })
     }
 
     pub(crate) fn post_copy(&self, post_id: &str) -> Option<&Post> {
@@ -431,6 +455,14 @@ impl AppState {
                     .iter()
                     .find(|thread| thread.post.id == post_id)
                     .map(|thread| &thread.post)
+            })
+            .or_else(|| {
+                self.threads.threads.iter().find_map(|thread| {
+                    thread
+                        .last_reply
+                        .as_ref()
+                        .filter(|reply| reply.id == post_id)
+                })
             })
     }
 
@@ -488,6 +520,15 @@ impl AppState {
         self.posts.posts.retain(|post| post.id != post_id);
         self.thread.thread_posts.retain(|post| post.id != post_id);
         self.pinned.posts.retain(|post| post.id != post_id);
+        for thread in &mut self.threads.threads {
+            if thread
+                .last_reply
+                .as_ref()
+                .is_some_and(|reply| reply.id == post_id)
+            {
+                thread.last_reply = None;
+            }
+        }
 
         let removed_thread = self
             .threads

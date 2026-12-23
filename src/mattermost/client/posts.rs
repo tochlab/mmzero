@@ -190,6 +190,21 @@ impl ApiClient {
         let posts = self.hydrate_posts(posts.ordered_posts()).await?;
         Ok(thread_page(posts, post_id))
     }
+    pub async fn latest_thread_reply(&self, root_id: &str) -> Result<Option<Post>, ApiError> {
+        let query = thread_query(2);
+        let query = query
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect::<Vec<_>>();
+        let posts: PostList = self
+            .get_json(&format!("posts/{}/thread", path_segment(root_id)), &query)
+            .await?;
+        Ok(posts
+            .ordered_posts()
+            .into_iter()
+            .filter(|post| post.root_id == root_id)
+            .max_by_key(|post| post.create_at))
+    }
     pub async fn older_thread_posts(
         &self,
         root_id: &str,
@@ -248,11 +263,14 @@ impl ApiClient {
     }
 
     async fn hydrate_posts(&self, mut posts: Vec<Post>) -> Result<Vec<Post>, ApiError> {
-        self.prepare_posts(posts.iter_mut()).await?;
-        self.hydrate_attachments(&mut posts).await?;
+        self.hydrate_posts_in_order(&mut posts).await?;
 
         posts.reverse();
         Ok(posts)
+    }
+    pub(super) async fn hydrate_posts_in_order(&self, posts: &mut [Post]) -> Result<(), ApiError> {
+        self.prepare_posts(posts.iter_mut()).await?;
+        self.hydrate_attachments(posts).await
     }
     async fn hydrate_attachments(&self, posts: &mut [Post]) -> Result<(), ApiError> {
         self.hydrate_missing_files(

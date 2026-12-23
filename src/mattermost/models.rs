@@ -670,6 +670,8 @@ pub struct UserThread {
     #[serde(default, deserialize_with = "deserialize_default_on_null")]
     pub unread_mentions: i64,
     pub post: Post,
+    #[serde(skip)]
+    pub last_reply: Option<Post>,
 }
 
 impl UserThread {

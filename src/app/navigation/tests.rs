@@ -89,7 +89,7 @@ fn conversation_filters_keep_channels_directs_and_threads_separate() {
 
     let mut thread = sample_row();
     thread.id = "thread".to_owned();
-    thread.target = ConversationTarget::Thread("thread".to_owned());
+    thread.target = ConversationTarget::Thread;
     assert!(
         !row_matches_filter(&thread, F::All, &favorites),
         "threads must NOT appear in the \"All\" (All) tab"
@@ -505,56 +505,100 @@ fn sample_row() -> ConversationRow {
         custom_status: None,
         muted: false,
         selected: false,
+        unread: true,
         target: ConversationTarget::Channel { direct: false },
     }
 }
 
 #[test]
 fn the_unread_filter_matches_unread_channels_and_threads() {
-    let row = sample_row();
-    assert!(unread_filter_matches(
-        &row,
-        Some(ChannelUnread {
-            msg_count: 1,
-            ..ChannelUnread::default()
-        }),
-        false
-    ));
-    assert!(unread_filter_matches(
-        &row,
-        Some(ChannelUnread {
+    let mut state = crate::state::AppState::new(String::new(), String::new());
+    state.set_channels(vec![
+        crate::mattermost::Channel {
+            id: "unread".to_owned(),
+            display_name: "Unread".to_owned(),
+            name: "unread".to_owned(),
+            channel_type: "O".to_owned(),
+            ..crate::mattermost::Channel::default()
+        },
+        crate::mattermost::Channel {
+            id: "read".to_owned(),
+            display_name: "Read".to_owned(),
+            name: "read".to_owned(),
+            channel_type: "O".to_owned(),
+            ..crate::mattermost::Channel::default()
+        },
+    ]);
+    state.unread.unread.insert(
+        "unread".to_owned(),
+        ChannelUnread {
             mention_count: 1,
             ..ChannelUnread::default()
-        }),
-        false
-    ));
-    assert!(!unread_filter_matches(
-        &row,
-        Some(ChannelUnread::default()),
-        false
-    ));
-    assert!(!unread_filter_matches(&row, None, false));
-
-    let mut direct = sample_row();
-    direct.target = ConversationTarget::Channel { direct: true };
-    assert!(unread_filter_matches(
-        &direct,
-        Some(ChannelUnread {
-            msg_count: 1,
-            ..ChannelUnread::default()
-        }),
-        false
-    ));
-    assert!(!unread_filter_matches(
-        &direct,
-        Some(ChannelUnread::default()),
-        false
-    ));
-
-    let mut thread = sample_row();
-    thread.target = ConversationTarget::Thread("root".to_owned());
-    assert!(unread_filter_matches(&thread, None, true));
-    assert!(!unread_filter_matches(&thread, None, false));
+        },
+    );
+    state.threads.threads = vec![
+        UserThread {
+            id: "unread-thread".to_owned(),
+            reply_count: 1,
+            last_reply_at: 20,
+            last_viewed_at: 0,
+            unread_replies: 1,
+            unread_mentions: 0,
+            post: crate::mattermost::Post {
+                id: "unread-thread".into(),
+                user_id: "u".into(),
+                channel_id: "unread".into(),
+                message: "root".into(),
+                create_at: 10,
+                edit_at: 0,
+                root_id: "".into(),
+                reply_count: 1,
+                is_pinned: false,
+                file_ids: Vec::new(),
+                metadata: Default::default(),
+                props: Default::default(),
+                post_type: String::new(),
+                username: "Alice".into(),
+            },
+            last_reply: None,
+        },
+        UserThread {
+            id: "read-thread".to_owned(),
+            reply_count: 1,
+            last_reply_at: 20,
+            last_viewed_at: 20,
+            unread_replies: 0,
+            unread_mentions: 0,
+            post: crate::mattermost::Post {
+                id: "read-thread".into(),
+                user_id: "u".into(),
+                channel_id: "read".into(),
+                message: "root".into(),
+                create_at: 10,
+                edit_at: 0,
+                root_id: "".into(),
+                reply_count: 1,
+                is_pinned: false,
+                file_ids: Vec::new(),
+                metadata: Default::default(),
+                props: Default::default(),
+                post_type: String::new(),
+                username: "Alice".into(),
+            },
+            last_reply: None,
+        },
+    ];
+    let rows = build_conversation_rows(&state, &crate::preview::PreviewCache::default(), true);
+    for id in ["unread", "unread-thread"] {
+        let row = rows.iter().find(|row| row.id == id).expect("row");
+        assert!(row.unread, "{id} must match the unread filter");
+        assert!(row.matches_unread_filter(true));
+    }
+    for id in ["read", "read-thread"] {
+        let row = rows.iter().find(|row| row.id == id).expect("row");
+        assert!(!row.unread, "{id} must not match the unread filter");
+        assert!(row.matches_unread_filter(false));
+    }
 }
 
 #[test]
@@ -577,7 +621,7 @@ fn the_favorites_filter_matches_only_favorite_channels() {
 
     let mut thread = sample_row();
     thread.id = "root".to_owned();
-    thread.target = ConversationTarget::Thread("root".to_owned());
+    thread.target = ConversationTarget::Thread;
     assert!(!row_matches_filter(
         &thread,
         F::Favorites,
@@ -1088,6 +1132,7 @@ fn conversation_tabs_sort_chats_by_root_posts_and_threads_by_latest_thread_messa
             post_type: String::new(),
             username: "Alice".into(),
         },
+        last_reply: None,
     };
     state.threads.threads = vec![
         mk_thread("t-old-reply", "ch-root-newer", 50, 200),
@@ -1142,6 +1187,83 @@ fn conversation_tabs_sort_chats_by_root_posts_and_threads_by_latest_thread_messa
             ("t-old-reply", 200),
         ]
     );
+}
+
+#[test]
+fn thread_rows_show_latest_message_author_and_text() {
+    let mut state = crate::state::AppState::new(String::new(), String::new());
+    state.set_channels(vec![crate::mattermost::Channel {
+        id: "channel".to_owned(),
+        display_name: "Channel".to_owned(),
+        name: "channel".to_owned(),
+        channel_type: "O".to_owned(),
+        ..crate::mattermost::Channel::default()
+    }]);
+    let root_post = |id: &str| crate::mattermost::Post {
+        id: id.to_owned().into(),
+        user_id: "alice".into(),
+        channel_id: "channel".into(),
+        message: "root message".into(),
+        create_at: 10,
+        edit_at: 0,
+        root_id: "".into(),
+        reply_count: 1,
+        is_pinned: false,
+        file_ids: Vec::new(),
+        metadata: Default::default(),
+        props: Default::default(),
+        post_type: String::new(),
+        username: "Alice".into(),
+    };
+    let latest_reply = crate::mattermost::Post {
+        id: "reply".into(),
+        user_id: "bob".into(),
+        channel_id: "channel".into(),
+        message: "latest reply".into(),
+        create_at: 20,
+        edit_at: 0,
+        root_id: "with-reply".into(),
+        reply_count: 0,
+        is_pinned: false,
+        file_ids: Vec::new(),
+        metadata: Default::default(),
+        props: Default::default(),
+        post_type: String::new(),
+        username: "Bob".into(),
+    };
+    let thread = |id: &str, last_reply: Option<crate::mattermost::Post>| UserThread {
+        id: id.to_owned(),
+        reply_count: 1,
+        last_reply_at: 20,
+        last_viewed_at: 0,
+        unread_replies: 0,
+        unread_mentions: 0,
+        post: root_post(id),
+        last_reply,
+    };
+    state.threads.threads = vec![
+        thread("with-reply", Some(latest_reply)),
+        thread("without-reply", None),
+    ];
+
+    let previews = crate::preview::PreviewCache::default();
+    let rows = build_conversation_rows(&state, &previews, true);
+    let with_reply = rows
+        .iter()
+        .find(|row| row.id == "with-reply")
+        .expect("thread row");
+    assert_eq!(with_reply.title, "Channel");
+    assert_eq!(with_reply.subtitle.author, "Bob");
+    assert_eq!(with_reply.subtitle.text, "latest reply");
+    assert_eq!(with_reply.avatar, crate::avatar::text("Channel"));
+
+    let without_reply = rows
+        .iter()
+        .find(|row| row.id == "without-reply")
+        .expect("thread row");
+    assert_eq!(without_reply.title, "Channel");
+    assert_eq!(without_reply.subtitle.author, "Alice");
+    assert_eq!(without_reply.subtitle.text, "root message");
 }
 
 #[test]
@@ -1212,6 +1334,7 @@ fn unread_chats_are_listed_first_and_sorted_by_time_within_the_group() {
             post_type: String::new(),
             username: "Alice".into(),
         },
+        last_reply: None,
     };
     state.threads.threads = vec![
         mk_thread("thread-read-newest", 500, 0),
