@@ -66,6 +66,10 @@ pub enum UiEvent {
         result: Result<Vec<CustomEmoji>, ApiError>,
     },
     CustomEmojiAdded(CustomEmoji),
+    CustomEmojiLookupFinished {
+        name: String,
+        result: Result<Option<CustomEmoji>, ApiError>,
+    },
     RecentEmojiLoaded {
         generation: u64,
         result: Result<Vec<RecentEmoji>, ApiError>,
@@ -654,6 +658,19 @@ impl AppState {
             UiEvent::CustomEmojiAdded(emoji) => {
                 self.custom_emoji.add(emoji);
             }
+            UiEvent::CustomEmojiLookupFinished { name, result } => match result {
+                Ok(Some(emoji)) => {
+                    self.custom_emoji.lookup_succeeded(emoji);
+                }
+                Ok(None) => self.custom_emoji.lookup_failed(&name),
+                Err(error) => {
+                    if error.is_unauthorized() {
+                        actions.extend(self.expire_session());
+                    } else {
+                        self.custom_emoji.lookup_failed(&name);
+                    }
+                }
+            },
             UiEvent::RecentEmojiLoaded { generation, result } => match result {
                 Ok(entries) => {
                     self.recent_emoji.loaded(generation, entries);

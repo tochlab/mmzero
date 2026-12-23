@@ -185,6 +185,7 @@ pub(super) enum TaskKind {
     Permalink,
     UnreadWindow,
     CustomEmoji,
+    CustomEmojiLookup,
     CopyImage,
     RecentEmojiLoad,
     RecentEmojiSave,
@@ -244,6 +245,7 @@ impl TaskKind {
             | Self::SendPost
             | Self::Permalink
             | Self::CustomEmoji
+            | Self::CustomEmojiLookup
             | Self::CopyImage
             | Self::RecentEmojiLoad
             | Self::RecentEmojiSave
@@ -657,6 +659,10 @@ impl App {
                     result.is_ok() && *generation == self.state.custom_emoji.load.generation
                 }
                 UiEvent::CustomEmojiAdded(_) => true,
+                UiEvent::CustomEmojiLookupFinished {
+                    result: Ok(Some(_)),
+                    ..
+                } => true,
                 _ => false,
             };
             let recent_emoji_used = match &event {

@@ -69,6 +69,7 @@ fn team_tasks_cover_the_forgotten_thread_follow() {
     assert_eq!(TaskKind::SendPost.scope(), TaskScope::Session);
     assert_eq!(TaskKind::EditPost.scope(), TaskScope::Session);
     assert_eq!(TaskKind::Reaction.scope(), TaskScope::Session);
+    assert_eq!(TaskKind::CustomEmojiLookup.scope(), TaskScope::Session);
     assert_eq!(TaskKind::Realtime.scope(), TaskScope::Session);
 }
 

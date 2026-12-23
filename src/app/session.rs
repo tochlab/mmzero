@@ -874,6 +874,24 @@ impl App {
         });
     }
 
+    pub(super) fn start_custom_emoji_lookups(&mut self) {
+        let names = self.state.custom_emoji.take_lookup_requests();
+        if names.is_empty() {
+            return;
+        }
+        let Some(api) = self.state.api.clone() else {
+            return;
+        };
+        for name in names {
+            let api = api.clone();
+            let events = self.sender();
+            self.spawn_tracked_task(TaskKind::CustomEmojiLookup, async move {
+                let result = api.custom_emoji_by_name(&name).await;
+                events.send(UiEvent::CustomEmojiLookupFinished { name, result });
+            });
+        }
+    }
+
     pub(super) fn load_recent_emoji(&mut self) {
         let Some(api) = self.state.api.clone() else {
             return;

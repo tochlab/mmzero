@@ -365,7 +365,7 @@ fn emoji_image_uri(name: &str, custom: &CustomEmojiState) -> Option<String> {
         return Some(format!("{}{}", emoji::EMOJI_SCHEME, entry.id()));
     }
     custom
-        .get(name)
+        .get_or_request(name)
         .filter(|emoji| is_safe_custom_emoji_id(emoji.id.as_str()))
         .map(|emoji| format!("{}{}", emoji::CUSTOM_EMOJI_SCHEME, emoji.id.as_str()))
 }

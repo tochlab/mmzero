@@ -127,7 +127,7 @@ fn resolve_emoji(
                 entry.id()
             )));
         }
-        if let Some(custom) = custom_emoji.get(name) {
+        if let Some(custom) = custom_emoji.get_or_request(name) {
             return Some(CustomStatusEmoji::Image(format!(
                 "{}{}",
                 emoji::CUSTOM_EMOJI_SCHEME,

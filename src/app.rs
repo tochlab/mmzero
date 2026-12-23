@@ -559,6 +559,7 @@ impl App {
         self.request_visible_custom_statuses();
         self.request_visible_reactor_names();
         self.handle_message_links(&ctx);
+        self.start_custom_emoji_lookups();
     }
 
     pub(crate) fn on_exit(&mut self) {

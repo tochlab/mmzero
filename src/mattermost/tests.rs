@@ -2834,6 +2834,38 @@ mod test_server {
     }
 
     #[tokio::test]
+    async fn custom_emoji_by_name_uses_the_name_route() {
+        let body = serde_json::json!({ "id": "emoji-1", "name": "yadro_fire" });
+        let (base, captured) =
+            serve_capturing([Response::ok(serde_json::to_vec(&body).unwrap())], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        let emoji = client.custom_emoji_by_name("yadro_fire").await.unwrap();
+
+        assert_eq!(emoji.unwrap().id, "emoji-1");
+        let requests = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&requests[0]);
+        assert!(
+            request.starts_with("GET /api/v4/emoji/name/yadro_fire "),
+            "unexpected request: {request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_custom_emoji_by_name_returns_none() {
+        let base = serve([Response::ok(Vec::new()).with_status("404 Not Found")], 1).await;
+        let client = test_client(&base, fast_timeouts());
+
+        assert!(
+            client
+                .custom_emoji_by_name("missing")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn custom_emoji_disabled_on_the_server_is_treated_as_empty() {
         let base = serve(
             [Response::ok(Vec::new()).with_status("501 Not Implemented")],

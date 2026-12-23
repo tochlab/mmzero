@@ -2568,3 +2568,52 @@ fn channel_description_expands_on_click_and_renders_purpose_and_header() {
         "expanded description should show both purpose and header"
     );
 }
+
+#[test]
+fn long_messages_wrap_inside_the_card() {
+    let ctx = egui::Context::default();
+    let mut post = sample_post(0);
+    post.message = format!(
+        "Не удалось получить ATF данные из harts: GitLabError: get_content_of_file req to <unknown> with data None failed: Action CMD IsServiceAllowed: {{\"service_name\":\"ymp-bsp-test-notifier\",\"resource\":{{\"instance\":\"gitlab.tel.yadro.com\",\"method\":\"get_content_of_file\",\"object\":\"soc-bsp-team/harts\"}},\"action\":\"get_content_of_file\",\"context\":\"gitlab\"}} for 'gitlab' is not available (status 403) {}",
+        "x".repeat(500)
+    )
+    .into();
+    let (texts, _, _) = message_frame(&ctx, &post, true, Vec::new());
+    let max_right = texts
+        .iter()
+        .map(|(_, pos, size)| pos.x + size.x)
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_right <= 353.0,
+        "message text must stay inside the card: max right={max_right}, texts={texts:?}"
+    );
+}
+
+
+
+
+
+#[test]
+fn zz_debug_widths() {
+    let ctx = egui::Context::default();
+    crate::app::chrome::install_navigation_fonts(&ctx);
+    crate::app::chrome::install_ui_icon_font(&ctx);
+    let mut markdown = MarkdownCache::default();
+    let custom = CustomEmojiState::default();
+    let p = "message='Unauthorized', url='https://gitlab.tel.yadro.com/api/v4/projects/soc-bsp-t";
+    let p2 = "message='Unauthorized', url='https://gitlab.tel.yadro.com/api/v4/projects/soc-bsp-te";
+    for frame in 0..2 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(3000.0, 200.0))),
+            ..Default::default()
+        };
+        let output = ctx.run_test_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                markdown.render(ui, p, &custom);
+                markdown.render(ui, p2, &custom);
+            });
+        });
+        let texts = rendered_texts(&output);
+        eprintln!("frame {frame} {texts:#?}");
+    }
+}

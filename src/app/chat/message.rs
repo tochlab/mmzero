@@ -2,6 +2,13 @@ use super::*;
 use crate::reactions::{ReactionGroup, ReactionReactor};
 use crate::state::{PresenceState, ReactorNameStatus, ReactorNamesState};
 
+const REACTION_CHIP_HEIGHT: f32 = 26.0;
+const REACTION_CHIP_RADIUS: u8 = 10;
+const REACTION_CHIP_PADDING: f32 = 8.0;
+const REACTION_EMOJI_SIZE: f32 = 18.0;
+const REACTION_EMOJI_GAP: f32 = 5.0;
+const REACTION_ROW_SPACING: f32 = 5.0;
+
 pub(super) fn message_card(
     ui: &mut egui::Ui,
     post: &Post,
@@ -81,125 +88,133 @@ fn message_card_view(
                         presence,
                         load_images,
                     );
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            let author_response = if compact {
-                                ui.add(egui::Label::new(egui::RichText::new(author).strong()))
-                            } else {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(author).strong())
-                                        .sense(egui::Sense::click()),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            };
-                            if !compact && !post.user_id.is_empty() && author_response.clicked() {
-                                profile_request = Some((
-                                    post.user_id.to_string(),
-                                    author_global_rect(&author_response),
-                                    author.to_owned(),
-                                ));
-                            }
-                            ui.small(display::format_full_local(post.create_at));
-                            if post.edit_at > 0 {
-                                ui.small("(edited)").on_hover_ui(|ui| {
-                                    ui.label(format!(
-                                        "Edited {}",
-                                        display::format_full_local(post.edit_at)
-                                    ));
-                                });
-                            }
-                            if post.is_pinned && !compact {
-                                ui.small("📌").on_hover_text("Pinned message");
-                            }
-                        });
-                        if compact {
-                            let summary = crate::preview::summary(post);
-                            let preview = crate::preview::truncate_with_ellipsis(summary, 2_000);
-                            if !preview.is_empty() {
-                                context_links = markdown.render(ui, &preview, custom_emoji);
-                            }
-                            if !post.metadata.files.is_empty() {
-                                let names = post
-                                    .metadata
-                                    .files
-                                    .iter()
-                                    .take(3)
-                                    .map(FileAttachment::display_name)
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!("📎 {names}")).weak(),
+                    let details_width = ui.available_width().max(0.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(details_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(details_width);
+                            ui.horizontal(|ui| {
+                                let author_response = if compact {
+                                    ui.add(egui::Label::new(egui::RichText::new(author).strong()))
+                                } else {
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(author).strong())
+                                            .sense(egui::Sense::click()),
                                     )
-                                    .truncate(),
-                                );
-                            }
-                            return;
-                        }
-                        context_links = markdown.render(ui, &post.message, custom_emoji);
-                        for attachment in &post.props.attachments {
-                            ui.add_space(4.0);
-                            for link in
-                                message_attachment_card(ui, attachment, markdown, custom_emoji)
-                            {
-                                if context_links.len() >= 32 {
-                                    break;
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                };
+                                if !compact && !post.user_id.is_empty() && author_response.clicked()
+                                {
+                                    profile_request = Some((
+                                        post.user_id.to_string(),
+                                        author_global_rect(&author_response),
+                                        author.to_owned(),
+                                    ));
                                 }
-                                if !context_links.contains(&link) {
-                                    context_links.push(link);
+                                ui.small(display::format_full_local(post.create_at));
+                                if post.edit_at > 0 {
+                                    ui.small("(edited)").on_hover_ui(|ui| {
+                                        ui.label(format!(
+                                            "Edited {}",
+                                            display::format_full_local(post.edit_at)
+                                        ));
+                                    });
                                 }
-                            }
-                        }
-                        let mut image_index = 0usize;
-                        for file in &post.metadata.files {
-                            ui.add_space(4.0);
-                            if file.is_displayable_image() {
-                                if image_attachment(ui, file, images, load_images) {
-                                    let files = post
+                                if post.is_pinned && !compact {
+                                    ui.small("📌").on_hover_text("Pinned message");
+                                }
+                            });
+                            if compact {
+                                let summary = crate::preview::summary(post);
+                                let preview =
+                                    crate::preview::truncate_with_ellipsis(summary, 2_000);
+                                if !preview.is_empty() {
+                                    context_links = markdown.render(ui, &preview, custom_emoji);
+                                }
+                                if !post.metadata.files.is_empty() {
+                                    let names = post
                                         .metadata
                                         .files
                                         .iter()
-                                        .filter(|file| file.is_displayable_image())
-                                        .cloned()
-                                        .collect();
-                                    action = MessageAction::OpenImage {
-                                        files,
-                                        index: image_index,
-                                    };
+                                        .take(3)
+                                        .map(FileAttachment::display_name)
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!("📎 {names}")).weak(),
+                                        )
+                                        .truncate(),
+                                    );
                                 }
-                                image_index += 1;
-                            } else if attachment_row(ui, file) {
-                                action = MessageAction::DownloadFile(file.clone());
+                                return;
                             }
-                        }
+                            context_links = markdown.render(ui, &post.message, custom_emoji);
+                            for attachment in &post.props.attachments {
+                                ui.add_space(4.0);
+                                for link in
+                                    message_attachment_card(ui, attachment, markdown, custom_emoji)
+                                {
+                                    if context_links.len() >= 32 {
+                                        break;
+                                    }
+                                    if !context_links.contains(&link) {
+                                        context_links.push(link);
+                                    }
+                                }
+                            }
+                            let mut image_index = 0usize;
+                            for file in &post.metadata.files {
+                                ui.add_space(4.0);
+                                if file.is_displayable_image() {
+                                    if image_attachment(ui, file, images, load_images) {
+                                        let files = post
+                                            .metadata
+                                            .files
+                                            .iter()
+                                            .filter(|file| file.is_displayable_image())
+                                            .cloned()
+                                            .collect();
+                                        action = MessageAction::OpenImage {
+                                            files,
+                                            index: image_index,
+                                        };
+                                    }
+                                    image_index += 1;
+                                } else if attachment_row(ui, file) {
+                                    action = MessageAction::DownloadFile(file.clone());
+                                }
+                            }
 
-                        let reaction_groups = reactions.get_or_compute(
-                            &post.id,
-                            reaction_hash(post),
-                            &post.metadata.reactions,
-                            current_user_id,
-                        );
-                        if let Some(reaction_action) = reaction_row(
-                            ui,
-                            &post.id,
-                            reaction_groups,
-                            images,
-                            emoji_textures,
-                            custom_emoji,
-                            reactor_names,
-                        ) {
-                            action = reaction_action;
-                        }
+                            let reaction_groups = reactions.get_or_compute(
+                                &post.id,
+                                reaction_hash(post),
+                                &post.metadata.reactions,
+                                current_user_id,
+                            );
+                            if let Some(reaction_action) = reaction_row(
+                                ui,
+                                &post.id,
+                                reaction_groups,
+                                images,
+                                emoji_textures,
+                                custom_emoji,
+                                reactor_names,
+                            ) {
+                                action = reaction_action;
+                            }
 
-                        if opens_thread
-                            && post.reply_count > 0
-                            && ui
-                                .button(display::reply_count_label(post.reply_count))
-                                .clicked()
-                        {
-                            action = MessageAction::OpenThread;
-                        }
-                    });
+                            if opens_thread
+                                && post.reply_count > 0
+                                && ui
+                                    .button(display::reply_count_label(post.reply_count))
+                                    .clicked()
+                            {
+                                action = MessageAction::OpenThread;
+                            }
+                        },
+                    );
                 });
             });
         if !compact
@@ -265,7 +280,7 @@ fn reaction_row(
     let mut action = None;
     ui.add_space(3.0);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = REACTION_ROW_SPACING;
         for group in groups {
             let emoji_name = group.emoji_name.to_owned();
             let count = if group.count > 1 {
@@ -275,7 +290,7 @@ fn reaction_row(
             };
             let texture: Option<egui::TextureHandle> = match emoji::find_display(&emoji_name) {
                 Some(entry) => textures.texture(ui.ctx(), entry),
-                None => custom_emoji.get(&emoji_name).and_then(|custom| {
+                None => custom_emoji.get_or_request(&emoji_name).and_then(|custom| {
                     let key = ImageKey::custom_emoji(custom.id.as_str());
                     images.ready_or_request(&key)
                 }),
@@ -288,7 +303,11 @@ fn reaction_row(
                     } else {
                         format!(":{emoji_name}:")
                     };
-                    ui.small_button(label)
+                    ui.add(
+                        egui::Button::new(label)
+                            .small()
+                            .min_size(egui::vec2(0.0, REACTION_CHIP_HEIGHT)),
+                    )
                 }
             };
             let tooltip_id = response.id.with(("reaction-tooltip", emoji_name.as_str()));
@@ -331,7 +350,16 @@ fn reaction_row(
                 break;
             }
         }
-        if action.is_none() && ui.small_button("+").on_hover_text("Add reaction").clicked() {
+        if action.is_none()
+            && ui
+                .add(
+                    egui::Button::new("+")
+                        .small()
+                        .min_size(egui::vec2(REACTION_CHIP_HEIGHT, REACTION_CHIP_HEIGHT)),
+                )
+                .on_hover_text("Add reaction")
+                .clicked()
+        {
             action = Some(MessageAction::OpenReactionPicker {
                 post_id: post_id.to_owned(),
             });
@@ -403,7 +431,16 @@ fn reaction_chip(
     let font = egui::TextStyle::Small.resolve(ui.style());
     let color = ui.visuals().text_color();
     let galley = ui.painter().layout_no_wrap(count.to_owned(), font, color);
-    let size = egui::vec2(16.0 + 4.0 + galley.size().x + 12.0, 22.0);
+    let content_width = REACTION_EMOJI_SIZE
+        + if count.is_empty() {
+            0.0
+        } else {
+            REACTION_EMOJI_GAP + galley.size().x
+        };
+    let size = egui::vec2(
+        content_width + REACTION_CHIP_PADDING * 2.0,
+        REACTION_CHIP_HEIGHT,
+    );
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let fill = if own {
         ui.visuals().selection.bg_fill.gamma_multiply(0.6)
@@ -413,12 +450,16 @@ fn reaction_chip(
         ui.visuals().faint_bg_color
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::same(8), fill);
+    painter.rect_filled(rect, egui::CornerRadius::same(REACTION_CHIP_RADIUS), fill);
     let natural = texture.size_vec2();
-    let scale = (16.0 / natural.x.max(1.0)).min(16.0 / natural.y.max(1.0));
+    let scale =
+        (REACTION_EMOJI_SIZE / natural.x.max(1.0)).min(REACTION_EMOJI_SIZE / natural.y.max(1.0));
     let image_size = egui::vec2((natural.x * scale).max(1.0), (natural.y * scale).max(1.0));
     let image_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 6.0 + 8.0, rect.center().y),
+        egui::pos2(
+            rect.left() + REACTION_CHIP_PADDING + REACTION_EMOJI_SIZE / 2.0,
+            rect.center().y,
+        ),
         image_size,
     );
     painter.image(
@@ -429,7 +470,7 @@ fn reaction_chip(
     );
     if !count.is_empty() {
         let text_pos = egui::pos2(
-            rect.left() + 6.0 + 16.0 + 4.0,
+            rect.left() + REACTION_CHIP_PADDING + REACTION_EMOJI_SIZE + REACTION_EMOJI_GAP,
             rect.center().y - galley.size().y / 2.0,
         );
         painter.galley(text_pos, galley, color);

@@ -28,6 +28,19 @@ impl ApiClient {
         }
         Ok(all)
     }
+    pub async fn custom_emoji_by_name(&self, name: &str) -> Result<Option<CustomEmoji>, ApiError> {
+        let path = format!("emoji/name/{}", path_segment(name));
+        match self.get_json::<CustomEmoji>(&path, &[]).await {
+            Ok(emoji) => Ok(Some(emoji)),
+            Err(ApiError::Server { status, .. })
+                if status == reqwest::StatusCode::NOT_FOUND
+                    || status == reqwest::StatusCode::NOT_IMPLEMENTED =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
     pub async fn recent_emoji(&self, user_id: &str) -> Result<Vec<RecentEmoji>, ApiError> {
         let path = format!(
             "users/{}/preferences/{}",

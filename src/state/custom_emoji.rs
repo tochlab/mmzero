@@ -1,14 +1,23 @@
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::mattermost::CustomEmoji;
+use crate::mattermost::{CUSTOM_EMOJI_CATALOG_LIMIT, CustomEmoji};
 
 use super::load::LoadState;
+
+const MAX_PENDING_LOOKUPS: usize = 32;
+const MAX_FAILED_LOOKUPS: usize = 512;
+const MAX_LOOKUP_NAME_CHARS: usize = 64;
 
 #[derive(Default)]
 pub struct CustomEmojiState {
     pub load: LoadState,
     by_name: HashMap<String, CustomEmoji>,
     sorted: Vec<String>,
+    catalog_truncated: bool,
+    lookup_requests: RefCell<VecDeque<String>>,
+    lookup_claimed: RefCell<HashSet<String>>,
+    lookup_failed: RefCell<HashSet<String>>,
 }
 
 impl CustomEmojiState {
@@ -29,6 +38,10 @@ impl CustomEmojiState {
         }
         self.sorted = self.by_name.keys().cloned().collect();
         self.sorted.sort_unstable();
+        self.catalog_truncated = self.by_name.len() >= CUSTOM_EMOJI_CATALOG_LIMIT;
+        self.lookup_requests.borrow_mut().clear();
+        self.lookup_claimed.borrow_mut().clear();
+        self.lookup_failed.borrow_mut().clear();
         true
     }
 
@@ -41,6 +54,8 @@ impl CustomEmojiState {
             return;
         }
         let name = emoji.name.clone();
+        self.lookup_claimed.borrow_mut().remove(&name);
+        self.lookup_failed.borrow_mut().remove(&name);
         self.by_name.insert(name.clone(), emoji);
         if let Err(index) = self.sorted.binary_search(&name) {
             self.sorted.insert(index, name);
@@ -49,6 +64,44 @@ impl CustomEmojiState {
 
     pub fn get(&self, name: &str) -> Option<&CustomEmoji> {
         self.by_name.get(name)
+    }
+
+    pub fn get_or_request(&self, name: &str) -> Option<&CustomEmoji> {
+        let name = name.trim_matches(':');
+        if let Some(emoji) = self.by_name.get(name) {
+            return Some(emoji);
+        }
+        self.request_lookup(name);
+        None
+    }
+
+    pub(crate) fn take_lookup_requests(&mut self) -> Vec<String> {
+        self.lookup_requests.borrow_mut().drain(..).collect()
+    }
+
+    pub(crate) fn lookup_succeeded(&mut self, emoji: CustomEmoji) -> bool {
+        let valid = !emoji.name.is_empty();
+        self.add(emoji);
+        valid
+    }
+
+    pub(crate) fn lookup_failed(&mut self, name: &str) {
+        self.lookup_claimed.borrow_mut().remove(name);
+        if self.by_name.contains_key(name) {
+            return;
+        }
+        let mut failed = self.lookup_failed.borrow_mut();
+        if failed.len() >= MAX_FAILED_LOOKUPS
+            && let Some(stale) = failed.iter().next().cloned()
+        {
+            failed.remove(&stale);
+        }
+        failed.insert(name.to_owned());
+    }
+
+    pub(crate) fn clear_pending_lookups(&mut self) {
+        self.lookup_requests.borrow_mut().clear();
+        self.lookup_claimed.borrow_mut().clear();
     }
 
     pub fn names(&self) -> &[String] {
@@ -77,4 +130,37 @@ impl CustomEmojiState {
             .map(String::as_str)
             .collect()
     }
+
+    fn request_lookup(&self, name: &str) {
+        if !self.catalog_truncated && (self.load.loaded || self.load.loading) {
+            return;
+        }
+        if !valid_lookup_name(name)
+            || self.by_name.contains_key(name)
+            || self.lookup_failed.borrow().contains(name)
+        {
+            return;
+        }
+        let mut claimed = self.lookup_claimed.borrow_mut();
+        if claimed.contains(name) {
+            return;
+        }
+        let mut requests = self.lookup_requests.borrow_mut();
+        if requests.len() >= MAX_PENDING_LOOKUPS {
+            return;
+        }
+        claimed.insert(name.to_owned());
+        requests.push_back(name.to_owned());
+    }
 }
+
+fn valid_lookup_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_LOOKUP_NAME_CHARS
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+#[cfg(test)]
+mod tests;

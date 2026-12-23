@@ -48,6 +48,9 @@ const CUSTOM_EMOJI_PAGE_SIZE: usize = 200;
 
 const MAX_CUSTOM_EMOJI_PAGES: usize = 10;
 
+pub(crate) const CUSTOM_EMOJI_CATALOG_LIMIT: usize =
+    CUSTOM_EMOJI_PAGE_SIZE * MAX_CUSTOM_EMOJI_PAGES;
+
 const RECENT_EMOJI_CATEGORY: &str = "recent_emojis";
 
 pub(crate) const FAVORITE_CHANNEL_CATEGORY: &str = "favorite_channel";

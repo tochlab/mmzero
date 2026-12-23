@@ -9,6 +9,7 @@ mod models;
 mod permalink;
 mod realtime;
 
+pub(crate) use client::CUSTOM_EMOJI_CATALOG_LIMIT;
 pub use client::{ApiClient, FileVariant, normalize_server_url};
 pub use error::ApiError;
 pub use models::{

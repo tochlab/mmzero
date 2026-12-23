@@ -1140,6 +1140,7 @@ impl AppState {
         self.own_status.loading = false;
         self.own_status.updating = false;
         self.custom_emoji.load.clear_pending();
+        self.custom_emoji.clear_pending_lookups();
         self.recent_emoji.load.clear_pending();
         self.pending_notifications.clear();
     }
