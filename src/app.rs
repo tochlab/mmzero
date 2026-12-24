@@ -510,7 +510,10 @@ impl App {
             return;
         }
 
-        if self.image_viewer.is_some()
+        if self
+            .image_viewer
+            .as_ref()
+            .is_some_and(|viewer| viewer.menu.is_none())
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.close_image_viewer();

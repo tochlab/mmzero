@@ -7,6 +7,7 @@ use crate::images::{
 use crate::mattermost::{ApiClient, ApiError, FileAttachment, FileVariant};
 
 use super::App;
+use super::chat::{context_menu_dismissed, context_secondary_click, show_context_menu};
 use super::events::{AppEvent, TaskKind};
 
 const ZOOM_STEP: f32 = 1.25;
@@ -30,6 +31,12 @@ pub(super) struct ImageViewer {
     pub(super) zoom: f32,
     pub(super) pan: egui::Vec2,
     pub(super) image_rect: Option<egui::Rect>,
+    pub(super) menu: Option<ImageViewerMenu>,
+}
+
+pub(super) struct ImageViewerMenu {
+    pos: egui::Pos2,
+    fresh: bool,
 }
 
 impl ImageViewer {
@@ -220,6 +227,7 @@ impl App {
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             image_rect: None,
+            menu: None,
         });
     }
 
@@ -238,6 +246,7 @@ impl App {
         viewer.zoom = 1.0;
         viewer.pan = egui::Vec2::ZERO;
         viewer.image_rect = None;
+        viewer.menu = None;
         viewer.preview = ImageKey::preview(&viewer.files[next].id);
         viewer.original = ImageKey::original(&viewer.files[next].id);
         images.retry(&viewer.preview);
@@ -458,6 +467,14 @@ impl App {
                         }
                         response.on_hover_cursor(egui::CursorIcon::Grab);
                         viewer.image_rect = Some(rect);
+                        if let Some(pos) = viewer_menu_trigger(
+                            crate::ui::keyboard_available(ui)
+                                .then(|| context_secondary_click(ui.ctx()))
+                                .flatten(),
+                            rect,
+                        ) {
+                            viewer.menu = Some(ImageViewerMenu { pos, fresh: true });
+                        }
 
                         let image_rect = egui::Rect::from_min_size(
                             rect.min + layout.offset(viewer.pan),
@@ -483,6 +500,9 @@ impl App {
             if response.backdrop_response.clicked() {
                 close = true;
             }
+            if !close && image_viewer_context_menu(&ctx, &mut viewer.menu) {
+                copy = Some(viewer.files[current].clone());
+            }
         }
         if close {
             self.close_image_viewer();
@@ -496,6 +516,41 @@ impl App {
             self.start_copy_image(file);
         }
     }
+}
+
+fn viewer_menu_trigger(
+    secondary_click: Option<egui::Pos2>,
+    image_rect: egui::Rect,
+) -> Option<egui::Pos2> {
+    secondary_click.filter(|pos| image_rect.contains(*pos))
+}
+
+fn image_viewer_context_menu(ctx: &egui::Context, menu: &mut Option<ImageViewerMenu>) -> bool {
+    let Some(current) = menu.as_mut() else {
+        return false;
+    };
+    let fresh = std::mem::replace(&mut current.fresh, false);
+    let mut copy = false;
+    let rect = show_context_menu(
+        ctx,
+        "image-viewer-context-menu",
+        current.pos,
+        [ctx.global_style().spacing.menu_width, 0.0],
+        |ui| {
+            if ui.button("Copy image").clicked() {
+                copy = true;
+            }
+        },
+    );
+    let dismissed = context_menu_dismissed(ctx, rect, fresh);
+    if copy {
+        *menu = None;
+        return true;
+    }
+    if dismissed {
+        *menu = None;
+    }
+    false
 }
 
 fn image_nav_buttons(ui: &mut egui::Ui, window: egui::Rect) -> i64 {

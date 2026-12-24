@@ -1,10 +1,123 @@
 use super::*;
+use crate::ui::TestContextExt;
 
 fn assert_size(actual: egui::Vec2, expected: egui::Vec2) {
     assert!(
         (actual.x - expected.x).abs() < 0.01 && (actual.y - expected.y).abs() < 0.01,
         "expected {expected:?}, got {actual:?}"
     );
+}
+
+type RenderedText = (String, egui::Pos2, egui::Vec2);
+
+fn raw_input(events: Vec<egui::Event>) -> egui::RawInput {
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(360.0, 220.0),
+        )),
+        ..Default::default()
+    };
+    input.events.extend(events);
+    input
+}
+
+fn collect_texts(shape: &egui::epaint::Shape, texts: &mut Vec<RenderedText>) {
+    match shape {
+        egui::epaint::Shape::Text(text) => {
+            texts.push((text.galley.text().to_owned(), text.pos, text.galley.size()))
+        }
+        egui::epaint::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_texts(shape, texts);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn menu_frame(
+    ctx: &egui::Context,
+    menu: &mut Option<ImageViewerMenu>,
+    events: Vec<egui::Event>,
+) -> (Vec<RenderedText>, bool) {
+    let mut copied = false;
+    let output = ctx.run_test_ui(raw_input(events), |ctx| {
+        copied = image_viewer_context_menu(ctx, menu);
+    });
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_texts(&clipped.shape, &mut texts);
+    }
+    (texts, copied)
+}
+
+fn text_rect(texts: &[RenderedText], needle: &str) -> egui::Rect {
+    texts
+        .iter()
+        .find(|(text, _, _)| text == needle)
+        .map(|(_, pos, size)| egui::Rect::from_min_size(*pos, *size))
+        .unwrap_or_else(|| panic!("{needle:?} was not rendered: {texts:?}"))
+}
+
+fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn viewer_menu() -> Option<ImageViewerMenu> {
+    Some(ImageViewerMenu {
+        pos: egui::pos2(40.0, 40.0),
+        fresh: true,
+    })
+}
+
+#[test]
+fn viewer_menu_opens_only_over_the_image() {
+    let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 80.0));
+    let inside = egui::pos2(50.0, 50.0);
+    let outside = egui::pos2(5.0, 5.0);
+    assert_eq!(viewer_menu_trigger(Some(inside), rect), Some(inside));
+    assert_eq!(viewer_menu_trigger(Some(outside), rect), None);
+    assert_eq!(viewer_menu_trigger(None, rect), None);
+}
+
+#[test]
+fn viewer_menu_copies_the_image() {
+    let ctx = egui::Context::default();
+    let mut menu = viewer_menu();
+    menu_frame(&ctx, &mut menu, Vec::new());
+    let (texts, _) = menu_frame(&ctx, &mut menu, Vec::new());
+    let center = text_rect(&texts, "Copy image").center();
+    menu_frame(&ctx, &mut menu, vec![egui::Event::PointerMoved(center)]);
+    menu_frame(&ctx, &mut menu, vec![primary(center, true)]);
+    let (_, copied) = menu_frame(&ctx, &mut menu, vec![primary(center, false)]);
+    assert!(copied);
+    assert!(menu.is_none(), "the menu must close after the click");
+}
+
+#[test]
+fn viewer_menu_closes_on_escape() {
+    let ctx = egui::Context::default();
+    let mut menu = viewer_menu();
+    menu_frame(&ctx, &mut menu, Vec::new());
+    let (_, copied) = menu_frame(
+        &ctx,
+        &mut menu,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(!copied);
+    assert!(menu.is_none(), "Escape must close the menu");
 }
 
 #[test]
