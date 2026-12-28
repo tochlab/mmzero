@@ -4,8 +4,8 @@ use super::*;
 fn expiry_presets_use_future_iso_timestamps_and_never_has_none() {
     assert_eq!(CustomStatusExpiry::Never.expires_at(), None);
     let expires_at = CustomStatusExpiry::Minutes(30).expires_at().unwrap();
-    let parsed = chrono::DateTime::parse_from_rfc3339(&expires_at).unwrap();
-    assert!(parsed > chrono::Utc::now());
+    let parsed = expires_at.parse::<jiff::Timestamp>().unwrap();
+    assert!(parsed > jiff::Timestamp::now());
     assert_eq!(CustomStatusExpiry::Minutes(60).label(), "1 hour");
     assert_eq!(CustomStatusExpiry::Minutes(480).label(), "8 hours");
 }

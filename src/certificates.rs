@@ -1,4 +1,3 @@
-use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -124,9 +123,9 @@ pub fn format_fingerprint_hex(fingerprint: &str) -> String {
 }
 
 pub fn format_timestamp(timestamp: i64) -> String {
-    chrono::DateTime::from_timestamp(timestamp, 0)
-        .map(|value| value.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_else(|| timestamp.to_string())
+    jiff::Timestamp::from_second(timestamp)
+        .map(|value| value.strftime("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_else(|_| timestamp.to_string())
 }
 
 fn sanitize_text(value: &str) -> String {
@@ -282,16 +281,27 @@ fn parse_time(tag: u8, value: &[u8]) -> Option<i64> {
         }
         _ => return None,
     };
-    let month = parse_number(&digits[0..2])?;
-    let day = parse_number(&digits[2..4])?;
-    let hour = parse_number(&digits[4..6])?;
-    let minute = parse_number(&digits[6..8])?;
-    let second = parse_number(&digits[8..10])?;
-    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let month = i8::try_from(parse_number(&digits[0..2])?).ok()?;
+    let day = i8::try_from(parse_number(&digits[2..4])?).ok()?;
+    let hour = i8::try_from(parse_number(&digits[4..6])?).ok()?;
+    let minute = i8::try_from(parse_number(&digits[6..8])?).ok()?;
+    let second = i8::try_from(parse_number(&digits[8..10])?).ok()?;
+    let datetime = jiff::civil::DateTime::new(
+        i16::try_from(year).ok()?,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        0,
+    )
+    .ok()?;
     Some(
-        date.and_hms_opt(hour, minute, second)?
-            .and_utc()
-            .timestamp(),
+        datetime
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .ok()?
+            .timestamp()
+            .as_second(),
     )
 }
 

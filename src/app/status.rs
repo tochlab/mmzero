@@ -78,7 +78,7 @@ impl App {
         let Some((request_id, api)) = self.begin_status_update() else {
             return;
         };
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let dnd_end_time = choice.dnd_end_time(now);
         self.state.set_status("Updating status…");
         let events = self.sender();

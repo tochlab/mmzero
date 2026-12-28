@@ -46,17 +46,17 @@ pub fn duration_label(minutes: u32) -> &'static str {
 }
 
 pub fn format_until(epoch_seconds: i64) -> String {
-    chrono::DateTime::from_timestamp(epoch_seconds, 0)
+    jiff::Timestamp::from_second(epoch_seconds)
         .map(|timestamp| {
-            let local = timestamp.with_timezone(&chrono::Local);
-            let today = chrono::Local::now().date_naive();
-            if local.date_naive() == today {
-                format!("Until {}", local.format("%H:%M"))
+            let local = timestamp.to_zoned_datetime(jiff::tz::TimeZone::system());
+            let today = jiff::ZonedDateTime::now().date();
+            if local.date() == today {
+                format!("Until {}", local.strftime("%H:%M"))
             } else {
-                format!("Until {}", local.format("%d.%m.%Y %H:%M"))
+                format!("Until {}", local.strftime("%d.%m.%Y %H:%M"))
             }
         })
-        .unwrap_or_else(|| "Until cleared".to_owned())
+        .unwrap_or_else(|_| "Until cleared".to_owned())
 }
 
 #[cfg(test)]

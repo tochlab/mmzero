@@ -32,7 +32,7 @@ impl CustomStatusDisplay {
         }
         let expiry = expiry_label(custom);
         let remaining = expiry_at(custom).and_then(|expires_at| {
-            let remaining = expires_at.timestamp_millis() - chrono::Utc::now().timestamp_millis();
+            let remaining = expires_at.as_millisecond() - jiff::Timestamp::now().as_millisecond();
             (remaining > 0).then(|| Duration::from_millis(remaining as u64))
         });
         let tooltip = match &expiry {
@@ -73,19 +73,19 @@ impl CustomStatusDisplay {
 }
 
 pub fn is_active(custom: &CustomStatus) -> bool {
-    expiry_at(custom).is_none_or(|expires_at| expires_at > chrono::Utc::now())
+    expiry_at(custom).is_none_or(|expires_at| expires_at > jiff::Timestamp::now())
 }
 
-pub fn expiry_at(custom: &CustomStatus) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+pub fn expiry_at(custom: &CustomStatus) -> Option<jiff::Timestamp> {
     let expires_at = custom.expires_at.trim();
     if expires_at.is_empty() {
         return None;
     }
-    chrono::DateTime::parse_from_rfc3339(expires_at).ok()
+    expires_at.parse().ok()
 }
 
 pub fn expiry_label(custom: &CustomStatus) -> Option<String> {
-    expiry_at(custom).map(|expires_at| display::format_full_local(expires_at.timestamp_millis()))
+    expiry_at(custom).map(|expires_at| display::format_full_local(expires_at.as_millisecond()))
 }
 
 pub fn status_text(custom: &CustomStatus) -> String {

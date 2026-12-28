@@ -66,31 +66,32 @@ pub fn format_file_size(bytes: i64) -> String {
     }
 }
 
-fn local_timestamp(timestamp_ms: i64) -> Option<chrono::DateTime<chrono::Local>> {
-    chrono::DateTime::from_timestamp_millis(timestamp_ms)
-        .map(|value| value.with_timezone(&chrono::Local))
+fn local_timestamp(timestamp_ms: i64) -> Option<jiff::ZonedDateTime> {
+    jiff::Timestamp::from_millisecond(timestamp_ms)
+        .ok()
+        .map(|value| value.to_zoned_datetime(jiff::tz::TimeZone::system()))
 }
 
 pub fn format_timestamp_local(timestamp_ms: i64) -> String {
     local_timestamp(timestamp_ms)
-        .map(|timestamp| timestamp.format("%H:%M").to_string())
+        .map(|timestamp| timestamp.strftime("%H:%M").to_string())
         .unwrap_or_default()
 }
 
 pub fn format_date_local(timestamp_ms: i64) -> String {
     local_timestamp(timestamp_ms)
-        .map(|timestamp| timestamp.format("%d.%m.%Y").to_string())
+        .map(|timestamp| timestamp.strftime("%d.%m.%Y").to_string())
         .unwrap_or_default()
 }
 
 pub fn format_full_local(timestamp_ms: i64) -> String {
     local_timestamp(timestamp_ms)
-        .map(|timestamp| timestamp.format("%d.%m.%Y %H:%M:%S").to_string())
+        .map(|timestamp| timestamp.strftime("%d.%m.%Y %H:%M:%S").to_string())
         .unwrap_or_default()
 }
 
-pub fn local_day(timestamp_ms: i64) -> Option<chrono::NaiveDate> {
-    local_timestamp(timestamp_ms).map(|timestamp| timestamp.date_naive())
+pub fn local_day(timestamp_ms: i64) -> Option<jiff::civil::Date> {
+    local_timestamp(timestamp_ms).map(|timestamp| timestamp.date())
 }
 
 #[cfg(test)]

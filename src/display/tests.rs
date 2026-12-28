@@ -57,10 +57,10 @@ fn labels_group_direct_messages_by_participant_names() {
 
 #[test]
 fn formats_timestamp_in_local_timezone() {
-    let expected = chrono::DateTime::from_timestamp_millis(3_600_000)
+    let expected = jiff::Timestamp::from_millisecond(3_600_000)
         .unwrap()
-        .with_timezone(&chrono::Local)
-        .format("%H:%M")
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%H:%M")
         .to_string();
     assert_eq!(format_timestamp_local(3_600_000), expected);
 }

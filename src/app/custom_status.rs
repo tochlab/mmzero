@@ -27,8 +27,10 @@ impl CustomStatusExpiry {
         match self {
             Self::Never => None,
             Self::Minutes(minutes) => {
-                let expires_at = chrono::Utc::now() + chrono::Duration::minutes(i64::from(minutes));
-                Some(expires_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                let expires_at = jiff::Timestamp::now()
+                    .checked_add(jiff::Span::new().minutes(i64::from(minutes)))
+                    .ok()?;
+                Some(expires_at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
             }
         }
     }

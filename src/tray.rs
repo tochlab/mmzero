@@ -791,7 +791,7 @@ impl ksni::Tray for LinuxTray {
         }]
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         let now = Instant::now();
         let mut last_click = self
             .last_click
@@ -806,12 +806,12 @@ impl ksni::Tray for LinuxTray {
         self.ctx.request_repaint();
     }
 
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         self.available.store(true, Ordering::Release);
         self.ctx.request_repaint();
     }
 
-    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: ksni::Error) -> bool {
         self.available.store(false, Ordering::Release);
         self.ctx.request_repaint();
         true
@@ -842,7 +842,7 @@ impl ksni::Tray for LinuxTray {
         let mut menu = vec![
             StandardItem {
                 label: toggle_label(self.view.active).to_owned(),
-                activate: Box::new(move |_| {
+                activate: Box::new(move |_, _| {
                     toggle_requests.toggle.store(true, Ordering::Release);
                     toggle_ctx.request_repaint();
                 }),
@@ -890,7 +890,7 @@ impl ksni::Tray for LinuxTray {
                 ));
             }
             submenu.push(
-                ksni::menu::SubMenu {
+                ksni::menu::Submenu {
                     label: own.dnd_label(),
                     enabled: own.signed_in,
                     submenu: dnd_submenu,
@@ -905,7 +905,7 @@ impl ksni::Tray for LinuxTray {
                 StandardItem {
                     label: "Set custom status".to_owned(),
                     enabled: own.enabled(),
-                    activate: Box::new(move |_| {
+                    activate: Box::new(move |_, _| {
                         custom_requests.set_status_action(TrayStatusAction::OpenCustomStatus);
                         custom_ctx.request_repaint();
                     }),
@@ -914,7 +914,7 @@ impl ksni::Tray for LinuxTray {
                 .into(),
             );
             menu.push(
-                ksni::menu::SubMenu {
+                ksni::menu::Submenu {
                     label: "Status".to_owned(),
                     enabled: own.signed_in,
                     submenu,
@@ -926,7 +926,7 @@ impl ksni::Tray for LinuxTray {
         menu.extend([
             StandardItem {
                 label: notifications_label(self.view.notifications).to_owned(),
-                activate: Box::new(move |_| {
+                activate: Box::new(move |_, _| {
                     notifications_requests
                         .notifications
                         .store(true, Ordering::Release);
@@ -938,7 +938,7 @@ impl ksni::Tray for LinuxTray {
             ksni::MenuItem::Separator,
             StandardItem {
                 label: "Settings…".to_owned(),
-                activate: Box::new(move |_| {
+                activate: Box::new(move |_, _| {
                     settings_requests.settings.store(true, Ordering::Release);
                     settings_ctx.request_repaint();
                 }),
@@ -948,7 +948,7 @@ impl ksni::Tray for LinuxTray {
             ksni::MenuItem::Separator,
             StandardItem {
                 label: "Quit mmzero".to_owned(),
-                activate: Box::new(move |_| {
+                activate: Box::new(move |_, _| {
                     quit_requests.quit.store(true, Ordering::Release);
                     quit_ctx.request_repaint();
                 }),
@@ -973,7 +973,7 @@ fn linux_status_item(
         label,
         checked,
         enabled,
-        activate: Box::new(move |_| {
+        activate: Box::new(move |_, _| {
             requests.set_status_action(action);
             ctx.request_repaint();
         }),

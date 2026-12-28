@@ -132,7 +132,7 @@ fn coalesced_body(count: usize, body: &str) -> String {
 mod backend {
     use std::collections::HashMap;
 
-    use zbus::zvariant::Value;
+    use zbus::Variant;
 
     const DESTINATION: &str = "org.freedesktop.Notifications";
     const PATH: &str = "/org/freedesktop/Notifications";
@@ -244,12 +244,12 @@ mod backend {
         escaped
     }
 
-    pub(super) fn notification_hints(sound: bool) -> HashMap<&'static str, Value<'static>> {
+    pub(super) fn notification_hints(sound: bool) -> HashMap<&'static str, Variant<'static>> {
         let mut hints = HashMap::new();
         if sound {
-            hints.insert("sound-name", Value::from("message-new-instant"));
+            hints.insert("sound-name", Variant::from("message-new-instant"));
         } else {
-            hints.insert("suppress-sound", Value::from(true));
+            hints.insert("suppress-sound", Variant::from(true));
         }
         hints
     }

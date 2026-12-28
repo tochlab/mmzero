@@ -21,13 +21,13 @@ fn linux_notification_hints_select_sound_or_suppression() {
     let with_sound = super::backend::notification_hints(true);
     assert!(matches!(
         with_sound.get("sound-name"),
-        Some(zbus::zvariant::Value::Str(name)) if name.as_str() == "message-new-instant"
+        Some(zbus::Variant::Str(name)) if name.as_str() == "message-new-instant"
     ));
     assert!(!with_sound.contains_key("suppress-sound"));
     let muted = super::backend::notification_hints(false);
     assert!(matches!(
         muted.get("suppress-sound"),
-        Some(zbus::zvariant::Value::Bool(true))
+        Some(zbus::Variant::Bool(true))
     ));
     assert!(!muted.contains_key("sound-name"));
 }
