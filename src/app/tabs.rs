@@ -210,31 +210,42 @@ impl App {
                             ui.horizontal(|ui| {
                                 for tab in displays {
                                     let active_text = ui.visuals().selection.stroke.color;
-                                    let text = if tab.mentions > 0 {
-                                        format!("{}  @{}", tab.title, tab.mentions)
-                                    } else if tab.unread {
-                                        format!("{}  •", tab.title)
-                                    } else {
-                                        tab.title.clone()
-                                    };
-                                    let rich = if tab.muted {
-                                        egui::RichText::new(text).weak()
+                                    let title_size = ui
+                                        .style()
+                                        .text_styles
+                                        .get(&egui::TextStyle::Body)
+                                        .map(|font| font.size)
+                                        .unwrap_or(12.0);
+                                    let title_rich = if tab.muted {
+                                        egui::RichText::new(tab.title.clone()).weak()
                                     } else if tab.mentions > 0 {
-                                        egui::RichText::new(text)
+                                        egui::RichText::new(tab.title.clone())
                                             .strong()
                                             .color(ui.visuals().warn_fg_color)
                                     } else if tab.unread {
-                                        let rich = egui::RichText::new(text).strong();
+                                        let rich = egui::RichText::new(tab.title.clone()).strong();
                                         if tab.active {
                                             rich.color(active_text)
                                         } else {
                                             rich
                                         }
                                     } else if tab.active {
-                                        egui::RichText::new(text).color(active_text)
+                                        egui::RichText::new(tab.title.clone()).color(active_text)
                                     } else {
-                                        egui::RichText::new(text)
+                                        egui::RichText::new(tab.title.clone())
                                     };
+                                    let mention_badge =
+                                        (tab.mentions > 0).then(|| format!("@{}", tab.mentions));
+                                    let badge_rich = mention_badge.map(|text| {
+                                        let rich =
+                                            egui::RichText::new(text).strong().size(title_size);
+                                        if tab.muted {
+                                            rich.weak()
+                                        } else {
+                                            rich.color(ui.visuals().warn_fg_color)
+                                        }
+                                    });
+                                    let show_unread_dot = tab.mentions == 0 && tab.unread;
                                     let fill = if tab.active {
                                         ui.visuals().selection.bg_fill
                                     } else {
@@ -248,7 +259,7 @@ impl App {
                                             ui.horizontal(|ui| {
                                                 let response = ui
                                                     .add(
-                                                        egui::Label::new(rich)
+                                                        egui::Label::new(title_rich)
                                                             .extend()
                                                             .sense(egui::Sense::click()),
                                                     )
@@ -257,6 +268,31 @@ impl App {
                                                     action = Some(TabBarAction::TogglePin(tab.id));
                                                 } else if response.clicked() && action.is_none() {
                                                     action = Some(TabBarAction::Activate(tab.id));
+                                                }
+                                                if let Some(badge_rich) = badge_rich {
+                                                    ui.add(egui::Label::new(badge_rich).extend());
+                                                }
+                                                if show_unread_dot {
+                                                    let dot_size = (title_size * 0.5).max(4.0);
+                                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                                        egui::vec2(
+                                                            dot_size,
+                                                            response.rect.height(),
+                                                        ),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    let color = if tab.muted {
+                                                        ui.visuals().weak_text_color()
+                                                    } else if tab.active {
+                                                        active_text
+                                                    } else {
+                                                        ui.visuals().strong_text_color()
+                                                    };
+                                                    ui.painter().circle_filled(
+                                                        dot_rect.center(),
+                                                        dot_size * 0.5,
+                                                        color,
+                                                    );
                                                 }
                                                 if !tab.pinned {
                                                     let close_text = if tab.active {
@@ -713,6 +749,7 @@ impl App {
         if !self.tabs.iter().any(|tab| tab.id == id) {
             return;
         }
+        self.highlighted_conversation = None;
         if self.active_tab == Some(id) {
             self.ensure_sidebar_team_for_active_tab();
             return;
@@ -744,6 +781,7 @@ impl App {
     }
 
     fn save_active_tab(&mut self) {
+        self.highlighted_conversation = None;
         self.cancel_active_view_requests();
         if let Some(active_id) = self.active_tab {
             let snapshot = self.take_active_snapshot();
@@ -867,6 +905,7 @@ impl App {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
+        self.highlighted_conversation = None;
         let kind = self.tabs[index].kind.clone();
         let snapshot = self.tabs[index].snapshot.take();
         let snapshot = snapshot.unwrap_or_else(|| {
@@ -1413,6 +1452,19 @@ mod tests {
         assert_eq!(app.active_tab, Some(b_id));
         app.switch_tab(true);
         assert_eq!(app.active_tab, Some(c_id));
+    }
+
+    #[test]
+    fn switching_tabs_clears_the_navigation_highlight() {
+        let mut app = test_app();
+        app.open_channel("a".to_owned());
+        let a_id = app.active_tab.unwrap();
+        app.highlighted_conversation = Some("a".to_owned());
+        app.open_channel("b".to_owned());
+        assert_eq!(app.highlighted_conversation, None);
+        app.highlighted_conversation = Some("b".to_owned());
+        app.activate_tab(a_id);
+        assert_eq!(app.highlighted_conversation, None);
     }
 
     #[test]
