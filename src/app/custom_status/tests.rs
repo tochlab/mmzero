@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn custom_status_modal_is_sized_to_720px_and_clamps_only_on_small_screens() {
+    let (width, height) = custom_status_modal_layout(egui::vec2(1280.0, 800.0));
+    assert_eq!(width, 720.0);
+    assert_eq!(height, 720.0);
+    let (wide, tall) = custom_status_modal_layout(egui::vec2(1920.0, 1080.0));
+    assert_eq!(wide, 720.0);
+    assert_eq!(tall, 720.0);
+    let (narrow, short) = custom_status_modal_layout(egui::vec2(600.0, 500.0));
+    assert_eq!(narrow, 552.0);
+    assert_eq!(short, 468.0);
+}
+
+#[test]
 fn expiry_presets_use_future_iso_timestamps_and_never_has_none() {
     assert_eq!(CustomStatusExpiry::Never.expires_at(), None);
     let expires_at = CustomStatusExpiry::Minutes(30).expires_at().unwrap();

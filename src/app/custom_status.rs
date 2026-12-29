@@ -5,6 +5,8 @@ use crate::state::CustomEmojiState;
 use crate::status::{DND_DURATION_MINUTES, MAX_CUSTOM_STATUS_TEXT_CHARS, duration_label};
 use crate::ui;
 
+const CUSTOM_STATUS_MODAL_HEIGHT: f32 = 720.0;
+
 use super::App;
 use super::events::{AppEvent, TaskKind};
 use super::reaction_picker::{CELL, PickerChoice, PickerTab, emoji_cell};
@@ -13,6 +15,40 @@ use super::reaction_picker::{CELL, PickerChoice, PickerTab, emoji_cell};
 enum CustomStatusExpiry {
     Never,
     Minutes(u32),
+}
+
+fn show_custom_status_emoji_row(
+    ui: &mut egui::Ui,
+    row: usize,
+    columns: usize,
+    modal: &mut CustomStatusModal,
+    images: &mut crate::images::ImageCache,
+    textures: &mut crate::emoji::EmojiTextures,
+    custom: &CustomEmojiState,
+) {
+    ui.horizontal(|ui| {
+        for column in 0..columns {
+            let Some(choice) = modal.results.get(row * columns + column) else {
+                break;
+            };
+            let name = choice.name().to_owned();
+            let Some(response) = emoji_cell(ui, images, textures, custom, choice) else {
+                ui.allocate_space(egui::vec2(CELL, CELL));
+                continue;
+            };
+            let response = response.on_hover_text(format!(":{name}:"));
+            if response.clicked() {
+                modal.emoji = name;
+                modal.edited = true;
+            }
+        }
+    });
+}
+
+fn custom_status_modal_layout(screen: egui::Vec2) -> (f32, f32) {
+    let width = (screen.x - 48.0).clamp(360.0, 720.0);
+    let height = CUSTOM_STATUS_MODAL_HEIGHT.min((screen.y - 32.0).max(240.0));
+    (width, height)
 }
 
 impl CustomStatusExpiry {
@@ -153,18 +189,21 @@ impl App {
             return;
         };
         let updating = self.state.own_status.updating;
-        let width = (ctx.content_rect().width() - 48.0).clamp(320.0, 480.0);
+        let screen = ctx.content_rect().size();
+        let (width, height) = custom_status_modal_layout(screen);
         let mut action = None;
         let mut images = std::mem::take(&mut self.images);
         let mut textures = std::mem::take(&mut self.emoji_textures);
         let custom = &self.state.custom_emoji;
-        let modal_response = ui::show_modal(
+        let modal_response = ui::show_modal_with_height(
             ctx,
             "custom-status-modal",
             "Set custom status",
             width,
+            height,
             |ui| {
-                let max_height = (ctx.content_rect().height() - 96.0).max(120.0);
+                let max_height = ui.available_height().max(120.0);
+                let emoji_height = (max_height - 300.0).clamp(160.0, 560.0);
                 egui::ScrollArea::vertical()
                     .id_salt("custom-status-modal-scroll")
                     .max_height(max_height)
@@ -259,39 +298,45 @@ impl App {
                                 .floor() as usize)
                                 .max(1);
                             let rows = modal.results.len().div_ceil(columns);
-                            egui::ScrollArea::vertical()
-                                .id_salt("custom-status-emoji-scroll")
-                                .max_height(170.0)
-                                .auto_shrink([false, false])
-                                .show_rows(ui, CELL, rows, |ui, row_range| {
-                                    for row in row_range {
-                                        ui.horizontal(|ui| {
-                                            for column in 0..columns {
-                                                let Some(choice) =
-                                                    modal.results.get(row * columns + column)
-                                                else {
-                                                    break;
-                                                };
-                                                let Some(response) = emoji_cell(
-                                                    ui,
-                                                    &mut images,
-                                                    &mut textures,
-                                                    custom,
-                                                    choice,
-                                                ) else {
-                                                    ui.allocate_space(egui::vec2(CELL, CELL));
-                                                    continue;
-                                                };
-                                                let response = response
-                                                    .on_hover_text(format!(":{}:", choice.name()));
-                                                if response.clicked() {
-                                                    modal.emoji = choice.name().to_owned();
-                                                    modal.edited = true;
-                                                }
-                                            }
-                                        });
-                                    }
-                                });
+                            let row_spacing = ui.spacing().item_spacing.y;
+                            let content_height = rows as f32 * (CELL + row_spacing) - row_spacing;
+                            if content_height <= emoji_height {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("custom-status-emoji-scroll")
+                                    .max_height(emoji_height)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        for row in 0..rows {
+                                            show_custom_status_emoji_row(
+                                                ui,
+                                                row,
+                                                columns,
+                                                &mut modal,
+                                                &mut images,
+                                                &mut textures,
+                                                custom,
+                                            );
+                                        }
+                                    });
+                            } else {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("custom-status-emoji-scroll")
+                                    .max_height(emoji_height)
+                                    .auto_shrink([false, false])
+                                    .show_rows(ui, CELL, rows, |ui, row_range| {
+                                        for row in row_range {
+                                            show_custom_status_emoji_row(
+                                                ui,
+                                                row,
+                                                columns,
+                                                &mut modal,
+                                                &mut images,
+                                                &mut textures,
+                                                custom,
+                                            );
+                                        }
+                                    });
+                            }
                             if enter && let Some(choice) = modal.results.first() {
                                 modal.emoji = choice.name().to_owned();
                                 modal.edited = true;

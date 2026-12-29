@@ -189,7 +189,7 @@ pub(super) fn show_user_picker(
         egui::ScrollArea::vertical()
             .id_salt(config.list_id)
             .max_height(300.0)
-            .auto_shrink([false, false])
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 if picker.search.loading {
                     ui.horizontal(|ui| {

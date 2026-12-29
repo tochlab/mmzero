@@ -182,10 +182,39 @@ pub fn show_modal(
     width: f32,
     content: impl FnOnce(&mut egui::Ui),
 ) -> ModalResult {
+    show_modal_inner(ctx, id, title, width, None, content)
+}
+
+pub fn show_modal_with_height(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    width: f32,
+    height: f32,
+    content: impl FnOnce(&mut egui::Ui),
+) -> ModalResult {
+    show_modal_inner(ctx, id, title, width, Some(height), content)
+}
+
+fn show_modal_inner(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    width: f32,
+    height: Option<f32>,
+    content: impl FnOnce(&mut egui::Ui),
+) -> ModalResult {
     let mut header_closed = false;
     let modal = egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
+        let margin = ui.spacing().menu_margin;
+        let content_height =
+            height.map(|height| (height - f32::from(margin.top + margin.bottom)).max(1.0));
         ui.set_min_width(width);
         ui.set_max_width(width);
+        if let Some(content_height) = content_height {
+            ui.set_min_height(content_height);
+            ui.set_max_height(content_height);
+        }
         if modal_header(ui, title) {
             header_closed = true;
         }

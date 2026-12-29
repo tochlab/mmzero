@@ -417,30 +417,42 @@ impl App {
                 let mut go_to_dir: Option<PathBuf> = None;
                 let mut toggle_file: Option<PathBuf> = None;
                 let mut quick_attach: Option<PathBuf> = None;
-                egui::ScrollArea::vertical()
-                    .id_salt(("file-picker-list", display_path(&picker.current_dir)))
-                    .max_height(list_height)
-                    .auto_shrink([false, false])
-                    .show_rows(ui, row_height, picker.entries.len(), |ui, range| {
-                        for index in range {
-                            let entry = &picker.entries[index];
-                            let selected = !entry.is_dir && picker.selected.contains(&entry.path);
-                            let response = table_row(ui, entry, selected, row_height, columns);
-                            if response.double_clicked() {
-                                if entry.is_dir {
-                                    go_to_dir = Some(entry.path.clone());
-                                } else {
-                                    quick_attach = Some(entry.path.clone());
-                                }
-                            } else if response.clicked() {
-                                if entry.is_dir {
-                                    go_to_dir = Some(entry.path.clone());
-                                } else {
-                                    toggle_file = Some(entry.path.clone());
-                                }
-                            }
+                let mut show_row = |ui: &mut egui::Ui, index: usize| {
+                    let entry = &picker.entries[index];
+                    let selected = !entry.is_dir && picker.selected.contains(&entry.path);
+                    let response = table_row(ui, entry, selected, row_height, columns);
+                    if response.double_clicked() {
+                        if entry.is_dir {
+                            go_to_dir = Some(entry.path.clone());
+                        } else {
+                            quick_attach = Some(entry.path.clone());
                         }
-                    });
+                    } else if response.clicked() {
+                        if entry.is_dir {
+                            go_to_dir = Some(entry.path.clone());
+                        } else {
+                            toggle_file = Some(entry.path.clone());
+                        }
+                    }
+                };
+                let row_spacing = ui.spacing().item_spacing.y;
+                let content_height =
+                    picker.entries.len() as f32 * (row_height + row_spacing) - row_spacing;
+                if content_height <= list_height {
+                    for index in 0..picker.entries.len() {
+                        show_row(ui, index);
+                    }
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("file-picker-list", display_path(&picker.current_dir)))
+                        .max_height(list_height)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, row_height, picker.entries.len(), |ui, range| {
+                            for index in range {
+                                show_row(ui, index);
+                            }
+                        });
+                }
                 if let Some(path) = go_to_dir {
                     picker.navigate_to(&path);
                 }
