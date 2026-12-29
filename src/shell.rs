@@ -1,5 +1,6 @@
 use std::ffi::CString;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,7 @@ struct WindowState {
     surface: Surface<WindowSurface>,
     window: Arc<Window>,
     egui: egui_winit::State,
+    clipboard: Option<arboard::Clipboard>,
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +131,7 @@ struct Runner {
     exited: bool,
     first_frame: bool,
     start: Instant,
+    modifiers: winit::keyboard::ModifiersState,
     next_repaint: Option<Instant>,
     redraw_deadline: Option<Instant>,
     pending_deltas: egui::TexturesDelta,
@@ -182,6 +185,7 @@ pub(crate) fn run(
         exited: false,
         first_frame: true,
         start: Instant::now(),
+        modifiers: winit::keyboard::ModifiersState::empty(),
         next_repaint: None,
         redraw_deadline: None,
         pending_deltas: egui::TexturesDelta::default(),
@@ -300,6 +304,7 @@ impl Runner {
             surface,
             window: Arc::clone(&window),
             egui,
+            clipboard: arboard::Clipboard::new().ok(),
         });
         self.first_frame = true;
         window.request_redraw();
@@ -446,21 +451,31 @@ impl Runner {
             &mut actions,
         );
         self.viewport_info = info;
+        let mut pasted_files = Vec::new();
         let mut pasted = false;
         for action in actions {
-            if let egui_winit::ActionRequested::Paste = action
-                && let Some(text) = window.egui.clipboard_text()
-            {
-                let text = text.replace("\r\n", "\n");
-                if !text.is_empty() {
-                    window
-                        .egui
-                        .egui_input_mut()
-                        .events
-                        .push(egui::Event::Paste(text));
+            if let egui_winit::ActionRequested::Paste = action {
+                let files = clipboard_files(window.clipboard.as_mut());
+                match requested_paste(files, || {
+                    requested_paste_event(window.egui.clipboard_text(), || {
+                        window.egui.clipboard_image()
+                    })
+                }) {
+                    Some(RequestedPaste::Files(files)) => {
+                        pasted_files = files;
+                        pasted = true;
+                    }
+                    Some(RequestedPaste::Event(event)) => {
+                        window.egui.egui_input_mut().events.push(event);
+                        pasted = true;
+                    }
+                    None => {}
                 }
-                pasted = true;
             }
+        }
+        if !pasted_files.is_empty() {
+            self.app.queue_pasted_files(pasted_files);
+            pasted = true;
         }
         if pasted {
             self.schedule_repaint(Instant::now());
@@ -721,6 +736,26 @@ impl ApplicationHandler<UserEvent> for Runner {
         {
             return;
         }
+        if let WindowEvent::ModifiersChanged(modifiers) = &event {
+            self.modifiers = modifiers.state();
+        }
+        if let WindowEvent::KeyboardInput {
+            event: key_event, ..
+        } = &event
+            && is_paste_shortcut(
+                self.modifiers,
+                key_event.state,
+                &key_event.logical_key,
+                key_event.physical_key,
+            )
+            && let Some(window) = self.window.as_mut()
+            && let Some(files) = clipboard_files(window.clipboard.as_mut())
+        {
+            self.app.queue_pasted_files(files);
+            self.schedule_repaint(Instant::now());
+            self.check_repaints(event_loop);
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.viewport_info.events.push(egui::ViewportEvent::Close);
@@ -797,6 +832,75 @@ fn load_gl(config: &Config) -> Arc<glow::Context> {
             display.get_proc_address(&name)
         })
     })
+}
+
+enum RequestedPaste {
+    Files(Vec<PathBuf>),
+    Event(egui::Event),
+}
+
+fn clipboard_files(clipboard: Option<&mut arboard::Clipboard>) -> Option<Vec<PathBuf>> {
+    let files = clipboard?.get().file_list().ok()?;
+    (!files.is_empty()).then_some(files)
+}
+
+fn requested_paste(
+    files: Option<Vec<PathBuf>>,
+    fallback: impl FnOnce() -> Option<egui::Event>,
+) -> Option<RequestedPaste> {
+    if let Some(files) = files {
+        return Some(RequestedPaste::Files(files));
+    }
+    fallback().map(RequestedPaste::Event)
+}
+
+fn requested_paste_event(
+    text: Option<String>,
+    image: impl FnOnce() -> Option<egui::ColorImage>,
+) -> Option<egui::Event> {
+    if let Some(text) = text {
+        let text = text.replace("\r\n", "\n");
+        return (!text.is_empty()).then_some(egui::Event::Paste(text));
+    }
+    image().map(|image| egui::Event::PasteImage(Arc::new(image)))
+}
+
+fn is_paste_shortcut(
+    modifiers: winit::keyboard::ModifiersState,
+    state: winit::event::ElementState,
+    logical_key: &winit::keyboard::Key,
+    physical_key: winit::keyboard::PhysicalKey,
+) -> bool {
+    if state != winit::event::ElementState::Pressed {
+        return false;
+    }
+    let active_key = match logical_key {
+        winit::keyboard::Key::Named(winit::keyboard::NamedKey::Paste) => Some(egui::Key::Paste),
+        winit::keyboard::Key::Character(text) => egui::Key::from_name(text),
+        _ => None,
+    }
+    .or(match physical_key {
+        winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyV) => Some(egui::Key::V),
+        winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::Paste) => {
+            Some(egui::Key::Paste)
+        }
+        winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::Insert) => {
+            Some(egui::Key::Insert)
+        }
+        _ => None,
+    });
+    let Some(active_key) = active_key else {
+        return false;
+    };
+    let command = if cfg!(target_os = "macos") {
+        modifiers.super_key()
+    } else {
+        modifiers.control_key()
+    };
+    let command_only = command && !modifiers.alt_key() && !modifiers.shift_key();
+    active_key == egui::Key::Paste
+        || (command_only && active_key == egui::Key::V)
+        || (cfg!(target_os = "windows") && modifiers.shift_key() && active_key == egui::Key::Insert)
 }
 
 fn context_attributes(raw: RawWindowHandle) -> [ContextAttributes; 3] {

@@ -15,6 +15,17 @@ pub(super) fn drop_target_available(
     signed_in && !editing && !modal_open && !sending && has_composer
 }
 
+pub(super) fn paste_target_available(
+    signed_in: bool,
+    editing: bool,
+    modal_open: bool,
+    sending: bool,
+    has_composer: bool,
+    composer_focused: bool,
+) -> bool {
+    composer_focused && drop_target_available(signed_in, editing, modal_open, sending, has_composer)
+}
+
 fn take_dropped_paths(ctx: &egui::Context) -> Vec<PathBuf> {
     ctx.input_mut(|input| {
         std::mem::take(&mut input.raw.dropped_files)
@@ -76,6 +87,33 @@ impl App {
     pub(super) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let paths = take_dropped_paths(ctx);
         if paths.is_empty() || !self.can_accept_file_drop() {
+            return;
+        }
+        let Some(composer_key) = self.current_composer_key() else {
+            return;
+        };
+        let (added, skipped) = chat::attach_paths(&mut self.attachments, &composer_key, &paths);
+        if let Some(status) = chat::skipped_attachment_status(added, skipped) {
+            self.state.set_status(status);
+        }
+    }
+
+    pub(crate) fn queue_pasted_files(&mut self, paths: Vec<PathBuf>) {
+        self.pasted_files.extend(paths);
+    }
+
+    pub(super) fn handle_pasted_files(&mut self, ctx: &egui::Context) {
+        let paths = std::mem::take(&mut self.pasted_files);
+        if paths.is_empty()
+            || !paste_target_available(
+                self.state.api.is_some(),
+                self.edit_post.is_some(),
+                self.has_modal(),
+                self.state.sending(),
+                self.current_composer_key().is_some(),
+                crate::ui::composer_input_has_focus(ctx),
+            )
+        {
             return;
         }
         let Some(composer_key) = self.current_composer_key() else {

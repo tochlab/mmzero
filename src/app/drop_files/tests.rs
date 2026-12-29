@@ -61,6 +61,31 @@ fn drop_is_allowed_only_with_an_active_unblocked_composer() {
 }
 
 #[test]
+fn pasted_files_require_a_focused_unblocked_composer() {
+    assert!(paste_target_available(
+        true, false, false, false, true, true
+    ));
+    assert!(!paste_target_available(
+        true, false, false, false, true, false
+    ));
+    assert!(!paste_target_available(
+        false, false, false, false, true, true
+    ));
+    assert!(!paste_target_available(
+        true, true, false, false, true, true
+    ));
+    assert!(!paste_target_available(
+        true, false, true, false, true, true
+    ));
+    assert!(!paste_target_available(
+        true, false, false, true, true, true
+    ));
+    assert!(!paste_target_available(
+        true, false, false, false, false, true
+    ));
+}
+
+#[test]
 fn dropped_paths_are_taken_once() {
     let ctx = egui::Context::default();
     let first = PathBuf::from("/tmp/first.txt");

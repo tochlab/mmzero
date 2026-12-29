@@ -121,6 +121,7 @@ pub struct App {
     downloads_in_flight: HashMap<String, tokio::task::AbortHandle>,
 
     attachments: HashMap<String, Vec<std::path::PathBuf>>,
+    pasted_files: Vec<std::path::PathBuf>,
     pending_send: Option<PendingSend>,
 
     profiles: profiles::ProfileCache,
@@ -234,6 +235,7 @@ impl App {
             image_permits: Arc::new(tokio::sync::Semaphore::new(IMAGE_PARALLELISM)),
             downloads_in_flight: HashMap::new(),
             attachments: HashMap::new(),
+            pasted_files: Vec::new(),
             pending_send: None,
             profiles: profiles::ProfileCache::default(),
             overlays: Overlays::default(),
@@ -536,6 +538,7 @@ impl App {
         self.discard_stale_edit_post();
         self.discard_stale_delete_post();
         self.handle_dropped_files(&ctx);
+        self.handle_pasted_files(&ctx);
         self.show_navigation(ui);
         if self.state.thread.selected_thread.is_some() {
             self.show_thread_screen(ui);
