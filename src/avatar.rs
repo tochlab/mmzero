@@ -132,4 +132,5 @@ pub fn user_avatar(
 }
 
 #[cfg(test)]
+#[path = "tests/avatar.rs"]
 mod tests;

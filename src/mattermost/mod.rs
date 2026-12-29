@@ -35,4 +35,5 @@ pub(crate) use models::{
 };
 
 #[cfg(test)]
+#[path = "../tests/mattermost/mod.rs"]
 mod tests;

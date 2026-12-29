@@ -1286,4 +1286,5 @@ pub(crate) fn newest_root_post_at(posts: &[Post]) -> Option<i64> {
 }
 
 #[cfg(test)]
+#[path = "../tests/state/mod.rs"]
 mod tests;

@@ -248,4 +248,5 @@ fn is_reserved_windows_name(name: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "tests/download.rs"]
 mod tests;

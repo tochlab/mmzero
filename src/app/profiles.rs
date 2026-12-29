@@ -110,4 +110,5 @@ impl ProfileCache {
 }
 
 #[cfg(test)]
+#[path = "../tests/app/profiles.rs"]
 mod tests;

@@ -1451,5 +1451,5 @@ fn navigation_panel_width(window_width: f32, preferred_percent: f32) -> Navigati
 }
 
 #[cfg(test)]
-#[path = "navigation/tests.rs"]
+#[path = "../tests/app/navigation.rs"]
 mod tests;

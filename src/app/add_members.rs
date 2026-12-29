@@ -298,4 +298,5 @@ fn add_members_modal(
 }
 
 #[cfg(test)]
+#[path = "../tests/app/add_members.rs"]
 mod tests;

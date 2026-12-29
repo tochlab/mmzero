@@ -611,4 +611,5 @@ fn window_active(hidden: bool, viewport: (Option<bool>, Option<bool>)) -> bool {
 }
 
 #[cfg(test)]
+#[path = "tests/app/mod.rs"]
 mod tests;

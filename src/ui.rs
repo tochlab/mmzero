@@ -755,6 +755,7 @@ fn replace_mention(
 }
 
 #[cfg(test)]
+#[path = "tests/ui_mention.rs"]
 mod mention_tests;
 
 #[derive(Clone, Copy)]
@@ -1240,4 +1241,5 @@ fn toggle_line_prefix(
 }
 
 #[cfg(test)]
+#[path = "tests/ui/mod.rs"]
 mod tests;

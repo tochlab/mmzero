@@ -67,4 +67,5 @@ fn is_post_id(value: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../tests/mattermost/permalink.rs"]
 mod tests;

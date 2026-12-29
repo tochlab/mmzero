@@ -133,4 +133,5 @@ impl App {
 }
 
 #[cfg(test)]
+#[path = "../tests/app/drop_files.rs"]
 mod tests;

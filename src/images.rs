@@ -463,7 +463,9 @@ pub fn decode_image(bytes: &[u8], max_side: u32) -> Result<DecodedImage, ApiErro
 }
 
 #[cfg(test)]
+#[path = "tests/images.rs"]
 mod tests;
 
 #[cfg(test)]
+#[path = "tests/images_custom_emoji.rs"]
 mod custom_emoji_tests;

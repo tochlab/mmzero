@@ -314,4 +314,5 @@ fn emoji_size(ctx: &egui::Context) -> f32 {
 }
 
 #[cfg(test)]
+#[path = "../tests/app/emoji_loader.rs"]
 mod tests;

@@ -144,4 +144,5 @@ fn resolve_emoji(
 }
 
 #[cfg(test)]
+#[path = "tests/custom_status.rs"]
 mod tests;

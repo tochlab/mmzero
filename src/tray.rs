@@ -1281,4 +1281,5 @@ pub(crate) fn should_hide_on_close(
 }
 
 #[cfg(test)]
+#[path = "tests/tray.rs"]
 mod tests;

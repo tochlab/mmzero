@@ -95,4 +95,5 @@ pub fn local_day(timestamp_ms: i64) -> Option<jiff::civil::Date> {
 }
 
 #[cfg(test)]
+#[path = "tests/display.rs"]
 mod tests;

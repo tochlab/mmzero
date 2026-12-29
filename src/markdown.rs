@@ -548,4 +548,5 @@ fn url_end(text: &str) -> usize {
 }
 
 #[cfg(test)]
+#[path = "tests/markdown.rs"]
 mod tests;

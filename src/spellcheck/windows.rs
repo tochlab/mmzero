@@ -181,5 +181,5 @@ fn current_input_languages() -> Vec<String> {
 }
 
 #[cfg(test)]
-#[path = "windows/tests.rs"]
+#[path = "../tests/spellcheck/windows.rs"]
 mod tests;

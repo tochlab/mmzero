@@ -319,4 +319,5 @@ impl EmojiTextures {
 }
 
 #[cfg(test)]
+#[path = "tests/emoji.rs"]
 mod tests;

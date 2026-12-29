@@ -745,4 +745,5 @@ fn shortcode_end(chars: &[(usize, char)], index: usize) -> Option<usize> {
 }
 
 #[cfg(test)]
+#[path = "../tests/spellcheck/mod.rs"]
 mod tests;

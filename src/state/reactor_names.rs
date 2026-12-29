@@ -75,4 +75,5 @@ impl ReactorNamesState {
 }
 
 #[cfg(test)]
+#[path = "../tests/state/reactor_names.rs"]
 mod tests;

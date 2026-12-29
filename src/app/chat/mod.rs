@@ -1684,4 +1684,5 @@ mod cull_stats {
 }
 
 #[cfg(test)]
+#[path = "../../tests/app/chat.rs"]
 mod tests;

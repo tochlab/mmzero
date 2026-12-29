@@ -1104,4 +1104,5 @@ impl App {
 }
 
 #[cfg(test)]
+#[path = "../tests/app/events.rs"]
 mod tests;

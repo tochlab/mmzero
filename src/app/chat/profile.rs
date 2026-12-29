@@ -353,4 +353,5 @@ fn auth_service_label(service: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/app/chat_profile.rs"]
 mod tests;

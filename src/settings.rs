@@ -1155,4 +1155,5 @@ fn replace_file(source: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
+#[path = "tests/settings.rs"]
 mod tests;

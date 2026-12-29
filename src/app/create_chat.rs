@@ -722,4 +722,5 @@ pub(super) fn random_channel_slug() -> String {
 }
 
 #[cfg(test)]
+#[path = "../tests/app/create_chat.rs"]
 mod tests;

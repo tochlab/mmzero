@@ -351,4 +351,5 @@ fn take_message_permalinks(
 }
 
 #[cfg(test)]
+#[path = "../tests/app/permalinks.rs"]
 mod tests;

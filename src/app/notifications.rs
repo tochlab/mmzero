@@ -308,4 +308,5 @@ mod backend {
 }
 
 #[cfg(test)]
+#[path = "../tests/app/notifications.rs"]
 mod tests;

@@ -116,6 +116,7 @@ pub(crate) fn retry_delay(error: &ApiError, attempt: usize) -> Duration {
 }
 
 #[cfg(test)]
+#[path = "../tests/mattermost/error.rs"]
 mod tests;
 
 async fn read_capped<F>(

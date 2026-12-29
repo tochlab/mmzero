@@ -362,4 +362,5 @@ fn image_button(ui: &mut egui::Ui, texture: &egui::TextureHandle) -> egui::Respo
 }
 
 #[cfg(test)]
+#[path = "../tests/app/reaction_picker.rs"]
 mod tests;

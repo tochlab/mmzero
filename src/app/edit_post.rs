@@ -280,4 +280,5 @@ impl App {
 }
 
 #[cfg(test)]
+#[path = "../tests/app/edit_post.rs"]
 mod tests;

@@ -272,5 +272,5 @@ fn blend_over(pixel: &mut [u8; 4], color: [u8; 4], alpha: u8) {
 }
 
 #[cfg(test)]
-#[path = "icon_shape/tests.rs"]
+#[path = "tests/icon_shape.rs"]
 mod tests;

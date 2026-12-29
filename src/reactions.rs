@@ -46,4 +46,5 @@ pub fn groups(reactions: &[Reaction], current_user_id: Option<&str>) -> Vec<Reac
 }
 
 #[cfg(test)]
+#[path = "tests/reactions.rs"]
 mod tests;

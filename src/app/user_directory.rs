@@ -151,4 +151,5 @@ pub(super) fn user_matches(user: &MentionUser, query: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../tests/app/user_directory.rs"]
 mod tests;

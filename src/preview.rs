@@ -125,4 +125,5 @@ pub(crate) fn summary(post: &Post) -> &str {
 }
 
 #[cfg(test)]
+#[path = "tests/preview.rs"]
 mod tests;

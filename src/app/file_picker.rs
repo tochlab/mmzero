@@ -530,4 +530,5 @@ impl App {
 }
 
 #[cfg(test)]
+#[path = "../tests/app/file_picker.rs"]
 mod tests;

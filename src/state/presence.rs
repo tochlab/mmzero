@@ -77,4 +77,5 @@ impl PresenceState {
 }
 
 #[cfg(test)]
+#[path = "../tests/state/presence.rs"]
 mod tests;

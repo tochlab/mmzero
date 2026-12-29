@@ -707,4 +707,5 @@ fn file_stream(
 }
 
 #[cfg(test)]
+#[path = "../../tests/mattermost/client_path.rs"]
 mod path_tests;

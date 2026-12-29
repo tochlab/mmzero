@@ -439,4 +439,5 @@ fn decode_directory_string(tag: u8, bytes: &[u8]) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "tests/certificates.rs"]
 mod tests;

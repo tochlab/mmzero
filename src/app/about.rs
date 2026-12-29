@@ -30,4 +30,5 @@ impl App {
 }
 
 #[cfg(test)]
+#[path = "../tests/app/about.rs"]
 mod tests;

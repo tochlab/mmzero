@@ -60,4 +60,5 @@ pub fn format_until(epoch_seconds: i64) -> String {
 }
 
 #[cfg(test)]
+#[path = "tests/status.rs"]
 mod tests;

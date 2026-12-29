@@ -80,4 +80,5 @@ impl CustomStatusState {
 }
 
 #[cfg(test)]
+#[path = "../tests/state/custom_status.rs"]
 mod tests;

@@ -104,4 +104,5 @@ pub(crate) fn save_pasted_image(image: &egui::ColorImage) -> Result<PathBuf, Str
 }
 
 #[cfg(test)]
+#[path = "tests/attachments.rs"]
 mod tests;

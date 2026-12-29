@@ -56,4 +56,5 @@ impl OwnStatusState {
 }
 
 #[cfg(test)]
+#[path = "../tests/state/status.rs"]
 mod tests;

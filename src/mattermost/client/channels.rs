@@ -523,4 +523,5 @@ fn collect_favorite_channel_ids(value: &serde_json::Value, ids: &mut HashSet<Str
 }
 
 #[cfg(test)]
+#[path = "../../tests/mattermost/client/channels.rs"]
 mod tests;

@@ -364,5 +364,5 @@ fn layout_to_language(layout: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-#[path = "linux/tests.rs"]
+#[path = "../tests/spellcheck/linux.rs"]
 mod tests;

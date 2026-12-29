@@ -190,4 +190,5 @@ impl ServerCertVerifier for PinnedCertVerifier {
 }
 
 #[cfg(test)]
+#[path = "../../tests/mattermost/client/tls.rs"]
 mod tests;

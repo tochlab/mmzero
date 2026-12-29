@@ -163,4 +163,5 @@ fn valid_lookup_name(name: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../tests/state/custom_emoji.rs"]
 mod tests;

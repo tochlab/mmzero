@@ -720,4 +720,5 @@ fn login_form_valid(
 }
 
 #[cfg(test)]
+#[path = "../tests/app/chrome.rs"]
 mod tests;

@@ -481,4 +481,5 @@ impl App {
 }
 
 #[cfg(test)]
+#[path = "../tests/app/custom_status.rs"]
 mod tests;

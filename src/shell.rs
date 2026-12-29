@@ -952,4 +952,5 @@ fn clear_color(ctx: &egui::Context) -> [f32; 4] {
 }
 
 #[cfg(test)]
+#[path = "tests/shell.rs"]
 mod tests;

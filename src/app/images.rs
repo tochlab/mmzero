@@ -732,4 +732,5 @@ pub(super) fn attachment_size(
 }
 
 #[cfg(test)]
+#[path = "../tests/app/images.rs"]
 mod tests;
