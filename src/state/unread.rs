@@ -66,7 +66,16 @@ impl AppState {
         let mut all_muted = true;
         let mut threads_counted = false;
 
-        for channel in self.channels.iter().chain(self.direct_channels.iter()) {
+        let mut seen_channels = HashSet::new();
+        for channel in self
+            .channels
+            .iter()
+            .chain(self.direct_channels.iter())
+            .chain(self.open_tab_channels.values())
+        {
+            if !seen_channels.insert(channel.id.as_str()) {
+                continue;
+            }
             let Some(unread) = self.unread.unread.get(&channel.id) else {
                 continue;
             };
@@ -184,6 +193,7 @@ impl AppState {
         if !self.posts.viewing_latest_messages
             || !self.posts.latest_loaded
             || self.posts.open_at_unread
+            || self.posts.refresh_pending
             || !self.window_active
             || self.thread.selected_thread.is_some()
             || self
@@ -213,7 +223,10 @@ impl AppState {
     }
 
     pub fn mark_current_thread_read(&mut self) -> Option<Action> {
-        if !self.window_active || self.thread.thread_open_at_unread {
+        if !self.window_active
+            || self.thread.thread_open_at_unread
+            || self.thread.thread_refresh_pending
+        {
             return None;
         }
         let thread_id = self.thread.selected_thread.clone()?;
@@ -267,6 +280,7 @@ impl AppState {
             .channels
             .iter()
             .chain(self.direct_channels.iter())
+            .chain(self.open_tab_channels.values())
             .map(|channel| channel.id.as_str())
             .collect::<HashSet<_>>();
         self.unread.muted = snapshot
@@ -308,6 +322,7 @@ impl AppState {
             && self.posts.viewing_latest_messages
             && self.posts.latest_loaded
             && !self.posts.open_at_unread
+            && !self.posts.refresh_pending
             && self.thread.selected_thread.is_none()
             && let Some(channel_id) = self.selected_channel.clone()
         {

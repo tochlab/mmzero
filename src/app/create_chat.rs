@@ -299,7 +299,7 @@ impl App {
                     self.overlays.thread_menu = None;
                     self.focus_composer = true;
                     self.highlighted_conversation = Some(channel.id.clone());
-                    self.load_posts(channel.id);
+                    self.open_channel(channel.id);
                 } else {
                     self.state.set_status("Channel created");
                     self.handle_action(Action::RefreshNavigation);

@@ -14,6 +14,7 @@ impl App {
         let mut theme = self.settings.theme;
         let mut font_size = self.settings.font_size;
         let mut send_shortcut = self.settings.send_shortcut;
+        let mut tabs_mode = self.settings.tabs_mode;
         let mut unread_on_top = self.settings.unread_on_top;
         let mut hide_join_leave = self.settings.hide_join_leave;
         let mut spell_check = self.settings.spell_check;
@@ -45,6 +46,12 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut theme, Theme::Dark, "Dark");
                         ui.radio_value(&mut theme, Theme::Light, "Light");
+                    });
+                    ui.add_space(10.0);
+                    ui.label("Chat layout");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut tabs_mode, false, "Classic");
+                        ui.radio_value(&mut tabs_mode, true, "Tabs");
                     });
                     ui.add_space(10.0);
                     ui.label("Send message with");
@@ -261,6 +268,9 @@ impl App {
         }
         if send_shortcut != self.settings.send_shortcut {
             self.set_send_shortcut(send_shortcut);
+        }
+        if tabs_mode != self.settings.tabs_mode {
+            self.set_tabs_mode(tabs_mode);
         }
         if unread_on_top != self.settings.unread_on_top {
             self.set_unread_on_top(unread_on_top);

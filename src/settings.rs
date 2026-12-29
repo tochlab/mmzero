@@ -28,6 +28,7 @@ const SEND_SHORTCUT_KEY: &str = "SendShortcut";
 const UNREAD_ONLY_KEY: &str = "UnreadOnly";
 const UNREAD_ON_TOP_KEY: &str = "UnreadOnTop";
 const HIDE_JOIN_LEAVE_KEY: &str = "HideJoinLeave";
+const TABS_KEY: &str = "Tabs";
 const SPELLCHECK_KEY: &str = "SpellCheck";
 const SPELLCHECK_LANGUAGE_KEY: &str = "SpellCheckLanguage";
 const SHOW_TRAY_ICON_KEY: &str = "ShowTrayIcon";
@@ -242,6 +243,7 @@ pub struct SettingsValues {
     pub unread_only: bool,
     pub unread_on_top: bool,
     pub hide_join_leave: bool,
+    pub tabs_mode: bool,
     pub spell_check: bool,
     pub spell_check_language: String,
     pub show_tray_icon: bool,
@@ -272,6 +274,7 @@ impl Default for SettingsValues {
             unread_only: false,
             unread_on_top: true,
             hide_join_leave: false,
+            tabs_mode: false,
             spell_check: true,
             spell_check_language: String::new(),
             show_tray_icon: true,
@@ -324,7 +327,7 @@ impl SettingsStore {
     }
 
     #[cfg(test)]
-    fn at_path(path: PathBuf) -> Self {
+    pub(crate) fn at_path(path: PathBuf) -> Self {
         let mut ini = Ini::new_cs();
         ini.set_default_section("__unsectioned__");
         Self {
@@ -463,6 +466,7 @@ impl SettingsStore {
         let unread_only = parse_ui_bool(&ini, UNREAD_ONLY_KEY, &mut warning);
         let unread_on_top = parse_ui_bool_or(&ini, UNREAD_ON_TOP_KEY, true, &mut warning);
         let hide_join_leave = parse_ui_bool(&ini, HIDE_JOIN_LEAVE_KEY, &mut warning);
+        let tabs_mode = parse_ui_bool(&ini, TABS_KEY, &mut warning);
         let spell_check = parse_ui_bool_or(&ini, SPELLCHECK_KEY, true, &mut warning);
         let spell_check_language = ini
             .get(UI_SECTION, SPELLCHECK_LANGUAGE_KEY)
@@ -560,6 +564,7 @@ impl SettingsStore {
             unread_only,
             unread_on_top,
             hide_join_leave,
+            tabs_mode,
             spell_check,
             spell_check_language,
             show_tray_icon,
@@ -621,6 +626,7 @@ impl SettingsStore {
             unread_only: values.unread_only,
             unread_on_top: values.unread_on_top,
             hide_join_leave: values.hide_join_leave,
+            tabs_mode: values.tabs_mode,
             spell_check: values.spell_check,
             spell_check_language: values.spell_check_language.trim().to_owned(),
             show_tray_icon: values.show_tray_icon,
@@ -693,6 +699,15 @@ impl SettingsStore {
             UI_SECTION,
             HIDE_JOIN_LEAVE_KEY,
             Some(if normalized.hide_join_leave {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        updated_ini.setstr(
+            UI_SECTION,
+            TABS_KEY,
+            Some(if normalized.tabs_mode {
                 "true"
             } else {
                 "false"

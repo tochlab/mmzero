@@ -154,11 +154,15 @@ impl App {
                         .set_status("The message was deleted before the edit was saved");
                 }
                 self.state.set_status("Message deleted");
+                let deleted_post_id = post_id.clone();
                 let actions = self.state.apply_event(UiEvent::PostDeleted {
                     post_id,
                     channel_id,
                     root_id,
                 });
+                if !self.tabs.is_empty() {
+                    self.tabs_on_post_deleted(&deleted_post_id);
+                }
                 self.handle_actions(actions);
             }
             Err(error) if error.is_unauthorized() => {

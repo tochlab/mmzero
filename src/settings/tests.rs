@@ -177,6 +177,7 @@ fn theme_and_window_roundtrip() {
         unread_only: true,
         unread_on_top: false,
         hide_join_leave: true,
+        tabs_mode: true,
         spell_check: false,
         spell_check_language: "ru-RU".to_owned(),
         show_tray_icon: false,
@@ -205,6 +206,7 @@ fn theme_and_window_roundtrip() {
     assert!(loaded.values.unread_only);
     assert!(!loaded.values.unread_on_top);
     assert!(loaded.values.hide_join_leave);
+    assert!(loaded.values.tabs_mode);
     assert!(!loaded.values.spell_check);
     assert_eq!(loaded.values.spell_check_language, "ru-RU");
     assert!(!loaded.values.show_tray_icon);
@@ -601,6 +603,35 @@ fn hide_join_leave_defaults_to_off_and_round_trips() {
 }
 
 #[test]
+fn tabs_mode_defaults_to_classic_and_round_trips() {
+    let default_path = test_path("tabs-default.ini");
+    let loaded = SettingsStore::load_from_path(default_path);
+    assert!(!loaded.values.tabs_mode);
+
+    let path = test_path("tabs-mode.ini");
+    let mut store = SettingsStore::at_path(path.clone());
+    let mut saved = values("https://example.org", "user", DEFAULT_FONT_SIZE);
+    saved.tabs_mode = true;
+    assert!(store.save(&saved).unwrap());
+    let loaded = SettingsStore::load_from_path(path.clone());
+    assert!(loaded.values.tabs_mode);
+    let mut parsed = Ini::new_cs();
+    parsed.read(fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(parsed.get(UI_SECTION, TABS_KEY).as_deref(), Some("true"));
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn invalid_tabs_mode_falls_back_to_classic() {
+    let path = test_path("invalid-tabs-mode.ini");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "[UI]\nTabs = maybe\n").unwrap();
+    let loaded = SettingsStore::load_from_path(path);
+    assert!(!loaded.values.tabs_mode);
+    assert!(loaded.warning.unwrap_or_default().contains("Tabs"));
+}
+
+#[test]
 fn spell_check_defaults_on_and_round_trips() {
     let default_path = test_path("spell-check-default.ini");
     let loaded = SettingsStore::load_from_path(default_path);
@@ -830,6 +861,7 @@ fn saving_clamps_out_of_range_window_geometry() {
         unread_only: false,
         unread_on_top: true,
         hide_join_leave: false,
+        tabs_mode: false,
         spell_check: true,
         spell_check_language: String::new(),
         show_tray_icon: true,

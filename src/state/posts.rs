@@ -314,6 +314,7 @@ impl AppState {
             .iter_mut()
             .chain(self.direct_channels.iter_mut())
             .find(|channel| channel.id == channel_id)
+            .or_else(|| self.open_tab_channels.get_mut(channel_id))
         {
             let previous_sort_time = channel.root_activity_timestamp();
             is_new_post = create_at > previous_sort_time;

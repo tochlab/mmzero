@@ -714,8 +714,14 @@ impl App {
         if close || esc_pressed {
             self.overlays.profile_card = None;
             let channel_id = reply_channel;
-            self.close_thread_view();
             self.focus_composer = true;
+            if self.settings.tabs_mode {
+                if let Some(channel_id) = channel_id {
+                    self.go_back_to_channel(channel_id);
+                }
+                return;
+            }
+            self.close_thread_view();
             if let Some(channel_id) = channel_id {
                 self.jump_to_post(channel_id, root_id);
             }
@@ -809,21 +815,30 @@ impl App {
             .filter(|key| composer_key_belongs_to_channel(key, channel_id))
             .cloned()
             .collect();
-        if keys.is_empty() {
-            return;
-        }
         for key in keys {
-            if let Some(paths) = self.attachments.remove(&key) {
-                for path in paths {
-                    if !self
-                        .pending_send
-                        .as_ref()
-                        .is_some_and(|pending| pending.files.contains(&path))
-                    {
-                        delete_pasted_image(&path);
-                    }
-                }
+            self.remove_composer_key_attachments(&key);
+        }
+    }
+
+    pub(super) fn remove_composer_key_attachments(&mut self, composer_key: &str) {
+        let Some(paths) = self.attachments.remove(composer_key) else {
+            return;
+        };
+        for path in paths {
+            if !self
+                .pending_send
+                .as_ref()
+                .is_some_and(|pending| pending.files.contains(&path))
+            {
+                delete_pasted_image(&path);
             }
+        }
+        if self
+            .attachment_picker
+            .as_ref()
+            .is_some_and(|picker| picker.composer_key == composer_key)
+        {
+            self.attachment_picker = None;
         }
         ui::reset_composer_panel_height(&self.events.ctx);
     }
@@ -924,6 +939,8 @@ impl App {
         let scroll_anchor = self.state.posts.scroll_anchor_post_id.clone();
         let custom_emoji = &self.state.custom_emoji;
         let load_images = self.image_viewer.is_none();
+        let tabs_mode = self.settings.tabs_mode;
+        let show_header_identity = !tabs_mode;
         let images = &mut self.images;
         let markdown = &mut self.markdown;
         let emoji_textures = &mut self.emoji_textures;
@@ -957,48 +974,6 @@ impl App {
                 } else {
                     "Add to Favorites"
                 };
-                let star_size = ui.spacing().interact_size.y;
-                let star = egui::Button::new("")
-                    .frame(false)
-                    .min_size(egui::vec2(star_size, star_size));
-                let star_response = ui.add_enabled(!channel_favorite_pending, star);
-                paint_favorite_star(
-                    ui,
-                    star_response.rect,
-                    channel_favorite,
-                    star_response.hovered(),
-                );
-                if star_response.on_hover_text(hint).clicked() {
-                    toggle_favorite = Some(!channel_favorite);
-                }
-                if let Some(user_id) = direct_peer_id.as_deref() {
-                    crate::avatar::user_avatar(
-                        ui,
-                        user_id,
-                        &label,
-                        crate::avatar::HEADER_SIZE,
-                        images,
-                        &mut presence,
-                        load_images,
-                    );
-                }
-                ui.label(egui::RichText::new(&label).size(title_size));
-                if let Some(user_id) = direct_peer_id.as_deref() {
-                    custom_statuses.mark_visible(user_id);
-                    if let Some(custom) = custom_statuses.get(user_id)
-                        && let Some(display) =
-                            crate::custom_status::CustomStatusDisplay::new(custom, custom_emoji)
-                    {
-                        display.emoji_response(ui, title_size);
-                        if !display.text.is_empty() {
-                            ui.label(egui::RichText::new(&display.text).weak());
-                        }
-                        if let Some(expiry) = &display.expiry {
-                            ui.weak(format!("until {expiry}"));
-                        }
-                        display.request_expiry_repaint(ui.ctx());
-                    }
-                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if show_pinned && ui.button(format!("📌 Pinned ({pinned_count})")).clicked() {
                         toggle_pinned = true;
@@ -1007,9 +982,90 @@ impl App {
                     {
                         toggle_members = true;
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let star_size = ui.spacing().interact_size.y;
+                        let star = egui::Button::new("")
+                            .frame(false)
+                            .min_size(egui::vec2(star_size, star_size));
+                        let star_response = ui.add_enabled(!channel_favorite_pending, star);
+                        paint_favorite_star(
+                            ui,
+                            star_response.rect,
+                            channel_favorite,
+                            star_response.hovered(),
+                        );
+                        if star_response.on_hover_text(hint).clicked() {
+                            toggle_favorite = Some(!channel_favorite);
+                        }
+                        if show_header_identity {
+                            if let Some(user_id) = direct_peer_id.as_deref() {
+                                crate::avatar::user_avatar(
+                                    ui,
+                                    user_id,
+                                    &label,
+                                    crate::avatar::HEADER_SIZE,
+                                    images,
+                                    &mut presence,
+                                    load_images,
+                                );
+                            }
+                            ui.label(egui::RichText::new(&label).size(title_size));
+                        }
+                        if let Some(user_id) = direct_peer_id.as_deref() {
+                            custom_statuses.mark_visible(user_id);
+                            if let Some(custom) = custom_statuses.get(user_id)
+                                && let Some(display) =
+                                    crate::custom_status::CustomStatusDisplay::new(
+                                        custom,
+                                        custom_emoji,
+                                    )
+                            {
+                                display.emoji_response(ui, title_size);
+                                if !display.text.is_empty() {
+                                    ui.label(egui::RichText::new(&display.text).weak());
+                                }
+                                if let Some(expiry) = &display.expiry {
+                                    ui.weak(format!("until {expiry}"));
+                                }
+                                display.request_expiry_repaint(ui.ctx());
+                            }
+                        }
+                        if tabs_mode
+                            && let Some(preview) = channel_description_preview(
+                                channel_header.as_deref(),
+                                channel_purpose.as_deref(),
+                            )
+                        {
+                            let response = ui
+                                .add(
+                                    egui::Label::new(egui::RichText::new(preview).weak())
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Click to show channel description");
+                            if response.clicked() {
+                                toggle_description = true;
+                            }
+                        }
+                    });
                 });
             });
-            if show_channel_description(
+            if tabs_mode {
+                if description_expanded
+                    && show_channel_description(
+                        ui,
+                        channel_id,
+                        channel_header.as_deref(),
+                        channel_purpose.as_deref(),
+                        true,
+                        markdown,
+                        custom_emoji,
+                    )
+                {
+                    toggle_description = true;
+                }
+            } else if show_channel_description(
                 ui,
                 channel_id,
                 channel_header.as_deref(),

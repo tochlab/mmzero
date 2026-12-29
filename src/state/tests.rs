@@ -70,6 +70,154 @@ fn state_with_channels() -> AppState {
 }
 
 #[test]
+fn preserving_view_team_switch_keeps_the_active_chat_and_tab_metadata() {
+    let mut state = state_with_channels();
+    state.selected_team = Some("team-a".to_owned());
+    state.prepare_load_posts("a".to_owned());
+    state.posts.posts = vec![post("p1", "a", 10)];
+    state.draft = "keep me".to_owned();
+    state.thread.selected_thread = Some("root".to_owned());
+    state.thread.thread_channel_id = Some("a".to_owned());
+    state.pinned.loaded = true;
+    state.pinned.channel_id = Some("a".to_owned());
+    state.members.loaded = true;
+    state.members.channel_id = Some("a".to_owned());
+    let other = Channel {
+        id: "other-team".to_owned(),
+        display_name: "Other".to_owned(),
+        name: "other".to_owned(),
+        channel_type: "O".to_owned(),
+        ..Channel::default()
+    };
+    state.remember_tab_channel(other.clone());
+    let data_generation = state.data_generation;
+    let generation = state.prepare_load_channels_preserving_view("team-b".to_owned());
+
+    assert_eq!(generation, state.channels_generation);
+    assert_eq!(state.data_generation, data_generation);
+    assert_eq!(state.selected_channel.as_deref(), Some("a"));
+    assert_eq!(state.draft, "keep me");
+    assert_eq!(state.posts.posts.len(), 1);
+    assert_eq!(state.thread.selected_thread.as_deref(), Some("root"));
+    assert!(state.pinned.loaded);
+    assert!(state.members.loaded);
+    assert_eq!(
+        state.channel("other-team").map(|c| c.display_name.as_str()),
+        Some("Other")
+    );
+    assert_eq!(state.channel_label("other-team"), "Other");
+    assert!(state.channels.is_empty());
+    assert!(state.threads.threads.is_empty());
+    assert!(!state.favorites.loaded);
+}
+
+#[test]
+fn tabs_keep_unread_and_notifications_for_other_teams_known() {
+    let mut state = state_with_channels();
+    let other = Channel {
+        id: "other-team".to_owned(),
+        display_name: "Other".to_owned(),
+        ..channel("other-team", 0)
+    };
+    state.remember_tab_channel(other);
+    state.unread.unread.insert(
+        "other-team".to_owned(),
+        ChannelUnread {
+            msg_count: 2,
+            mention_count: 1,
+            ..ChannelUnread::default()
+        },
+    );
+    let status = state.tray_status();
+    assert_eq!(status.conversations, 1);
+    assert_eq!(status.mentions, 1);
+    assert_eq!(status.badge_count, 1);
+
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot.states.insert(
+        "other-team".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            mention_count: 0,
+            last_viewed_at: 10,
+            membership_filtered: false,
+        },
+    );
+    snapshot.muted.insert("other-team".to_owned());
+    state.apply_unread_snapshot(snapshot);
+    assert!(state.unread.unread.contains_key("other-team"));
+    assert!(state.is_channel_muted("other-team"));
+}
+
+#[test]
+fn refresh_pending_blocks_premature_read_marking_and_snapshot_cleanup() {
+    let mut state = state_with_channels();
+    state.window_active = true;
+    state.prepare_load_posts("a".to_owned());
+    state.posts.posts = vec![post("p1", "a", 10)];
+    state.posts.latest_loaded = true;
+    state.posts.viewing_latest_messages = true;
+    state.posts.open_at_unread = false;
+    state.posts.refresh_pending = true;
+    state.unread.unread.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            mention_count: 0,
+            last_viewed_at: 0,
+            membership_filtered: false,
+        },
+    );
+
+    assert!(state.mark_current_channel_read().is_none());
+
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot.states.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            mention_count: 0,
+            last_viewed_at: 0,
+            membership_filtered: false,
+        },
+    );
+    state.apply_unread_snapshot(snapshot);
+    assert!(state.unread.unread.contains_key("a"));
+}
+
+#[test]
+fn thread_refresh_pending_blocks_read_marking_and_keeps_scroll_position() {
+    let mut state = state_with_channels();
+    state.window_active = true;
+    state.prepare_load_posts("a".to_owned());
+    state.thread.selected_thread = Some("root".to_owned());
+    state.thread.thread_channel_id = Some("a".to_owned());
+    state.thread.thread_loaded = true;
+    state.thread.thread_posts = vec![post("r1", "a", 10)];
+    state.thread.thread_viewing_latest = true;
+    state.thread.thread_last_reply_at = 10;
+    state.thread.thread_refresh_pending = true;
+    state.thread.thread_refresh = true;
+    assert!(state.mark_current_thread_read().is_none());
+    state.thread.thread_viewing_latest = false;
+
+    let generation = state.thread.thread_generation;
+    state.apply_event(UiEvent::ThreadLoaded {
+        generation,
+        root_id: "root".to_owned(),
+        result: Ok(ThreadPage {
+            posts: vec![post("r2", "a", 20)],
+            has_older: true,
+        }),
+    });
+    assert!(!state.thread.thread_refresh_pending);
+    assert!(!state.thread.thread_refresh);
+    assert!(!state.thread.thread_viewing_latest);
+    assert!(state.thread.thread_posts.iter().any(|p| p.id == "r1"));
+    assert!(state.thread.thread_posts.iter().any(|p| p.id == "r2"));
+}
+
+#[test]
 fn created_channels_are_added_once_and_replace_existing_entries() {
     let mut state = state_with_channels();
     state.add_channel(channel("new", 0));

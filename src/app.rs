@@ -33,6 +33,7 @@ mod session;
 mod settings_window;
 mod spellcheck;
 mod status;
+mod tabs;
 mod trusted_certificate;
 mod user_directory;
 mod user_picker;
@@ -123,6 +124,12 @@ pub struct App {
     attachments: HashMap<String, Vec<std::path::PathBuf>>,
     pasted_files: Vec<std::path::PathBuf>,
     pending_send: Option<PendingSend>,
+    tabs: Vec<tabs::Tab>,
+    active_tab: Option<u64>,
+    last_active_tab: Option<u64>,
+    next_tab_id: u64,
+    tabs_scroll_offset: f32,
+    tabs_scroll_max_offset: f32,
 
     profiles: profiles::ProfileCache,
     overlays: Overlays,
@@ -237,6 +244,12 @@ impl App {
             attachments: HashMap::new(),
             pasted_files: Vec::new(),
             pending_send: None,
+            tabs: Vec::new(),
+            active_tab: None,
+            last_active_tab: None,
+            next_tab_id: 0,
+            tabs_scroll_offset: 0.0,
+            tabs_scroll_max_offset: 0.0,
             profiles: profiles::ProfileCache::default(),
             overlays: Overlays::default(),
             requests: RequestIds::default(),
@@ -534,12 +547,27 @@ impl App {
                 self.navigate_image_viewer(direction);
             }
         }
+        if !self.has_modal() && self.settings.tabs_mode && self.tabs.len() > 1 {
+            let switch = ctx.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::CTRL, egui::Key::PageUp) {
+                    Some(false)
+                } else if input.consume_key(egui::Modifiers::CTRL, egui::Key::PageDown) {
+                    Some(true)
+                } else {
+                    None
+                }
+            });
+            if let Some(forward) = switch {
+                self.switch_tab(forward);
+            }
+        }
 
         self.discard_stale_edit_post();
         self.discard_stale_delete_post();
         self.handle_dropped_files(&ctx);
         self.handle_pasted_files(&ctx);
         self.show_navigation(ui);
+        self.show_chat_tabs(ui);
         if self.state.thread.selected_thread.is_some() {
             self.show_thread_screen(ui);
         } else {

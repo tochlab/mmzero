@@ -547,14 +547,21 @@ impl App {
                 UiEvent::ChannelsLoaded {
                     generation,
                     result: Ok(_),
-                } if *generation == self.state.data_generation
+                } if *generation == self.state.channels_generation
             );
             let channels_failed = matches!(
                 &event,
                 UiEvent::ChannelsLoaded {
                     generation,
                     result: Err(_),
-                } if *generation == self.state.data_generation
+                } if *generation == self.state.channels_generation
+            );
+            let navigation_loaded = matches!(
+                &event,
+                UiEvent::NavigationLoaded {
+                    generation,
+                    result: Ok(_),
+                } if *generation == self.state.navigation_generation
             );
             let thread_page_failed = match &event {
                 UiEvent::ThreadLoaded {
@@ -697,9 +704,42 @@ impl App {
                 )),
                 _ => None,
             };
+            let deleted_post_id = match &event {
+                UiEvent::PostDeleted { post_id, .. } => Some(post_id.clone()),
+                _ => None,
+            };
+            let sent_post = match &event {
+                UiEvent::PostSent(Ok(post), sent, ..) => Some((
+                    post.channel_id.to_string(),
+                    post.root_id.to_string(),
+                    sent.clone(),
+                )),
+                _ => None,
+            };
             let actions = self.state.apply_event(event);
             if let Some((channel_id, was_selected, had_open_thread)) = leave_success {
-                self.after_channel_left(&channel_id, was_selected, had_open_thread);
+                if self.settings.tabs_mode {
+                    self.tabs_on_channel_left(&channel_id);
+                    self.after_channel_left(&channel_id, false, false);
+                } else {
+                    if !self.tabs.is_empty() {
+                        self.tabs_on_channel_left(&channel_id);
+                    }
+                    self.after_channel_left(&channel_id, was_selected, had_open_thread);
+                }
+            }
+            if let Some((channel_id, root_id, sent)) = sent_post
+                && !self.tabs.is_empty()
+            {
+                self.handle_post_sent_for_tabs(&channel_id, &root_id, &sent);
+            }
+            if let Some(post_id) = deleted_post_id
+                && !self.tabs.is_empty()
+            {
+                self.tabs_on_post_deleted(&post_id);
+            }
+            if (channels_loaded || navigation_loaded) && !self.tabs.is_empty() {
+                self.prune_tabs_for_current_team();
             }
             if custom_emoji_changed {
                 self.heights.clear();
@@ -785,9 +825,7 @@ impl App {
                 }
                 match result {
                     Ok(root) => {
-                        if self.state.thread.thread_root_post.is_none() {
-                            self.state.thread.thread_root_post = Some(root);
-                        }
+                        self.state.thread.thread_root_post = Some(root);
                     }
                     Err(error) if error.is_unauthorized() => {
                         self.end_session(SessionEnd::Expired);
@@ -837,14 +875,16 @@ impl App {
                             existing.peer_name = Some(author_name.clone());
                             self.state.rebuild_labels_and_sort();
                         }
-                        self.state.close_thread();
+                        if !self.settings.tabs_mode {
+                            self.state.close_thread();
+                        }
                         self.state
                             .set_status(format!("Opened direct chat with {author_name}"));
                         self.focus_composer = true;
                         if waiting {
                             self.complete_direct_chat();
                         }
-                        self.load_posts(channel_id);
+                        self.open_channel(channel_id);
                     }
                     Err(error) if error.is_unauthorized() => {
                         self.end_session(SessionEnd::Expired);
@@ -956,6 +996,7 @@ impl App {
             .channels
             .iter()
             .chain(self.state.direct_channels.iter())
+            .chain(self.state.open_tab_channels.values())
             .map(|channel| channel.id.as_str())
             .collect::<std::collections::HashSet<_>>();
         self.previews.retain_channels(known.iter().copied());
@@ -983,9 +1024,9 @@ impl App {
     pub(super) fn handle_action(&mut self, action: Action) {
         match action {
             Action::LoadChannels(team_id) => self.load_channels(team_id),
-            Action::LoadPosts(channel_id) => self.load_posts(channel_id),
+            Action::LoadPosts(channel_id) => self.open_channel(channel_id),
             Action::LoadLatestPosts(channel_id) => self.load_latest_posts(channel_id),
-            Action::LoadThread(root_id) => self.load_thread(root_id),
+            Action::LoadThread(root_id) => self.open_thread_action(root_id),
             Action::LoadOlderPosts => self.load_older_posts(),
             Action::LoadOlderThread => self.load_older_thread(),
             Action::RefreshPosts(channel_id) => self.refresh_posts(channel_id),

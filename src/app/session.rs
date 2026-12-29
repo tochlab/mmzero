@@ -227,6 +227,11 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
+        if self.settings.tabs_mode {
+            self.switch_team_for_tabs(team_id);
+            return;
+        }
+        self.preserve_hidden_tab_before_classic_navigation();
         self.close_create_chat();
         self.close_add_members();
         self.overlays.navigation_menu = None;
@@ -525,7 +530,8 @@ impl App {
         }
         self.images.cancel_queued();
         let generation = self.state.prepare_load_thread(root_id.clone());
-        let needs_root = self.state.thread.thread_root_post.is_none();
+        let needs_root =
+            self.state.thread.thread_root_post.is_none() || self.state.thread.thread_refresh;
         if newly_opened {
             let thread = self
                 .state
@@ -612,7 +618,7 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
-        let Some(team_id) = self.state.selected_team.clone() else {
+        let Some(team_id) = self.active_tab_team_id() else {
             return;
         };
         if !self.state.begin_thread_follow(&thread_id, following) {
@@ -965,6 +971,7 @@ impl App {
         else {
             return;
         };
+        self.state.posts.refresh_pending = false;
         for kind in [
             TaskKind::JumpPost,
             TaskKind::Posts,
@@ -1022,6 +1029,13 @@ impl App {
         };
         let mut channels = self.state.channels.clone();
         channels.extend(self.state.direct_channels.clone());
+        let mut seen: std::collections::HashSet<String> =
+            channels.iter().map(|channel| channel.id.clone()).collect();
+        for channel in self.state.open_tab_channels.values() {
+            if seen.insert(channel.id.clone()) {
+                channels.push(channel.clone());
+            }
+        }
         let team_id = self.state.selected_team.clone();
 
         let all_team_ids = self
@@ -1156,7 +1170,7 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
-        let Some(team_id) = self.state.selected_team.clone() else {
+        let Some(team_id) = self.active_tab_team_id() else {
             return;
         };
         let events = self.sender();
@@ -1184,9 +1198,14 @@ impl App {
     pub(super) fn open_thread(&mut self, thread: UserThread) {
         self.overlays.profile_card = None;
         let root_id = thread.id.clone();
-        let channel_id = thread.post.channel_id.clone();
+        let channel_id = thread.post.channel_id.to_string();
+        if self.settings.tabs_mode {
+            self.focus_composer = true;
+            self.open_thread_tab(channel_id, root_id, Some(thread), None);
+            return;
+        }
         if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
-            self.load_posts(channel_id.to_string());
+            self.load_posts(channel_id);
         }
         self.state.select_thread(thread);
         self.load_thread(root_id);
@@ -1394,6 +1413,7 @@ impl App {
         self.threads_refresh_due = None;
         self.last_threads_refresh = None;
         self.recent_emoji_save_due = None;
+        self.clear_tabs();
     }
 
     pub(super) fn end_session(&mut self, end: super::SessionEnd) {

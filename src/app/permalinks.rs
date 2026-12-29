@@ -62,9 +62,8 @@ impl App {
                 return;
             };
             let site_base = api.site_base();
-            let team_name = self
-                .state
-                .selected_team
+            let team_id = self.active_tab_team_id();
+            let team_name = team_id
                 .as_deref()
                 .and_then(|team_id| self.state.teams.iter().find(|team| team.id == team_id))
                 .map(|team| team.name.as_str());
@@ -238,17 +237,47 @@ impl App {
     }
 
     pub(super) fn focus_thread_reply(&mut self, root_id: String, post_id: String) {
-        self.pending_thread_focus = Some(PendingThreadFocus {
-            root_id: root_id.clone(),
-            post_id,
-            pages_remaining: MAX_THREAD_FOCUS_PAGES,
-        });
+        if self.settings.tabs_mode {
+            let Some(channel_id) = self
+                .state
+                .thread
+                .thread_channel_id
+                .clone()
+                .or_else(|| self.state.selected_channel.clone())
+            else {
+                return;
+            };
+            self.open_thread_tab(channel_id, root_id, None, Some(post_id));
+            return;
+        }
+        self.schedule_thread_focus(root_id.clone(), post_id);
         self.load_thread(root_id);
     }
 
+    pub(super) fn schedule_thread_focus(&mut self, root_id: String, post_id: String) {
+        self.pending_thread_focus = Some(PendingThreadFocus {
+            root_id,
+            post_id,
+            pages_remaining: MAX_THREAD_FOCUS_PAGES,
+        });
+    }
+
     fn open_channel_post(&mut self, channel_id: String, post_id: String, root_id: Option<String>) {
+        if self.settings.tabs_mode {
+            match root_id {
+                Some(root_id) => {
+                    self.open_thread_tab(channel_id, root_id, None, Some(post_id));
+                }
+                None => {
+                    self.open_channel_at_post(channel_id, post_id);
+                }
+            }
+            self.focus_composer = false;
+            return;
+        }
         let channel_changed = self.state.selected_channel.as_deref() != Some(channel_id.as_str());
         if channel_changed {
+            self.preserve_hidden_tab_before_classic_navigation();
             self.load_posts(channel_id.clone());
         }
         self.cancel_unread_window(false);

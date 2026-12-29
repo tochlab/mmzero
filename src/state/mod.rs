@@ -117,6 +117,7 @@ pub struct PostsState {
     pub seen_unread_id: Option<String>,
 
     pub pending_refresh_posts: Option<String>,
+    pub refresh_pending: bool,
 
     deleted_posts: RecentPostIds,
     counted_replies: RecentPostIds,
@@ -143,6 +144,7 @@ impl Default for PostsState {
             unread_window_latest_at: 0,
             seen_unread_id: None,
             pending_refresh_posts: None,
+            refresh_pending: false,
             deleted_posts: RecentPostIds::default(),
             counted_replies: RecentPostIds::default(),
         }
@@ -167,6 +169,8 @@ pub struct ThreadState {
     pub thread_last_viewed_at: i64,
     pub thread_seen_unread_id: Option<String>,
     pub thread_unread_pages: usize,
+    pub thread_refresh_pending: bool,
+    pub thread_refresh: bool,
 }
 
 impl Default for ThreadState {
@@ -189,6 +193,8 @@ impl Default for ThreadState {
             thread_last_viewed_at: 0,
             thread_seen_unread_id: None,
             thread_unread_pages: 0,
+            thread_refresh_pending: false,
+            thread_refresh: false,
         }
     }
 }
@@ -329,6 +335,7 @@ pub struct AppState {
     pub channels: Vec<Channel>,
     pub direct_channels: Vec<Channel>,
     pub channel_labels: HashMap<String, String>,
+    pub open_tab_channels: HashMap<String, Channel>,
     pub selected_team: Option<String>,
     pub preferred_team_id: String,
     pub selected_channel: Option<String>,
@@ -371,6 +378,7 @@ pub struct AppState {
     pub pending_reactions: HashSet<(String, String)>,
     pub pending_leave_channels: HashSet<String>,
     pub data_generation: u64,
+    pub channels_generation: u64,
 
     pub refresh_generation: u64,
     pub unread_generation: u64,
@@ -389,6 +397,7 @@ impl AppState {
             channels: Vec::new(),
             direct_channels: Vec::new(),
             channel_labels: HashMap::new(),
+            open_tab_channels: HashMap::new(),
             selected_team: None,
             preferred_team_id: String::new(),
             selected_channel: None,
@@ -417,6 +426,7 @@ impl AppState {
             pending_reactions: HashSet::new(),
             pending_leave_channels: HashSet::new(),
             data_generation: 0,
+            channels_generation: 0,
             refresh_generation: 0,
             unread_generation: 0,
             navigation_generation: 0,
@@ -796,6 +806,18 @@ impl AppState {
             .iter()
             .chain(self.direct_channels.iter())
             .find(|channel| channel.id == channel_id)
+            .or_else(|| self.open_tab_channels.get(channel_id))
+    }
+
+    pub(crate) fn remember_tab_channel(&mut self, channel: Channel) {
+        self.open_tab_channels.insert(channel.id.clone(), channel);
+        self.rebuild_labels_and_sort();
+    }
+
+    pub(crate) fn forget_tab_channel(&mut self, channel_id: &str) {
+        if self.open_tab_channels.remove(channel_id).is_some() {
+            self.rebuild_labels_and_sort();
+        }
     }
 
     pub fn is_known_channel(&self, channel_id: &str) -> bool {
@@ -891,7 +913,57 @@ impl AppState {
         self.pending_reactions.clear();
         self.begin_operation(OperationKind::Channels);
         self.set_status("Loading channels…");
-        self.data_generation
+        self.channels_generation = self.channels_generation.wrapping_add(1);
+        self.channels_generation
+    }
+
+    pub fn prepare_load_channels_preserving_view(&mut self, team_id: String) -> u64 {
+        self.selected_team = Some(team_id);
+        self.unread_generation = self.unread_generation.wrapping_add(1);
+        self.navigation_generation = self.navigation_generation.wrapping_add(1);
+        self.threads.threads_generation = self.threads.threads_generation.wrapping_add(1);
+        self.channels.clear();
+        let keep: HashSet<String> = self.open_tab_channels.keys().cloned().collect();
+        self.unread
+            .unread
+            .retain(|channel_id, _| keep.contains(channel_id));
+        self.unread
+            .notification_levels
+            .retain(|channel_id, _| keep.contains(channel_id));
+        self.unread
+            .last_read_post_by_channel
+            .retain(|channel_id, _| keep.contains(channel_id));
+        self.unread
+            .pending_read_channels
+            .retain(|channel_id| keep.contains(channel_id));
+        self.unread
+            .last_read_request_at
+            .retain(|channel_id, _| keep.contains(channel_id));
+        self.unread
+            .pending_mute
+            .retain(|channel_id| keep.contains(channel_id));
+        self.unread
+            .muted
+            .retain(|channel_id| keep.contains(channel_id));
+        self.pending_notifications.clear();
+        self.threads.threads.clear();
+        self.threads.threads_page = 0;
+        self.threads.threads_has_more = false;
+        self.threads.threads_loaded = false;
+        self.threads.threads_load_failed = false;
+        self.threads.tray_signal = TraySignal::Unknown;
+        self.threads.pending_thread_reads.clear();
+        self.threads.thread_last_read_at.clear();
+        self.threads.pending_follows.clear();
+        self.threads.followed_threads.clear();
+        self.favorites.channels.clear();
+        self.favorites.pending.clear();
+        self.favorites.generation = self.favorites.generation.wrapping_add(1);
+        self.favorites.loaded = false;
+        self.begin_operation(OperationKind::Channels);
+        self.set_status("Loading channels…");
+        self.channels_generation = self.channels_generation.wrapping_add(1);
+        self.channels_generation
     }
 
     pub fn begin_threads_load(&mut self, reset: bool) -> Option<(u64, usize)> {
@@ -952,6 +1024,7 @@ impl AppState {
         self.posts.unread_window_latest_at = 0;
         self.posts.seen_unread_id = None;
         self.posts.pending_refresh_posts = None;
+        self.posts.refresh_pending = false;
         self.begin_operation(OperationKind::Posts);
         self.set_status("Loading messages…");
         self.data_generation
@@ -1123,8 +1196,11 @@ impl AppState {
         }
         self.posts.open_at_unread = false;
         self.posts.unread_window_loading = false;
+        self.posts.refresh_pending = false;
         self.thread.thread_open_at_unread = false;
         self.thread.thread_unread_pages = 0;
+        self.thread.thread_refresh_pending = false;
+        self.thread.thread_refresh = false;
         self.unread.pending_mute.clear();
         self.pending_leave_channels.clear();
         self.unread.pending_read_channels.clear();
@@ -1150,6 +1226,7 @@ impl AppState {
         self.channels.clear();
         self.direct_channels.clear();
         self.channel_labels.clear();
+        self.open_tab_channels.clear();
         self.selected_team = None;
         self.selected_channel = None;
         self.previous_channel = None;

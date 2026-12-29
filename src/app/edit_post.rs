@@ -188,6 +188,9 @@ impl App {
         post_id: String,
         result: Result<Post, ApiError>,
     ) {
+        if request_id != self.requests.edit_post {
+            return;
+        }
         let matches = self
             .edit_post
             .as_ref()
@@ -195,6 +198,9 @@ impl App {
         match result {
             Ok(post) => {
                 self.state.apply_post_edit(&post);
+                if self.settings.tabs_mode {
+                    self.handle_post_edit_across_tabs(&post);
+                }
                 self.cache_preview(&post.channel_id, &post);
                 if matches {
                     self.state.set_status("Message edited");
@@ -224,6 +230,26 @@ impl App {
             edit.pending = false;
             edit.focus = true;
             edit.error = Some("The edit result was lost; save the message again".to_owned());
+        }
+    }
+
+    pub(super) fn suspend_edit_post_for_tab_switch(&mut self) {
+        let pending = self.edit_post.as_ref().is_some_and(|edit| edit.pending);
+        if !pending {
+            return;
+        }
+        self.cancel_task(TaskKind::EditPost);
+        self.requests.edit_post = self.requests.edit_post.wrapping_add(1);
+        if let Some(edit) = self.edit_post.as_mut() {
+            edit.pending = false;
+            edit.focus = true;
+            edit.error = Some("Edit was interrupted when switching tabs".to_owned());
+        }
+    }
+
+    pub(super) fn resume_edit_post_after_tab_switch(&mut self) {
+        if let Some(edit) = self.edit_post.as_mut() {
+            edit.focus = true;
         }
     }
 

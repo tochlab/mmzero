@@ -339,7 +339,7 @@ impl AppState {
                 }
             }
             UiEvent::ChannelsLoaded { generation, result } => {
-                if generation != self.data_generation {
+                if generation != self.channels_generation {
                     return actions;
                 }
                 match result {
@@ -417,6 +417,7 @@ impl AppState {
                 }
                 match result {
                     Ok(page) => {
+                        self.posts.refresh_pending = false;
                         if let Some(channel_id) = self.selected_channel.clone() {
                             let has_older = page.has_older;
                             self.merge_refreshed_posts(&channel_id, page);
@@ -473,8 +474,11 @@ impl AppState {
                 {
                     return actions;
                 }
+                let refresh = self.thread.thread_refresh;
+                self.thread.thread_refresh = false;
                 match result {
                     Ok(page) => {
+                        self.thread.thread_refresh_pending = false;
                         self.thread.thread_loaded = true;
                         self.thread.thread_posts = merge_loaded_posts(
                             std::mem::take(&mut self.thread.thread_posts),
@@ -507,12 +511,21 @@ impl AppState {
                                 thread.last_reply = Some(post);
                             }
                         }
-                        self.thread.can_load_older_thread = page.has_older;
-                        self.thread.thread_viewing_latest = true;
-                        self.thread.thread_jump_to_latest = true;
+                        self.thread.can_load_older_thread =
+                            self.thread.can_load_older_thread || page.has_older && refresh;
+                        if !refresh {
+                            self.thread.can_load_older_thread = page.has_older;
+                            self.thread.thread_viewing_latest = true;
+                            self.thread.thread_jump_to_latest = true;
+                        }
                         self.clear_status();
                     }
-                    Err(error) => actions.extend(self.handle_api_error(&error)),
+                    Err(error) => {
+                        if !refresh {
+                            self.thread.thread_refresh_pending = false;
+                        }
+                        actions.extend(self.handle_api_error(&error));
+                    }
                 }
             }
             UiEvent::OlderThreadLoaded {
@@ -1152,6 +1165,7 @@ impl AppState {
             .iter_mut()
             .chain(self.direct_channels.iter_mut())
             .find(|channel| channel.id == channel_id)
+            .or_else(|| self.open_tab_channels.get_mut(channel_id))
         {
             let previous_sort_time = channel.root_activity_timestamp();
             if let Some(timestamp) = timestamp
@@ -1169,7 +1183,12 @@ impl AppState {
 
     pub(crate) fn rebuild_labels_and_sort(&mut self) {
         self.channel_labels.clear();
-        for channel in self.channels.iter().chain(self.direct_channels.iter()) {
+        for channel in self
+            .open_tab_channels
+            .values()
+            .chain(self.channels.iter())
+            .chain(self.direct_channels.iter())
+        {
             self.channel_labels
                 .insert(channel.id.clone(), display::channel_display_label(channel));
         }
