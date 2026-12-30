@@ -37,9 +37,10 @@ impl App {
         } else {
             self.state.selected_channel.is_some()
         };
+        let composer_enabled = !sending && target_available;
         let send_enabled =
             target_available && !sending && (!draft_empty || !selected_files.is_empty());
-        let attach_enabled = !sending && reply_channel.is_some();
+        let attach_enabled = composer_enabled && reply_channel.is_some();
         let mention_channel = if in_thread {
             reply_channel.clone()
         } else {
@@ -95,7 +96,7 @@ impl App {
                                         send_label,
                                         send_enabled,
                                         attach_enabled,
-                                        enabled: !sending,
+                                        enabled: composer_enabled,
                                         show_attach: true,
                                         editor_id: None,
                                         send_shortcut: self.settings.send_shortcut,
@@ -118,6 +119,7 @@ impl App {
         if !editing
             && !modal_open
             && !sending
+            && target_available
             && let Some(outcome) = row_outcome
         {
             let draft = if in_thread {

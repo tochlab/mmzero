@@ -26,6 +26,7 @@ impl App {
         let outcome = {
             let members = &self.state.members;
             let images = &mut self.images;
+            let members_loaded = members.loaded;
             let title = if members.loaded {
                 format!("Members ({})", members.members.len())
             } else {
@@ -45,10 +46,11 @@ impl App {
                     empty_text: "No members",
                 },
                 |ui| {
-                    if ui
-                        .small_button("Add")
-                        .on_hover_text("Add members to this channel")
-                        .clicked()
+                    if members_loaded
+                        && ui
+                            .small_button("Add")
+                            .on_hover_text("Add members to this channel")
+                            .clicked()
                     {
                         add = true;
                     }

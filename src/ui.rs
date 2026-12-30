@@ -117,17 +117,7 @@ pub fn composer_panel_height(ctx: &egui::Context) -> f32 {
 }
 
 pub fn reset_composer_panel_height(ctx: &egui::Context) {
-    let height = composer_panel_height(ctx);
-    let width = ctx.content_rect().width();
-    let panel_id = composer_panel_id(ctx);
-    ctx.data_mut(|data| {
-        data.insert_persisted(
-            panel_id,
-            egui::containers::panel::PanelState {
-                outer_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height)),
-            },
-        );
-    });
+    set_panel_outer_height(ctx, composer_panel_id(ctx), composer_panel_height(ctx));
 }
 
 pub fn reset_status_bar_height(ctx: &egui::Context) {
@@ -135,11 +125,15 @@ pub fn reset_status_bar_height(ctx: &egui::Context) {
     let line_height =
         ctx.fonts_mut(|fonts| fonts.row_height(&egui::TextStyle::Body.resolve(&style)));
     let height = line_height + 6.0;
-    let width = ctx.content_rect().width();
     let panel_id = ctx
         .viewport_id()
         .root_ui_id()
         .with_salt(egui::IdSalt::new("status-bar"));
+    set_panel_outer_height(ctx, panel_id, height);
+}
+
+fn set_panel_outer_height(ctx: &egui::Context, panel_id: egui::Id, height: f32) {
+    let width = ctx.content_rect().width();
     ctx.data_mut(|data| {
         data.insert_persisted(
             panel_id,
@@ -173,6 +167,20 @@ pub fn modal_header(ui: &mut egui::Ui, title: &str) -> bool {
 pub struct ModalResult {
     pub header_closed: bool,
     pub dismissed: bool,
+}
+
+impl ModalResult {
+    pub fn is_dismissed(&self) -> bool {
+        self.header_closed || self.dismissed
+    }
+}
+
+pub fn modal_width(ctx: &egui::Context, min: f32, max: f32) -> f32 {
+    modal_width_for_screen(ctx.content_rect().size(), min, max)
+}
+
+pub fn modal_width_for_screen(screen: egui::Vec2, min: f32, max: f32) -> f32 {
+    (screen.x - 48.0).clamp(min, max)
 }
 
 pub fn show_modal(
@@ -852,15 +860,7 @@ fn handle_composer_word_shortcuts(ctx: &egui::Context, id: egui::Id, text: &mut 
                 } else {
                     previous_word_boundary(text, cursor)
                 };
-                range = if shift {
-                    CCursorRange {
-                        primary: CCursor::new(next),
-                        secondary: range.secondary,
-                        h_pos: None,
-                    }
-                } else {
-                    CCursorRange::one(CCursor::new(next))
-                };
+                range = move_primary_cursor(range, next, shift);
             }
             ComposerWordShortcut::Right { shift } => {
                 let cursor = range.primary.index.0.min(char_count);
@@ -869,21 +869,28 @@ fn handle_composer_word_shortcuts(ctx: &egui::Context, id: egui::Id, text: &mut 
                 } else {
                     next_word_boundary(text, cursor)
                 };
-                range = if shift {
-                    CCursorRange {
-                        primary: CCursor::new(next),
-                        secondary: range.secondary,
-                        h_pos: None,
-                    }
-                } else {
-                    CCursorRange::one(CCursor::new(next))
-                };
+                range = move_primary_cursor(range, next, shift);
             }
         }
     }
 
     state.cursor.set_char_range(Some(range));
     state.store(ctx, id);
+}
+
+fn move_primary_cursor(
+    mut range: egui::text::CCursorRange,
+    next: usize,
+    shift: bool,
+) -> egui::text::CCursorRange {
+    use egui::text::{CCursor, CCursorRange};
+    if shift {
+        range.primary = CCursor::new(next);
+        range.h_pos = None;
+        range
+    } else {
+        CCursorRange::one(CCursor::new(next))
+    }
 }
 
 fn is_word_char(character: char) -> bool {

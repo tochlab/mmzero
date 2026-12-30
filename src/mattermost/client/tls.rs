@@ -93,6 +93,22 @@ fn crypto_provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
+fn verify_self_signature(
+    end_entity: &CertificateDer<'_>,
+    supported: &WebPkiSupportedAlgorithms,
+) -> bool {
+    let Some(parts) = crate::certificates::self_signature(end_entity) else {
+        return false;
+    };
+    supported.all.iter().any(|algorithm| {
+        algorithm.signature_alg_id().as_ref() == parts.signature_algorithm
+            && algorithm.public_key_alg_id().as_ref() == parts.public_key_algorithm
+            && algorithm
+                .verify_signature(parts.public_key, parts.tbs, parts.signature)
+                .is_ok()
+    })
+}
+
 #[derive(Debug)]
 struct PinnedCertVerifier {
     inner: Option<Arc<WebPkiServerVerifier>>,
@@ -140,6 +156,9 @@ impl ServerCertVerifier for PinnedCertVerifier {
             }
             other => return Err(other),
         };
+        if info.issuer == info.subject && !verify_self_signature(end_entity, &self.supported) {
+            return Err(Error::InvalidCertificate(CertificateError::BadSignature));
+        }
         let now_seconds = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
         if !info.is_valid_at(now_seconds) {
             let error = if now_seconds < info.not_before {

@@ -88,7 +88,12 @@ pub(crate) fn truncate_with_ellipsis(message: &str, max_chars: usize) -> String 
 }
 
 pub(crate) fn first_line(message: &str, max_chars: usize) -> String {
-    truncate_with_ellipsis(message.lines().next().unwrap_or("").trim(), max_chars)
+    let line = message
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    truncate_with_ellipsis(line, max_chars)
 }
 
 fn truncate_preview(message: &str) -> String {

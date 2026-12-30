@@ -317,7 +317,7 @@ fn layout_to_language(layout: &str) -> Option<&'static str> {
         "cz" | "cs" => Some("cs-CZ"),
         "sk" => Some("sk-SK"),
         "ua" | "uk" => Some("uk-UA"),
-        "by" | "be" => Some("be-BY"),
+        "by" => Some("be-BY"),
         "bg" => Some("bg-BG"),
         "rs" | "sr" => Some("sr-RS"),
         "hr" => Some("hr-HR"),

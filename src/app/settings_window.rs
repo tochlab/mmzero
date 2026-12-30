@@ -34,8 +34,8 @@ impl App {
         let mut notifications_attention = self.settings.notifications_attention;
         let trusted_certificates = self.settings.trusted_certificates.clone();
         let mut remove_trusted_certificate = None;
-        let width = (ctx.content_rect().width() - 48.0).clamp(360.0, 640.0);
-        let max_body_height = (ctx.content_rect().height() - 72.0).max(200.0);
+        let width = ui::modal_width(ctx, 240.0, 640.0);
+        let max_body_height = (ctx.content_rect().height() - 96.0).max(100.0);
         let modal = ui::show_modal(ctx, "settings-modal", "Settings", width, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("settings-modal-scroll")
@@ -257,7 +257,7 @@ impl App {
                     });
                 });
         });
-        if modal.header_closed || modal.dismissed {
+        if modal.is_dismissed() {
             self.overlays.settings_open = false;
         }
         if theme != self.settings.theme {

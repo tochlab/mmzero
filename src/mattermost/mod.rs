@@ -31,7 +31,7 @@ pub(crate) use error::JSON_BODY_LIMIT;
 #[cfg(test)]
 pub(crate) use models::{
     ChannelMember, ChannelUnreadResponse, PostList, PostMetadata, ThreadsResponse,
-    count_unread_root_posts, thread_page, unread_count,
+    count_unread_posts, count_unread_root_posts, thread_page, unread_count,
 };
 
 #[cfg(test)]

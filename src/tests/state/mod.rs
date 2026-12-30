@@ -812,6 +812,28 @@ fn unfollowed_direct_thread_replies_do_not_notify() {
 }
 
 #[test]
+fn own_root_replies_notify_at_mention_level_without_loaded_root() {
+    let mut state = notification_state();
+    with_current_user(&mut state, "me");
+    state.username = "alice".to_owned();
+    let mut root = post("root", "a", 10);
+    root.user_id = "me".to_owned().into();
+    state.apply_own_post(root);
+    state.posts.posts.clear();
+    state.threads.threads.clear();
+    state.threads.followed_threads.clear();
+    state
+        .unread
+        .notification_levels
+        .insert("a".to_owned(), NotificationLevel::Mention);
+    let mut reply = reply("r", "root", 30);
+    reply.user_id = "other".to_owned().into();
+    reply.channel_id = "a".to_owned().into();
+    state.apply_realtime_post(reply, false);
+    assert_eq!(state.take_pending_notifications().len(), 1);
+}
+
+#[test]
 fn own_posts_mark_their_thread_as_followed() {
     let mut state = state_with_channels();
     state.apply_own_post(post("root", "a", 10));
@@ -2298,7 +2320,6 @@ fn failed_read_mark_is_not_retried_for_the_same_post() {
     state.unread.pending_read_channels.insert("a".to_owned());
     state.apply_event(UiEvent::ReadMarkFailed {
         channel_id: "a".to_owned(),
-        post_id: "p".to_owned(),
         error: ApiError::Server {
             status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
             message: "temporary failure".to_owned(),
@@ -4994,4 +5015,357 @@ fn clear_pending_requests_releases_pending_channel_leave() {
     assert!(state.begin_channel_leave("a"));
     state.clear_pending_requests();
     assert!(!state.is_channel_leave_pending("a"));
+}
+
+#[test]
+fn refreshing_an_empty_channel_removes_stale_posts() {
+    let mut state = state_with_channels();
+    state.posts.posts = vec![post("a1", "a", 10), post("a2", "a", 20)];
+    state.begin_refresh_posts();
+    state.merge_refreshed_posts(
+        "a",
+        PostsPage {
+            posts: Vec::new(),
+            has_older: false,
+        },
+    );
+    assert!(state.posts.posts.is_empty());
+}
+
+#[test]
+fn realtime_posts_survive_an_empty_channel_refresh() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("old", "a", 10)];
+    state.begin_refresh_posts();
+    state.apply_realtime_post(post("new", "a", 20), false);
+    state.merge_refreshed_posts(
+        "a",
+        PostsPage {
+            posts: Vec::new(),
+            has_older: false,
+        },
+    );
+    assert_eq!(
+        state
+            .posts
+            .posts
+            .iter()
+            .map(|post| post.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["new"]
+    );
+}
+
+#[test]
+fn late_unread_snapshot_keeps_unread_when_local_history_is_stale() {
+    let mut state = state_with_channels();
+    state.window_active = true;
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("p10", "a", 10)];
+    state.posts.latest_loaded = true;
+    state.posts.viewing_latest_messages = true;
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot.states.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 1,
+            last_viewed_at: 10,
+            ..ChannelUnread::default()
+        },
+    );
+    state.apply_unread_snapshot(snapshot);
+    assert!(
+        state
+            .unread_for("a")
+            .is_some_and(|unread| unread.is_unread())
+    );
+    assert!(state.mark_current_channel_read().is_none());
+}
+
+#[test]
+fn failed_channel_refresh_clears_pending_without_allowing_premature_read() {
+    let mut state = state_with_channels();
+    state.window_active = true;
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("p10", "a", 10)];
+    state.posts.latest_loaded = true;
+    state.posts.viewing_latest_messages = true;
+    state.posts.refresh_pending = true;
+    let (data_generation, refresh_generation) = {
+        state.posts.refresh_pending = false;
+        let generations = state.begin_refresh_posts();
+        state.posts.refresh_pending = true;
+        generations
+    };
+    state.apply_event(UiEvent::PostsRefreshed {
+        data_generation,
+        refresh_generation,
+        result: Err(ApiError::Server {
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            message: "boom".to_owned(),
+        }),
+    });
+    assert!(!state.posts.refresh_pending);
+    assert!(state.posts.refresh_failed);
+    assert!(state.mark_current_channel_read().is_none());
+}
+
+#[test]
+fn failed_thread_read_is_not_applied_as_success_on_thread_refresh() {
+    let mut state = state_with_channels();
+    state.threads.threads = vec![user_thread("t1", "a", 20)];
+    state.select_thread(user_thread("t1", "a", 20));
+    state.thread.thread_viewing_latest = true;
+    state.apply_event(UiEvent::ThreadMarkFailed {
+        thread_id: "t1".to_owned(),
+        timestamp: 20,
+        error: ApiError::Server {
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            message: "boom".to_owned(),
+        },
+    });
+    let generation = state.threads.threads_generation;
+    state.apply_event(UiEvent::ThreadsLoaded {
+        generation,
+        reset: true,
+        page: 0,
+        result: Ok(ThreadsPage {
+            threads: vec![user_thread("t1", "a", 20)],
+            total: 1,
+        }),
+    });
+    let thread = state
+        .threads
+        .threads
+        .iter()
+        .find(|thread| thread.id == "t1")
+        .unwrap();
+    assert!(thread.is_unread());
+}
+
+#[test]
+fn saturated_history_stops_requesting_the_same_older_page() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    let mut newest = post("newest", "a", 100);
+    newest.message = "x".repeat(MAX_HISTORY_TEXT_BYTES - 1).into();
+    state.posts.posts = vec![newest];
+    let mut older = (0..PAGE_SIZE)
+        .map(|index| post(&format!("older-{index}"), "a", index as i64))
+        .collect::<Vec<_>>();
+    for post in &mut older {
+        post.message = "y".repeat(MAX_HISTORY_TEXT_BYTES / PAGE_SIZE + 1).into();
+    }
+    state.prepend_older_posts(older);
+    assert!(!state.posts.can_load_older);
+    assert_eq!(state.posts.posts.len(), 1);
+}
+
+#[test]
+fn thread_refresh_removes_replies_deleted_on_the_server() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.thread.selected_thread = Some("root".to_owned());
+    state.thread.thread_channel_id = Some("a".to_owned());
+    state.thread.thread_loaded = true;
+    state.thread.thread_refresh = true;
+    state.thread.thread_refresh_pending = true;
+    state.thread.thread_posts = vec![reply("r1", "root", 10), reply("r2", "root", 20)];
+    let generation = state.thread.thread_generation;
+    state.apply_event(UiEvent::ThreadLoaded {
+        generation,
+        root_id: "root".to_owned(),
+        result: Ok(ThreadPage {
+            posts: vec![reply("r2", "root", 20)],
+            has_older: false,
+        }),
+    });
+    assert_eq!(
+        state
+            .thread
+            .thread_posts
+            .iter()
+            .map(|post| post.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["r2"]
+    );
+}
+
+#[test]
+fn unread_window_invalidates_an_in_flight_posts_refresh() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.refresh_pending = true;
+    state.posts.refresh_failed = true;
+    let (data_generation, refresh_generation) = state.begin_refresh_posts();
+    state.begin_unread_window();
+    assert_ne!(state.refresh_generation, refresh_generation);
+    assert!(!state.posts.refresh_pending);
+    assert!(!state.posts.refresh_failed);
+    state.posts.posts = vec![post("existing", "a", 5)];
+    state.apply_event(UiEvent::PostsRefreshed {
+        data_generation,
+        refresh_generation,
+        result: Ok(PostsPage {
+            posts: vec![post("latest", "a", 50)],
+            has_older: false,
+        }),
+    });
+    assert!(!state.posts.latest_loaded);
+    assert_eq!(state.posts.posts.len(), 1);
+    assert_eq!(state.posts.posts[0].id.as_str(), "existing");
+}
+
+#[test]
+fn failed_membership_lookup_keeps_previous_mute_state() {
+    let mut state = state_with_channels();
+    state.unread.muted.insert("a".to_owned());
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot.membership_failed.insert("a".to_owned());
+    state.apply_unread_snapshot(snapshot);
+    assert!(state.unread.muted.contains("a"));
+}
+
+#[test]
+fn team_switch_preserves_thread_state_for_other_team_tabs() {
+    let mut state = state_with_channels();
+    state.selected_team = Some("team-a".to_owned());
+    state.threads.threads.push(user_thread("t1", "a", 20));
+    state.threads.followed_threads.insert("t1".to_owned());
+    state.prepare_load_channels_preserving_view("team-b".to_owned());
+    assert!(state.threads.threads.is_empty());
+    assert!(state.thread_by_id("t1").is_some());
+    let (generation, page) = state.begin_threads_load(true).unwrap();
+    state.apply_event(UiEvent::ThreadsLoaded {
+        generation,
+        reset: true,
+        page,
+        result: Ok(ThreadsPage::default()),
+    });
+    assert!(state.threads.followed_threads.contains("t1"));
+    assert!(state.thread_by_id("t1").is_some());
+    state.prepare_load_channels_preserving_view("team-a".to_owned());
+    assert!(state.threads.threads.iter().any(|thread| thread.id == "t1"));
+}
+
+#[test]
+fn realtime_unread_survives_a_snapshot_started_before_it() {
+    let mut state = state_with_channels();
+    let generation = state.begin_unread_refresh();
+    state.note_unread_post("a", false, false);
+    let mut snapshot = UnreadSnapshot::default();
+    snapshot
+        .states
+        .insert("a".to_owned(), ChannelUnread::default());
+    state.apply_event(UiEvent::UnreadRefreshed {
+        generation,
+        result: Ok(snapshot),
+    });
+    assert_eq!(state.unread_for("a").unwrap().msg_count, 1);
+}
+
+#[test]
+fn deleted_posts_are_not_resurrected_by_late_responses() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.latest_loaded = true;
+    let deleted = post("dead", "a", 10);
+    state.remove_post("dead", None);
+    state.apply_realtime_post(deleted.clone(), false);
+    assert!(state.posts.posts.is_empty());
+    state.merge_refreshed_posts(
+        "a",
+        PostsPage {
+            posts: vec![deleted.clone()],
+            has_older: false,
+        },
+    );
+    assert!(state.posts.posts.is_empty());
+    state.prepend_older_posts(vec![deleted.clone()]);
+    assert!(state.posts.posts.is_empty());
+    let generation = state.data_generation;
+    state.apply_event(UiEvent::PostsLoaded {
+        generation,
+        result: Ok(PostsPage {
+            posts: vec![deleted.clone()],
+            has_older: false,
+        }),
+    });
+    assert!(state.posts.posts.is_empty());
+    state.prepend_older_thread(ThreadPage {
+        posts: vec![deleted],
+        has_older: false,
+    });
+    assert!(state.thread.thread_posts.is_empty());
+}
+
+#[test]
+fn failed_read_mark_can_retry_after_the_request_interval() {
+    let mut state = state_with_channels();
+    state.selected_channel = Some("a".to_owned());
+    state.posts.posts = vec![post("p", "a", 1)];
+    state.window_active = true;
+    state.unread.pending_read_channels.insert("a".to_owned());
+    let actions = state.apply_event(UiEvent::ReadMarkFailed {
+        channel_id: "a".to_owned(),
+        error: ApiError::Server {
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            message: "temporary failure".to_owned(),
+        },
+    });
+    assert!(actions.contains(&Action::RefreshUnread));
+    assert!(!state.unread.last_read_post_by_channel.contains_key("a"));
+    assert!(state.mark_current_channel_read().is_none());
+    state.unread.last_read_request_at.insert(
+        "a".to_owned(),
+        std::time::Instant::now() - std::time::Duration::from_secs(2),
+    );
+    assert!(state.mark_current_channel_read().is_some());
+}
+
+#[test]
+fn saved_tab_channel_metadata_follows_navigation_updates() {
+    let mut state = state_with_channels();
+    state.remember_tab_channel(channel("a", 10));
+    let mut updated = channel("a", 10);
+    updated.display_name = "Renamed".to_owned();
+    state.set_channels(vec![updated]);
+    state.channels.clear();
+    assert_eq!(
+        state
+            .channel("a")
+            .map(|channel| channel.display_name.as_str()),
+        Some("Renamed")
+    );
+    assert_eq!(state.channel_label("a"), "Renamed");
+}
+
+#[test]
+fn late_read_mark_does_not_clear_unread_while_opening_at_unread() {
+    let mut state = state_with_channels();
+    state.window_active = true;
+    state.selected_channel = Some("a".to_owned());
+    state.posts.latest_loaded = true;
+    state.posts.viewing_latest_messages = true;
+    state.posts.open_at_unread = true;
+    state.unread.unread.insert(
+        "a".to_owned(),
+        ChannelUnread {
+            msg_count: 2,
+            mention_count: 0,
+            last_viewed_at: 0,
+            membership_filtered: false,
+        },
+    );
+    state.apply_event(UiEvent::ReadMarkSucceeded {
+        channel_id: "a".to_owned(),
+        post_id: "p".to_owned(),
+        create_at: 10,
+    });
+    assert!(
+        state
+            .unread_for("a")
+            .is_some_and(|unread| unread.is_unread())
+    );
 }

@@ -165,14 +165,18 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let outcome = self.show_menu_button(ui);
-                    if let Some(action) = outcome.action {
-                        self.pending_menu_action = Some(action);
-                    }
-                    if outcome.refresh_status {
-                        self.pending_status_refresh = true;
-                    }
+                    self.apply_menu_outcome(outcome);
                 });
             });
+    }
+
+    pub(super) fn apply_menu_outcome(&mut self, outcome: MenuOutcome) {
+        if let Some(action) = outcome.action {
+            self.pending_menu_action = Some(action);
+        }
+        if outcome.refresh_status {
+            self.pending_status_refresh = true;
+        }
     }
 
     pub(super) fn handle_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
@@ -255,12 +259,7 @@ impl App {
     }
 
     pub(super) fn open_settings(&mut self) {
-        if self
-            .overlays
-            .delete_post
-            .as_ref()
-            .is_some_and(|delete| delete.is_pending())
-        {
+        if self.overlays.delete_post_pending() {
             return;
         }
         self.close_transient_menus();
@@ -269,12 +268,7 @@ impl App {
     }
 
     pub(super) fn open_about(&mut self) {
-        if self
-            .overlays
-            .delete_post
-            .as_ref()
-            .is_some_and(|delete| delete.is_pending())
-        {
+        if self.overlays.delete_post_pending() {
             return;
         }
         self.close_transient_menus();

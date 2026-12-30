@@ -493,10 +493,7 @@ impl App {
             .as_deref()
             .map(|channel_id| self.state.channel_label(channel_id).to_owned())
             .filter(|label| !label.is_empty());
-        let reply_count = self
-            .state
-            .thread
-            .thread_root_post
+        let reply_count = root_post
             .as_ref()
             .map(|post| post.reply_count)
             .unwrap_or(self.state.thread.thread_posts.len() as i64);
@@ -717,7 +714,7 @@ impl App {
             self.focus_composer = true;
             if self.settings.tabs_mode {
                 if let Some(channel_id) = channel_id {
-                    self.go_back_to_channel(channel_id);
+                    self.close_thread_tab_to_channel(channel_id, root_id);
                 }
                 return;
             }
@@ -906,14 +903,9 @@ impl App {
         let latest_loaded = self.state.posts.latest_loaded;
         let viewing_latest = self.state.posts.viewing_latest_messages && latest_loaded;
         let focus_post_id = self.state.posts.focus_post_id.clone();
-        let pinned_known = self.state.pinned.loaded
-            && self.state.pinned.channel_id.as_deref() == channel_id.as_deref();
-        let pinned_count = if pinned_known {
-            self.state.pinned.posts.len()
-        } else {
-            0
-        };
-        let show_pinned = pinned_known && pinned_count > 0;
+        let show_pinned = self.state.pinned.loaded
+            && self.state.pinned.channel_id.as_deref() == channel_id.as_deref()
+            && !self.state.pinned.posts.is_empty();
         let show_members = channel_id
             .as_deref()
             .is_some_and(|id| !self.state.is_one_to_one_channel(id));
@@ -975,7 +967,7 @@ impl App {
                     "Add to Favorites"
                 };
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if show_pinned && ui.button(format!("📌 Pinned ({pinned_count})")).clicked() {
+                    if show_pinned && ui.button("📌").on_hover_text("Pinned messages").clicked() {
                         toggle_pinned = true;
                     }
                     if show_members && ui.button("👥").on_hover_text("Channel members").clicked()
@@ -1087,7 +1079,7 @@ impl App {
                     load_older = true;
                 }
                 if !viewing_latest && !posts_empty && ui.button("↓ Latest messages").clicked() {
-                    if latest_loaded {
+                    if latest_loaded && !self.state.posts.refresh_failed {
                         jump_to_latest = true;
                     } else {
                         reload_latest = true;
@@ -1283,7 +1275,8 @@ impl App {
 
         if channel_id.is_some() && !load_older {
             if scroll_anchor.is_none() {
-                self.state.posts.viewing_latest_messages = latest_loaded && reached_latest;
+                self.state.posts.viewing_latest_messages =
+                    latest_loaded && reached_latest && !self.state.posts.refresh_failed;
             }
             if scroll_anchor.is_none() && latest_loaded && reached_latest {
                 if let Some(action) = self.state.mark_current_channel_read_at(unread_flag) {

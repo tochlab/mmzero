@@ -1,5 +1,50 @@
 use super::*;
 
+use crate::settings::{LoadedSettings, SettingsStore, SettingsValues};
+use crate::ui::TestContextExt;
+
+fn test_app() -> App {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("mmzero-events-{}-{unique}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let store = SettingsStore::at_path(dir.join("mmzero.ini"));
+    let ctx = egui::Context::default();
+    let _ = ctx.run_test_ui(egui::RawInput::default(), |_| {});
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    App::new(
+        &ctx,
+        runtime,
+        LoadedSettings {
+            store,
+            values: SettingsValues::default(),
+            warning: None,
+        },
+    )
+}
+
+#[test]
+fn dropped_recent_emoji_save_result_does_not_block_retries() {
+    let mut app = test_app();
+    app.state.api = Some(crate::mattermost::ApiClient::new("https://chat.example.org").unwrap());
+    assert!(app.state.recent_emoji.increment("smile"));
+    let saved = app.state.recent_emoji.value();
+    app.recent_emoji_save_snapshot = Some(saved);
+    app.events_overflow
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    app.recover_from_dropped_events();
+    assert!(app.recent_emoji_save_snapshot.is_none());
+    assert!(app.recent_emoji_save_due.is_some());
+    assert!(app.state.recent_emoji.dirty);
+}
+
 #[test]
 fn events_are_tagged_with_the_session_generation() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);

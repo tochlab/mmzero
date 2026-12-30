@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::{StatusCode, Url};
 
-use super::models::{User, UserStatus};
+use super::models::{PostProps, User, UserStatus};
 fn test_post(user_id: &str, create_at: i64, post_type: &str, root_id: &str) -> Post {
     Post {
         id: format!("{user_id}-{create_at}").into(),
@@ -35,6 +35,7 @@ fn unread_root_count_ignores_membership_and_own_posts() {
         test_post("other", 9, "", ""),
     ];
     assert_eq!(count_unread_root_posts(&posts, 10, "me"), 1);
+    assert_eq!(count_unread_posts(&posts, 10, "me"), 2);
 }
 #[test]
 fn all_membership_system_post_types_are_recognized() {
@@ -1049,6 +1050,17 @@ fn parses_posted_websocket_event_from_string_payload() {
     assert_eq!(post.id, "post-id");
     assert_eq!(post.channel_id, "channel-id");
 }
+#[test]
+fn attachment_ts_ignores_unexpected_types_without_dropping_attachments() {
+    let props: PostProps = serde_json::from_value(serde_json::json!({
+        "attachments": [{ "text": "hello", "ts": true }]
+    }))
+    .unwrap();
+    assert_eq!(props.attachments.len(), 1);
+    assert_eq!(props.attachments[0].text.as_str(), "hello");
+    assert!(props.attachments[0].ts.is_none());
+}
+
 #[test]
 fn post_username_is_read_from_json() {
     let post: Post = serde_json::from_value(serde_json::json!({

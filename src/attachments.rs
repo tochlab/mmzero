@@ -41,7 +41,8 @@ pub(crate) fn pasted_image_fits(size: [usize; 2]) -> bool {
 }
 
 pub(crate) fn delete_pasted_image(path: &Path) {
-    if path.starts_with(pasted_image_dir()) {
+    let dir = pasted_image_dir();
+    if path.parent() == Some(dir.as_path()) {
         let _ = std::fs::remove_file(path);
     }
 }

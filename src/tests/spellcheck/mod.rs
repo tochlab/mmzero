@@ -35,6 +35,10 @@ fn skips_urls_mentions_shortcodes_and_code() {
         word_texts("check `bad` and ``also bad`` ok"),
         ["check", "and", "ok"]
     );
+    assert_eq!(
+        word_texts("see https://example.com/foo_(badword) ok"),
+        ["see", "ok"]
+    );
 }
 
 #[test]

@@ -79,7 +79,7 @@ pub struct LoginData {
 
 const MAX_RECENT_POST_IDS: usize = 4_096;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct RecentPostIds {
     ids: HashSet<String>,
     order: VecDeque<String>,
@@ -98,8 +98,18 @@ impl RecentPostIds {
         }
         true
     }
+
+    pub fn contains(&self, post_id: &str) -> bool {
+        self.ids.contains(post_id)
+    }
+
+    pub fn clear(&mut self) {
+        self.ids.clear();
+        self.order.clear();
+    }
 }
 
+#[derive(Clone)]
 pub struct PostsState {
     pub posts: Vec<Post>,
     pub can_load_older: bool,
@@ -118,6 +128,8 @@ pub struct PostsState {
 
     pub pending_refresh_posts: Option<String>,
     pub refresh_pending: bool,
+    pub refresh_failed: bool,
+    pub refresh_floor: i64,
 
     deleted_posts: RecentPostIds,
     counted_replies: RecentPostIds,
@@ -145,12 +157,15 @@ impl Default for PostsState {
             seen_unread_id: None,
             pending_refresh_posts: None,
             refresh_pending: false,
+            refresh_failed: false,
+            refresh_floor: 0,
             deleted_posts: RecentPostIds::default(),
             counted_replies: RecentPostIds::default(),
         }
     }
 }
 
+#[derive(Clone)]
 pub struct ThreadState {
     pub selected_thread: Option<String>,
     pub thread_posts: Vec<Post>,
@@ -171,6 +186,7 @@ pub struct ThreadState {
     pub thread_unread_pages: usize,
     pub thread_refresh_pending: bool,
     pub thread_refresh: bool,
+    pub thread_refresh_floor: i64,
 }
 
 impl Default for ThreadState {
@@ -195,6 +211,7 @@ impl Default for ThreadState {
             thread_unread_pages: 0,
             thread_refresh_pending: false,
             thread_refresh: false,
+            thread_refresh_floor: 0,
         }
     }
 }
@@ -215,6 +232,15 @@ pub struct FavoritesState {
     pub loaded: bool,
 }
 
+#[derive(Clone, Default)]
+pub struct TeamThreadsSnapshot {
+    pub threads: Vec<UserThread>,
+    pub page: usize,
+    pub has_more: bool,
+    pub loaded: bool,
+    pub load_failed: bool,
+}
+
 #[derive(Default)]
 pub struct ThreadsState {
     pub threads: Vec<UserThread>,
@@ -230,13 +256,16 @@ pub struct ThreadsState {
     pub tray_generation: u64,
     pub pending_thread_reads: HashSet<String>,
     pub thread_last_read_at: HashMap<String, i64>,
+    pub thread_read_suppressed: HashMap<String, i64>,
 
     pub pending_follows: HashMap<String, bool>,
+    pub pending_follow_teams: HashMap<String, String>,
 
     pub followed_threads: HashSet<String>,
+    pub team_snapshots: HashMap<String, TeamThreadsSnapshot>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PinnedState {
     pub open: bool,
     pub channel_id: Option<String>,
@@ -248,9 +277,16 @@ pub struct PinnedState {
     pub pending: HashSet<String>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct LocalUnreadDelta {
+    pub msg_count: i64,
+    pub mention_count: i64,
+}
+
 #[derive(Default)]
 pub struct UnreadState {
     pub unread: HashMap<String, ChannelUnread>,
+    pub local_unread: HashMap<String, LocalUnreadDelta>,
     pub last_read_post_by_channel: HashMap<String, String>,
     pub pending_read_channels: HashSet<String>,
     pub last_read_request_at: HashMap<String, Instant>,
@@ -350,6 +386,8 @@ pub struct AppState {
 
     pub threads: ThreadsState,
 
+    pub own_thread_ids: RecentPostIds,
+
     pub favorites: FavoritesState,
 
     pub pinned: PinnedState,
@@ -407,6 +445,7 @@ impl AppState {
             posts: PostsState::default(),
             thread: ThreadState::default(),
             threads: ThreadsState::default(),
+            own_thread_ids: RecentPostIds::default(),
             favorites: FavoritesState::default(),
             pinned: PinnedState::default(),
             members: MembersState::default(),
@@ -458,12 +497,22 @@ impl AppState {
     }
 
     pub fn is_thread_followed(&self, thread_id: &str) -> bool {
-        self.threads.followed_threads.contains(thread_id)
-            || self
-                .threads
-                .threads
-                .iter()
-                .any(|thread| thread.id == thread_id)
+        self.threads.followed_threads.contains(thread_id) || self.thread_by_id(thread_id).is_some()
+    }
+
+    pub fn thread_by_id(&self, thread_id: &str) -> Option<&UserThread> {
+        self.threads
+            .threads
+            .iter()
+            .find(|thread| thread.id == thread_id)
+            .or_else(|| {
+                self.threads.team_snapshots.values().find_map(|snapshot| {
+                    snapshot
+                        .threads
+                        .iter()
+                        .find(|thread| thread.id == thread_id)
+                })
+            })
     }
 
     pub fn is_thread_follow_pending(&self, thread_id: &str) -> bool {
@@ -550,23 +599,37 @@ impl AppState {
             return false;
         }
         self.threads.pending_follows.remove(thread_id);
+        let pending_team = self.threads.pending_follow_teams.remove(thread_id);
         if !succeeded {
             return true;
         }
         if following {
             self.threads.followed_threads.insert(thread_id.to_owned());
-            if !self
-                .threads
-                .threads
-                .iter()
-                .any(|thread| thread.id == thread_id)
-                && let Some(thread) = self.thread_record(thread_id)
+            if let Some(thread) = self.thread_record(thread_id)
+                && !self
+                    .threads
+                    .threads
+                    .iter()
+                    .any(|thread| thread.id == thread_id)
             {
-                self.threads.threads.push(thread);
+                let team_id = pending_team.or_else(|| self.selected_team.clone());
+                if team_id.as_deref() == self.selected_team.as_deref() {
+                    self.threads.threads.push(thread);
+                } else if let Some(team_id) = team_id {
+                    let snapshot = self.threads.team_snapshots.entry(team_id).or_default();
+                    if !snapshot.threads.iter().any(|thread| thread.id == thread_id) {
+                        snapshot.threads.push(thread);
+                    }
+                } else {
+                    self.threads.threads.push(thread);
+                }
             }
         } else {
             self.threads.followed_threads.remove(thread_id);
             self.threads.threads.retain(|thread| thread.id != thread_id);
+            for snapshot in self.threads.team_snapshots.values_mut() {
+                snapshot.threads.retain(|thread| thread.id != thread_id);
+            }
         }
         true
     }
@@ -644,6 +707,16 @@ impl AppState {
                 true
             }
         });
+        for snapshot in self.threads.team_snapshots.values_mut() {
+            snapshot.threads.retain(|thread| {
+                if thread.post.channel_id.as_str() == channel_id {
+                    removed_threads.insert(thread.id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         if self.thread.thread_channel_id.as_deref() == Some(channel_id)
             && let Some(thread_id) = self.thread.selected_thread.clone()
         {
@@ -652,8 +725,10 @@ impl AppState {
         for thread_id in &removed_threads {
             self.threads.followed_threads.remove(thread_id);
             self.threads.pending_follows.remove(thread_id);
+            self.threads.pending_follow_teams.remove(thread_id);
             self.threads.pending_thread_reads.remove(thread_id);
             self.threads.thread_last_read_at.remove(thread_id);
+            self.threads.thread_read_suppressed.remove(thread_id);
         }
 
         if self.previous_channel.as_deref() == Some(channel_id) {
@@ -742,6 +817,7 @@ impl AppState {
         self.data_generation = self.data_generation.wrapping_add(1);
         self.refresh_generation = self.refresh_generation.wrapping_add(1);
         self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
+        self.posts.pending_refresh_posts = None;
         self.set_status("Loading message…");
         Some((self.data_generation, self.posts.jump_generation))
     }
@@ -752,7 +828,10 @@ impl AppState {
         {
             return false;
         }
+        self.data_generation = self.data_generation.wrapping_add(1);
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
         self.posts.jump_generation = self.posts.jump_generation.wrapping_add(1);
+        self.posts.pending_refresh_posts = None;
         self.posts.focus_post_id = Some(post_id.to_owned());
         self.posts.scroll_anchor_post_id = Some(post_id.to_owned());
         self.posts.jump_to_latest = false;
@@ -814,6 +893,26 @@ impl AppState {
         self.rebuild_labels_and_sort();
     }
 
+    fn for_each_channel_copy_mut(&mut self, channel_id: &str, mut apply: impl FnMut(&mut Channel)) {
+        for channel in self
+            .channels
+            .iter_mut()
+            .filter(|channel| channel.id == channel_id)
+        {
+            apply(channel);
+        }
+        for channel in self
+            .direct_channels
+            .iter_mut()
+            .filter(|channel| channel.id == channel_id)
+        {
+            apply(channel);
+        }
+        if let Some(channel) = self.open_tab_channels.get_mut(channel_id) {
+            apply(channel);
+        }
+    }
+
     pub(crate) fn forget_tab_channel(&mut self, channel_id: &str) {
         if self.open_tab_channels.remove(channel_id).is_some() {
             self.rebuild_labels_and_sort();
@@ -830,9 +929,12 @@ impl AppState {
             .iter_mut()
             .find(|existing| existing.id == channel.id)
         {
-            *existing = channel;
+            *existing = channel.clone();
         } else {
-            self.channels.push(channel);
+            self.channels.push(channel.clone());
+        }
+        if let Some(stored) = self.open_tab_channels.get_mut(&channel.id) {
+            *stored = channel;
         }
         self.rebuild_labels_and_sort();
     }
@@ -870,6 +972,7 @@ impl AppState {
         self.unread_generation = self.unread_generation.wrapping_add(1);
         self.navigation_generation = self.navigation_generation.wrapping_add(1);
         self.threads.threads_generation = self.threads.threads_generation.wrapping_add(1);
+        self.threads.tray_generation = self.threads.tray_generation.wrapping_add(1);
         self.close_thread();
         self.posts.posts.clear();
         self.posts.can_load_older = false;
@@ -880,27 +983,14 @@ impl AppState {
         self.reset_members();
         self.channels.clear();
         self.unread.unread.clear();
+        self.unread.local_unread.clear();
         self.unread.notification_levels.clear();
         self.unread.last_read_post_by_channel.clear();
         self.unread.pending_read_channels.clear();
         self.unread.last_read_request_at.clear();
         self.unread.pending_mute.clear();
         self.pending_leave_channels.clear();
-        self.pending_notifications.clear();
-        self.threads.threads.clear();
-        self.threads.threads_page = 0;
-        self.threads.threads_has_more = false;
-        self.threads.threads_loaded = false;
-        self.threads.threads_load_failed = false;
-        self.threads.tray_signal = TraySignal::Unknown;
-        self.threads.pending_thread_reads.clear();
-        self.threads.thread_last_read_at.clear();
-        self.threads.pending_follows.clear();
-        self.threads.followed_threads.clear();
-        self.favorites.channels.clear();
-        self.favorites.pending.clear();
-        self.favorites.generation = self.favorites.generation.wrapping_add(1);
-        self.favorites.loaded = false;
+        self.reset_thread_list_and_favorites();
         self.posts.viewing_latest_messages = true;
         self.draft.clear();
         self.drafts.clear();
@@ -910,6 +1000,9 @@ impl AppState {
         self.posts.unread_window_latest_at = 0;
         self.posts.seen_unread_id = None;
         self.posts.pending_refresh_posts = None;
+        self.posts.refresh_pending = false;
+        self.posts.refresh_failed = false;
+        self.posts.refresh_floor = 0;
         self.pending_reactions.clear();
         self.begin_operation(OperationKind::Channels);
         self.set_status("Loading channels…");
@@ -918,14 +1011,18 @@ impl AppState {
     }
 
     pub fn prepare_load_channels_preserving_view(&mut self, team_id: String) -> u64 {
-        self.selected_team = Some(team_id);
+        let previous_team = self.selected_team.replace(team_id.clone());
         self.unread_generation = self.unread_generation.wrapping_add(1);
         self.navigation_generation = self.navigation_generation.wrapping_add(1);
         self.threads.threads_generation = self.threads.threads_generation.wrapping_add(1);
+        self.threads.tray_generation = self.threads.tray_generation.wrapping_add(1);
         self.channels.clear();
         let keep: HashSet<String> = self.open_tab_channels.keys().cloned().collect();
         self.unread
             .unread
+            .retain(|channel_id, _| keep.contains(channel_id));
+        self.unread
+            .local_unread
             .retain(|channel_id, _| keep.contains(channel_id));
         self.unread
             .notification_levels
@@ -945,6 +1042,43 @@ impl AppState {
         self.unread
             .muted
             .retain(|channel_id| keep.contains(channel_id));
+        if let Some(previous_team) = previous_team
+            && previous_team != team_id
+        {
+            let snapshot = TeamThreadsSnapshot {
+                threads: std::mem::take(&mut self.threads.threads),
+                page: self.threads.threads_page,
+                has_more: self.threads.threads_has_more,
+                loaded: self.threads.threads_loaded,
+                load_failed: self.threads.threads_load_failed,
+            };
+            self.threads.team_snapshots.insert(previous_team, snapshot);
+            if let Some(saved) = self.threads.team_snapshots.remove(&team_id) {
+                self.threads.threads = saved.threads;
+                self.threads.threads_page = saved.page;
+                self.threads.threads_has_more = saved.has_more;
+                self.threads.threads_loaded = saved.loaded;
+                self.threads.threads_load_failed = saved.load_failed;
+            } else {
+                self.threads.threads.clear();
+                self.threads.threads_page = 0;
+                self.threads.threads_has_more = false;
+                self.threads.threads_loaded = false;
+                self.threads.threads_load_failed = false;
+            }
+            self.threads.tray_signal = TraySignal::Unknown;
+        }
+        self.favorites.channels.clear();
+        self.favorites.pending.clear();
+        self.favorites.generation = self.favorites.generation.wrapping_add(1);
+        self.favorites.loaded = false;
+        self.begin_operation(OperationKind::Channels);
+        self.set_status("Loading channels…");
+        self.channels_generation = self.channels_generation.wrapping_add(1);
+        self.channels_generation
+    }
+
+    fn reset_thread_list_and_favorites(&mut self) {
         self.pending_notifications.clear();
         self.threads.threads.clear();
         self.threads.threads_page = 0;
@@ -954,16 +1088,15 @@ impl AppState {
         self.threads.tray_signal = TraySignal::Unknown;
         self.threads.pending_thread_reads.clear();
         self.threads.thread_last_read_at.clear();
+        self.threads.thread_read_suppressed.clear();
         self.threads.pending_follows.clear();
+        self.threads.pending_follow_teams.clear();
         self.threads.followed_threads.clear();
+        self.threads.team_snapshots.clear();
         self.favorites.channels.clear();
         self.favorites.pending.clear();
         self.favorites.generation = self.favorites.generation.wrapping_add(1);
         self.favorites.loaded = false;
-        self.begin_operation(OperationKind::Channels);
-        self.set_status("Loading channels…");
-        self.channels_generation = self.channels_generation.wrapping_add(1);
-        self.channels_generation
     }
 
     pub fn begin_threads_load(&mut self, reset: bool) -> Option<(u64, usize)> {
@@ -1025,6 +1158,8 @@ impl AppState {
         self.posts.seen_unread_id = None;
         self.posts.pending_refresh_posts = None;
         self.posts.refresh_pending = false;
+        self.posts.refresh_failed = false;
+        self.posts.refresh_floor = 0;
         self.begin_operation(OperationKind::Posts);
         self.set_status("Loading messages…");
         self.data_generation
@@ -1032,6 +1167,15 @@ impl AppState {
 
     pub fn prepare_load_thread(&mut self, root_id: String) -> u64 {
         self.set_selected_thread(root_id);
+        if self.thread.thread_refresh {
+            self.thread.thread_refresh_floor = self
+                .thread
+                .thread_posts
+                .iter()
+                .map(|post| post.create_at)
+                .max()
+                .unwrap_or(0);
+        }
         self.begin_operation(OperationKind::Thread);
         self.set_status("Loading thread…");
         self.thread.thread_generation
@@ -1089,6 +1233,13 @@ impl AppState {
 
     pub fn begin_refresh_posts(&mut self) -> (u64, u64) {
         self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        self.posts.refresh_floor = self
+            .posts
+            .posts
+            .iter()
+            .map(|post| post.create_at)
+            .max()
+            .unwrap_or(0);
         (self.data_generation, self.refresh_generation)
     }
 
@@ -1098,6 +1249,7 @@ impl AppState {
     }
 
     pub fn begin_unread_refresh(&mut self) -> u64 {
+        self.unread.local_unread.clear();
         self.unread_generation = self.unread_generation.wrapping_add(1);
         self.unread_generation
     }
@@ -1130,6 +1282,7 @@ impl AppState {
         self.thread.thread_root_post = Some(root);
 
         self.threads.thread_last_read_at.remove(&thread.id);
+        self.threads.thread_read_suppressed.remove(&thread.id);
     }
 
     fn set_selected_thread(&mut self, root_id: String) {
@@ -1147,6 +1300,7 @@ impl AppState {
             .cloned();
 
         self.threads.thread_last_read_at.remove(&root_id);
+        self.threads.thread_read_suppressed.remove(&root_id);
     }
 
     pub fn begin_operation(&mut self, kind: OperationKind) {
@@ -1197,6 +1351,8 @@ impl AppState {
         self.posts.open_at_unread = false;
         self.posts.unread_window_loading = false;
         self.posts.refresh_pending = false;
+        self.posts.refresh_failed = false;
+        self.posts.refresh_floor = 0;
         self.thread.thread_open_at_unread = false;
         self.thread.thread_unread_pages = 0;
         self.thread.thread_refresh_pending = false;
@@ -1206,6 +1362,7 @@ impl AppState {
         self.unread.pending_read_channels.clear();
         self.threads.pending_thread_reads.clear();
         self.threads.pending_follows.clear();
+        self.threads.pending_follow_teams.clear();
         self.favorites.pending.clear();
         self.pinned.pending.clear();
         self.pinned.loading = false;
@@ -1255,6 +1412,7 @@ impl AppState {
             tray_generation: self.threads.tray_generation.wrapping_add(1),
             ..ThreadsState::default()
         };
+        self.own_thread_ids.clear();
         self.favorites = FavoritesState {
             generation: self.favorites.generation.wrapping_add(1),
             ..FavoritesState::default()

@@ -1,11 +1,11 @@
 use crate::display;
 use crate::mattermost::{Channel, Post, UserThread};
-use crate::state::{MembersState, PinnedState, PostsState, ThreadState, UiEvent};
+use crate::state::{MembersState, PinnedState, PostsState, ThreadState};
 use crate::ui;
 
 use super::App;
 use super::edit_post::EditPost;
-use super::events::TaskKind;
+use super::events::{POST_VIEW_SIDE_PANEL_TASK_KINDS, POST_VIEW_TASK_KINDS, TaskKind};
 
 const TABS_SCROLL_BUTTON_SIZE: f32 = 20.0;
 const TABS_SCROLL_BUTTON_WIDTH: f32 = 22.0;
@@ -97,7 +97,6 @@ impl App {
 
     fn enable_tabs_mode(&mut self) {
         self.sync_tab_channels();
-        self.state.drafts.clear();
         if let Some(kind) = self.active_view_kind() {
             if let Some(index) = self.tabs.iter().position(|tab| tab.kind == kind) {
                 self.tabs[index].snapshot = None;
@@ -124,7 +123,7 @@ impl App {
         }
         let restore = self
             .last_active_tab
-            .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
+            .and_then(|id| self.tab(id))
             .map(|tab| tab.id)
             .or_else(|| {
                 self.tabs
@@ -270,17 +269,26 @@ impl App {
                                                     action = Some(TabBarAction::Activate(tab.id));
                                                 }
                                                 if let Some(badge_rich) = badge_rich {
-                                                    ui.add(egui::Label::new(badge_rich).extend());
+                                                    let badge = ui.add(
+                                                        egui::Label::new(badge_rich)
+                                                            .extend()
+                                                            .sense(egui::Sense::click()),
+                                                    );
+                                                    if badge.clicked() && action.is_none() {
+                                                        action =
+                                                            Some(TabBarAction::Activate(tab.id));
+                                                    }
                                                 }
                                                 if show_unread_dot {
                                                     let dot_size = (title_size * 0.5).max(4.0);
-                                                    let (dot_rect, _) = ui.allocate_exact_size(
-                                                        egui::vec2(
-                                                            dot_size,
-                                                            response.rect.height(),
-                                                        ),
-                                                        egui::Sense::hover(),
-                                                    );
+                                                    let (dot_rect, dot_response) = ui
+                                                        .allocate_exact_size(
+                                                            egui::vec2(
+                                                                dot_size,
+                                                                response.rect.height(),
+                                                            ),
+                                                            egui::Sense::click(),
+                                                        );
                                                     let color = if tab.muted {
                                                         ui.visuals().weak_text_color()
                                                     } else if tab.active {
@@ -293,6 +301,12 @@ impl App {
                                                         dot_size * 0.5,
                                                         color,
                                                     );
+                                                    let dot_response = dot_response
+                                                        .on_hover_text(tab.title.clone());
+                                                    if dot_response.clicked() && action.is_none() {
+                                                        action =
+                                                            Some(TabBarAction::Activate(tab.id));
+                                                    }
                                                 }
                                                 if !tab.pinned {
                                                     let close_text = if tab.active {
@@ -369,10 +383,7 @@ impl App {
                         full_title = format!("& {base_title}");
                         let unread = self
                             .state
-                            .threads
-                            .threads
-                            .iter()
-                            .find(|thread| thread.id == *root_id)
+                            .thread_by_id(root_id)
                             .map(|thread| {
                                 (
                                     self.state.is_thread_unread_visible(thread),
@@ -401,11 +412,34 @@ impl App {
         label.to_owned()
     }
 
+    fn tab(&self, id: u64) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    fn active_tab_entry(&self) -> Option<&Tab> {
+        self.tab(self.active_tab?)
+    }
+
+    fn channel_tab_id(&self, channel_id: &str) -> Option<u64> {
+        self.tabs
+            .iter()
+            .find(|tab| {
+                matches!(&tab.kind, TabKind::Channel { channel_id: existing } if existing == channel_id)
+            })
+            .map(|tab| tab.id)
+    }
+
     pub(super) fn active_tab_team_id(&self) -> Option<String> {
-        self.active_tab
-            .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
+        self.active_tab_entry()
             .and_then(|tab| tab.team_id.clone())
             .or_else(|| self.state.selected_team.clone())
+    }
+
+    pub(super) fn active_tab_is_thread(&self) -> bool {
+        self.settings.tabs_mode
+            && self
+                .active_tab_entry()
+                .is_some_and(|tab| matches!(tab.kind, TabKind::Thread { .. }))
     }
 
     pub(super) fn sync_tab_channels(&mut self) {
@@ -444,8 +478,7 @@ impl App {
             return None;
         }
         if let Some(team_id) = self
-            .active_tab
-            .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
+            .active_tab_entry()
             .filter(|tab| tab.kind.channel_id() == channel_id)
             .and_then(|tab| tab.team_id.clone())
         {
@@ -491,17 +524,51 @@ impl App {
         let Some(kind) = self.active_view_kind() else {
             return;
         };
-        let Some(index) = self
-            .tabs
-            .iter()
-            .position(|tab| tab.kind == kind && tab.snapshot.is_none())
-        else {
+        let Some(index) = self.tabs.iter().position(|tab| tab.kind == kind) else {
             return;
         };
+        if let Some(channel_id) = self.state.selected_channel.clone()
+            && !self.state.draft.is_empty()
+        {
+            self.state
+                .drafts
+                .insert(channel_id, self.state.draft.clone());
+        }
         self.cancel_active_view_requests();
         let snapshot = self.take_active_snapshot();
         self.tabs[index].snapshot = Some(snapshot);
         self.bump_view_generations();
+    }
+
+    pub(super) fn preserve_active_tab_in_place(&mut self) {
+        if self.settings.tabs_mode || self.tabs.is_empty() {
+            return;
+        }
+        let Some(kind) = self.active_view_kind() else {
+            return;
+        };
+        let Some(index) = self.tabs.iter().position(|tab| tab.kind == kind) else {
+            return;
+        };
+        self.suspend_edit_post_for_tab_switch();
+        let posts = reset_snapshot_posts(self.state.posts.clone());
+        let thread = reset_snapshot_thread(self.state.thread.clone());
+        let mut pinned = reset_snapshot_pinned(self.state.pinned.clone());
+        pinned.pending.clear();
+        let members = reset_snapshot_members(self.state.members.clone());
+        self.tabs[index].snapshot = Some(TabSnapshot {
+            selected_channel: self.state.selected_channel.clone(),
+            previous_channel: self.state.previous_channel.clone(),
+            draft: self.state.draft.clone(),
+            posts,
+            thread,
+            pinned,
+            members,
+            edit_post: self.edit_post.clone(),
+            history_scroll_offset: self.history_scroll_offset,
+            thread_scroll_offset: self.thread_scroll_offset,
+            expanded_channel_description: self.expanded_channel_description.clone(),
+        });
     }
 
     pub(super) fn open_channel_at_post(&mut self, channel_id: String, post_id: String) {
@@ -513,12 +580,7 @@ impl App {
     }
 
     fn open_channel_inner(&mut self, channel_id: String, focus_post: Option<String>) {
-        if let Some(id) = self
-            .tabs
-            .iter()
-            .find(|tab| matches!(&tab.kind, TabKind::Channel { channel_id: existing } if *existing == channel_id))
-            .map(|tab| tab.id)
-        {
+        if let Some(id) = self.channel_tab_id(&channel_id) {
             self.activate_tab(id);
             if let Some(post_id) = focus_post {
                 self.cancel_unread_window(false);
@@ -526,8 +588,8 @@ impl App {
             }
             return;
         }
-        self.save_active_tab();
         let team_id = self.tab_team_for_channel(&channel_id);
+        self.save_active_tab();
         self.remember_channel_metadata(&channel_id);
         let id = self.allocate_tab_id();
         self.tabs.push(Tab {
@@ -650,6 +712,7 @@ impl App {
             self.state.thread.thread_last_viewed_at = record.last_viewed_at;
             self.state.thread.thread_open_at_unread = record.is_unread();
             self.state.threads.thread_last_read_at.remove(&record.id);
+            self.state.threads.thread_read_suppressed.remove(&record.id);
             return;
         }
         self.state.thread.selected_thread = Some(root_id);
@@ -662,9 +725,7 @@ impl App {
             self.load_thread(root_id);
             return;
         }
-        if let Some(tab) = self
-            .active_tab
-            .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
+        if let Some(tab) = self.active_tab_entry()
             && matches!(&tab.kind, TabKind::Thread { root_id: existing, .. } if *existing == root_id)
         {
             self.load_thread(root_id);
@@ -686,16 +747,27 @@ impl App {
         if !self.settings.tabs_mode {
             return;
         }
-        if let Some(id) = self
-            .tabs
-            .iter()
-            .find(|tab| matches!(&tab.kind, TabKind::Channel { channel_id: existing } if *existing == channel_id))
-            .map(|tab| tab.id)
-        {
+        if let Some(id) = self.channel_tab_id(&channel_id) {
             self.activate_tab(id);
             return;
         }
         self.open_channel_inner(channel_id, None);
+    }
+
+    pub(super) fn close_thread_tab_to_channel(&mut self, channel_id: String, root_id: String) {
+        if !self.settings.tabs_mode {
+            return;
+        }
+        self.go_back_to_channel(channel_id);
+        let ids: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.kind.root_id() == Some(root_id.as_str()))
+            .map(|tab| tab.id)
+            .collect();
+        if !ids.is_empty() {
+            self.close_tabs_by_ids(ids);
+        }
     }
 
     fn open_thread_classic(
@@ -705,6 +777,7 @@ impl App {
         thread: Option<UserThread>,
         focus_post_id: Option<String>,
     ) {
+        self.preserve_active_tab_in_place();
         if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
             self.load_posts(channel_id);
         }
@@ -754,12 +827,7 @@ impl App {
             self.ensure_sidebar_team_for_active_tab();
             return;
         }
-        if self
-            .overlays
-            .delete_post
-            .as_ref()
-            .is_some_and(|delete| delete.is_pending())
-        {
+        if self.overlays.delete_post_pending() {
             return;
         }
         self.save_active_tab();
@@ -769,10 +837,7 @@ impl App {
     }
 
     fn ensure_sidebar_team_for_active_tab(&mut self) {
-        let team = self
-            .active_tab
-            .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
-            .and_then(|tab| tab.team_id.clone());
+        let team = self.active_tab_entry().and_then(|tab| tab.team_id.clone());
         if let Some(team_id) = team
             && self.state.selected_team.as_deref() != Some(team_id.as_str())
         {
@@ -803,20 +868,14 @@ impl App {
     }
 
     fn cancel_active_view_requests(&mut self) {
-        for kind in [
-            TaskKind::Posts,
-            TaskKind::OlderPosts,
-            TaskKind::Thread,
-            TaskKind::ThreadRoot,
-            TaskKind::JumpPost,
-            TaskKind::RefreshPosts,
-            TaskKind::UnreadWindow,
-            TaskKind::Pinned,
-            TaskKind::Members,
-            TaskKind::Mentions,
-        ] {
+        for kind in POST_VIEW_TASK_KINDS
+            .into_iter()
+            .chain(POST_VIEW_SIDE_PANEL_TASK_KINDS)
+        {
             self.cancel_task(kind);
         }
+        self.cancel_task(TaskKind::Mentions);
+        self.requests.permalink = self.requests.permalink.wrapping_add(1);
         if self.state.posts.unread_window_loading {
             self.state.posts.unread_window_loading = false;
             self.state.posts.unread_window_latest_at = 0;
@@ -824,6 +883,16 @@ impl App {
         }
         self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
         self.requests.mention = self.requests.mention.wrapping_add(1);
+        self.reset_view_transient_state();
+        if !self.overlays.delete_post_pending() {
+            self.cancel_delete_post();
+        }
+        self.images.cancel_queued();
+        self.suspend_edit_post_for_tab_switch();
+        ui::reset_composer_panel_height(&self.events.ctx);
+    }
+
+    fn reset_view_transient_state(&mut self) {
         self.pending_permalink = None;
         self.pending_thread_focus = None;
         self.mention_channel = None;
@@ -840,33 +909,16 @@ impl App {
         self.overlays.emoji_picker = None;
         self.overlays.custom_status = None;
         self.attachment_picker = None;
-        if !self
-            .overlays
-            .delete_post
-            .as_ref()
-            .is_some_and(|delete| delete.is_pending())
-        {
-            self.cancel_delete_post();
-        }
-        self.images.cancel_queued();
-        self.suspend_edit_post_for_tab_switch();
-        ui::reset_composer_panel_height(&self.events.ctx);
     }
 
     fn take_active_snapshot(&mut self) -> TabSnapshot {
-        let mut posts = std::mem::take(&mut self.state.posts);
-        posts.refresh_pending = false;
-        posts.pending_refresh_posts = None;
-        let mut thread = std::mem::take(&mut self.state.thread);
+        ui::clear_text_edit_state(&self.events.ctx, egui::Id::unique(ui::COMPOSER_INPUT_ID));
+        ui::clear_text_edit_state(&self.events.ctx, ui::edit_post_input_id());
+        let posts = reset_snapshot_posts(std::mem::take(&mut self.state.posts));
+        let mut thread = reset_snapshot_thread(std::mem::take(&mut self.state.thread));
         thread.thread_generation = thread.thread_generation.wrapping_add(1);
-        thread.thread_refresh_pending = false;
-        thread.thread_refresh = false;
-        let mut pinned = std::mem::take(&mut self.state.pinned);
-        pinned.loading = false;
-        pinned.generation = pinned.generation.wrapping_add(1);
-        let mut members = std::mem::take(&mut self.state.members);
-        members.loading = false;
-        members.generation = members.generation.wrapping_add(1);
+        let pinned = reset_snapshot_pinned(std::mem::take(&mut self.state.pinned));
+        let members = reset_snapshot_members(std::mem::take(&mut self.state.members));
         TabSnapshot {
             selected_channel: self.state.selected_channel.take(),
             previous_channel: self.state.previous_channel.take(),
@@ -883,6 +935,8 @@ impl App {
     }
 
     fn reset_active_view_fields(&mut self) {
+        ui::clear_text_edit_state(&self.events.ctx, egui::Id::unique(ui::COMPOSER_INPUT_ID));
+        ui::clear_text_edit_state(&self.events.ctx, ui::edit_post_input_id());
         self.state.selected_channel = None;
         self.state.previous_channel = None;
         self.state.draft.clear();
@@ -945,22 +999,7 @@ impl App {
         self.expanded_channel_description = snapshot.expanded_channel_description;
         self.active_tab = Some(id);
         self.last_active_tab = Some(id);
-        self.mention_input = ui::MentionInputState::default();
-        self.mention_channel = None;
-        self.mention_users = None;
-        self.mention_loading = false;
-        self.mention_error = None;
-        self.mention_error_at = None;
-        self.pending_permalink = None;
-        self.pending_thread_focus = None;
-        self.overlays.profile_card = None;
-        self.overlays.thread_menu = None;
-        self.overlays.composer_menu = None;
-        self.overlays.conversation_menu = None;
-        self.overlays.navigation_menu = None;
-        self.overlays.emoji_picker = None;
-        self.overlays.custom_status = None;
-        self.attachment_picker = None;
+        self.reset_view_transient_state();
         self.images.cancel_queued();
         ui::clear_text_edit_state(&self.events.ctx, egui::Id::unique(ui::COMPOSER_INPUT_ID));
         ui::clear_text_edit_state(&self.events.ctx, ui::edit_post_input_id());
@@ -972,11 +1011,7 @@ impl App {
     }
 
     fn refresh_activated_tab(&mut self) {
-        let Some(kind) = self
-            .active_tab
-            .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
-            .map(|tab| tab.kind.clone())
-        else {
+        let Some(kind) = self.active_tab_entry().map(|tab| tab.kind.clone()) else {
             return;
         };
         if self.edit_post.is_some() || self.state.api.is_none() {
@@ -1016,7 +1051,16 @@ impl App {
         let active_removed = self.active_tab.is_some_and(|active| ids.contains(&active));
         let old_active_index = self
             .active_tab
-            .and_then(|active| self.tabs.iter().position(|tab| tab.id == active));
+            .and_then(|active| self.tabs.iter().position(|tab| tab.id == active))
+            .map(|index| {
+                let removed_before = self
+                    .tabs
+                    .iter()
+                    .take(index)
+                    .filter(|tab| ids.contains(&tab.id))
+                    .count();
+                index - removed_before
+            });
         let mut removed = Vec::new();
         let mut kept = Vec::with_capacity(self.tabs.len());
         for mut tab in self.tabs.drain(..) {
@@ -1043,6 +1087,7 @@ impl App {
                 .iter()
                 .any(|other| other.kind.channel_id() == channel_id);
             if !still_used {
+                self.state.drafts.remove(channel_id);
                 self.state.forget_tab_channel(channel_id);
             }
         }
@@ -1143,12 +1188,9 @@ impl App {
         }
     }
 
-    pub(super) fn handle_post_sent_for_tabs(
-        &mut self,
-        channel_id: &str,
-        root_id: &str,
-        sent_message: &str,
-    ) {
+    pub(super) fn handle_post_sent_for_tabs(&mut self, post: &Post, sent_message: &str) {
+        let channel_id = post.channel_id.as_str();
+        let root_id = post.root_id.as_str();
         for tab in &mut self.tabs {
             let Some(snapshot) = tab.snapshot.as_mut() else {
                 continue;
@@ -1156,23 +1198,46 @@ impl App {
             match &tab.kind {
                 TabKind::Channel {
                     channel_id: tab_channel,
-                } if root_id.is_empty()
-                    && tab_channel == channel_id
-                    && snapshot.draft.trim() == sent_message =>
-                {
-                    snapshot.draft.clear();
+                } if tab_channel == channel_id && root_id.is_empty() => {
+                    if snapshot.draft.trim() == sent_message {
+                        snapshot.draft.clear();
+                    }
+                    insert_snapshot_post(
+                        &mut snapshot.posts.posts,
+                        post.clone(),
+                        crate::state::MAX_HISTORY_POSTS,
+                        crate::state::MAX_HISTORY_TEXT_BYTES,
+                    );
                 }
                 TabKind::Thread {
                     channel_id: tab_channel,
                     root_id: tab_root,
-                } if !root_id.is_empty()
-                    && tab_channel == channel_id
-                    && tab_root == root_id
-                    && snapshot.thread.thread_draft.trim() == sent_message =>
-                {
-                    snapshot.thread.thread_draft.clear();
+                } if tab_channel == channel_id && tab_root == root_id && !root_id.is_empty() => {
+                    if snapshot.thread.thread_draft.trim() == sent_message {
+                        snapshot.thread.thread_draft.clear();
+                    }
+                    insert_snapshot_post(
+                        &mut snapshot.thread.thread_posts,
+                        post.clone(),
+                        crate::state::MAX_THREAD_POSTS,
+                        crate::state::MAX_THREAD_TEXT_BYTES,
+                    );
+                    snapshot.thread.thread_last_reply_at =
+                        snapshot.thread.thread_last_reply_at.max(post.create_at);
                 }
                 _ => {}
+            }
+        }
+        if !root_id.is_empty() {
+            for tab in &mut self.tabs {
+                let Some(snapshot) = tab.snapshot.as_mut() else {
+                    continue;
+                };
+                if snapshot.posts.remember_counted_reply(post.id.as_str()) {
+                    for_each_snapshot_post_copy_mut(snapshot, root_id, &mut |root| {
+                        root.reply_count = root.reply_count.saturating_add(1);
+                    });
+                }
             }
         }
     }
@@ -1190,11 +1255,6 @@ impl App {
             TaskKind::TrayThreads,
             TaskKind::Favorites,
             TaskKind::FavoriteToggle,
-            TaskKind::Mute,
-            TaskKind::LeaveChannel,
-            TaskKind::Pin,
-            TaskKind::ThreadRead,
-            TaskKind::ChannelRead,
             TaskKind::DirectChat,
             TaskKind::CreateChannel,
             TaskKind::UserDirectory,
@@ -1206,14 +1266,7 @@ impl App {
         let generation = self
             .state
             .prepare_load_channels_preserving_view(team_id.clone());
-        self.state.preferred_team_id = team_id.clone();
-        self.settings.team_id = team_id.clone();
-        let events = self.sender();
-        self.spawn_task(TaskKind::Channels, async move {
-            let result = api.channels(&team_id).await;
-            events.send(UiEvent::ChannelsLoaded { generation, result });
-        });
-        self.load_favorites();
+        self.spawn_channels_load(api, team_id, generation);
     }
 
     pub(super) fn handle_post_edit_across_tabs(&mut self, post: &Post) {
@@ -1223,6 +1276,221 @@ impl App {
             }
         }
     }
+
+    pub(super) fn handle_reaction_across_tabs(
+        &mut self,
+        reaction: &crate::mattermost::Reaction,
+        added: bool,
+    ) {
+        for tab in &mut self.tabs {
+            let Some(snapshot) = tab.snapshot.as_mut() else {
+                continue;
+            };
+            for_each_snapshot_post_copy_mut(snapshot, &reaction.post_id, &mut |post| {
+                let existing = post.metadata.reactions.iter().position(|current| {
+                    current.user_id == reaction.user_id && current.emoji_name == reaction.emoji_name
+                });
+                if added {
+                    if existing.is_none() {
+                        post.metadata.reactions.push(reaction.clone());
+                    }
+                } else if let Some(index) = existing {
+                    post.metadata.reactions.remove(index);
+                }
+            });
+        }
+    }
+
+    pub(super) fn handle_post_pin_across_tabs(&mut self, post_id: &str, pinned: bool) {
+        for tab in &mut self.tabs {
+            let Some(snapshot) = tab.snapshot.as_mut() else {
+                continue;
+            };
+            let post_copy = snapshot_post_copy(snapshot, post_id).cloned();
+            for_each_snapshot_post_copy_mut(snapshot, post_id, &mut |post| {
+                post.is_pinned = pinned;
+            });
+            snapshot.pinned.pending.remove(post_id);
+            if pinned {
+                if let Some(mut post) = post_copy
+                    && snapshot.pinned.loaded
+                    && snapshot.pinned.channel_id.as_deref() == Some(post.channel_id.as_str())
+                    && !snapshot
+                        .pinned
+                        .posts
+                        .iter()
+                        .any(|existing| existing.id == post.id)
+                {
+                    post.is_pinned = true;
+                    snapshot.pinned.posts.push(post);
+                    snapshot
+                        .pinned
+                        .posts
+                        .sort_by_key(|post| std::cmp::Reverse(post.create_at));
+                    snapshot.pinned.posts.truncate(200);
+                }
+            } else {
+                snapshot.pinned.posts.retain(|post| post.id != post_id);
+            }
+        }
+    }
+
+    pub(super) fn tab_has_pending_pin(&self, post_id: &str) -> bool {
+        self.tabs.iter().any(|tab| {
+            tab.snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.pinned.pending.contains(post_id))
+        })
+    }
+
+    pub(super) fn clear_post_pin_pending_across_tabs(&mut self, post_id: &str) {
+        for tab in &mut self.tabs {
+            if let Some(snapshot) = tab.snapshot.as_mut() {
+                snapshot.pinned.pending.remove(post_id);
+            }
+        }
+    }
+
+    pub(super) fn clear_pinned_pending_across_tabs(&mut self) {
+        for tab in &mut self.tabs {
+            if let Some(snapshot) = tab.snapshot.as_mut() {
+                snapshot.pinned.pending.clear();
+            }
+        }
+    }
+
+    pub(super) fn handle_post_deleted_across_tabs(&mut self, post_id: &str, root_id: Option<&str>) {
+        for tab in &mut self.tabs {
+            let Some(snapshot) = tab.snapshot.as_mut() else {
+                continue;
+            };
+            apply_post_deleted_to_snapshot(snapshot, post_id, root_id);
+        }
+    }
+}
+
+fn snapshot_post_copy<'a>(snapshot: &'a TabSnapshot, post_id: &str) -> Option<&'a Post> {
+    snapshot
+        .posts
+        .posts
+        .iter()
+        .find(|post| post.id == post_id)
+        .or_else(|| {
+            snapshot
+                .thread
+                .thread_posts
+                .iter()
+                .find(|post| post.id == post_id)
+        })
+        .or_else(|| {
+            snapshot
+                .thread
+                .thread_root_post
+                .as_ref()
+                .filter(|post| post.id == post_id)
+        })
+        .or_else(|| snapshot.pinned.posts.iter().find(|post| post.id == post_id))
+}
+
+fn for_each_snapshot_post_copy_mut(
+    snapshot: &mut TabSnapshot,
+    post_id: &str,
+    apply: &mut impl FnMut(&mut Post),
+) {
+    for post in snapshot
+        .posts
+        .posts
+        .iter_mut()
+        .filter(|post| post.id == post_id)
+    {
+        apply(post);
+    }
+    for post in snapshot
+        .thread
+        .thread_posts
+        .iter_mut()
+        .filter(|post| post.id == post_id)
+    {
+        apply(post);
+    }
+    if let Some(root) = snapshot
+        .thread
+        .thread_root_post
+        .as_mut()
+        .filter(|post| post.id == post_id)
+    {
+        apply(root);
+    }
+    for post in snapshot
+        .pinned
+        .posts
+        .iter_mut()
+        .filter(|post| post.id == post_id)
+    {
+        apply(post);
+    }
+}
+
+fn apply_post_deleted_to_snapshot(
+    snapshot: &mut TabSnapshot,
+    post_id: &str,
+    root_id: Option<&str>,
+) {
+    if snapshot
+        .edit_post
+        .as_ref()
+        .is_some_and(|edit| edit.post_id() == post_id)
+    {
+        snapshot.edit_post = None;
+    }
+    if !snapshot.posts.remember_deleted(post_id) {
+        return;
+    }
+    let root_id = snapshot
+        .thread
+        .thread_posts
+        .iter()
+        .find(|post| post.id == post_id)
+        .map(|post| post.root_id.to_string())
+        .filter(|root_id| !root_id.is_empty())
+        .or_else(|| {
+            root_id
+                .filter(|root_id| !root_id.is_empty() && *root_id != post_id)
+                .map(str::to_owned)
+        });
+    snapshot.posts.posts.retain(|post| post.id != post_id);
+    snapshot
+        .thread
+        .thread_posts
+        .retain(|post| post.id != post_id);
+    snapshot.pinned.posts.retain(|post| post.id != post_id);
+    if let Some(root_id) = root_id {
+        for_each_snapshot_post_copy_mut(snapshot, &root_id, &mut |root| {
+            root.reply_count = root.reply_count.saturating_sub(1);
+        });
+    }
+    if snapshot.thread.selected_thread.as_deref() == Some(post_id) {
+        let thread_generation = snapshot.thread.thread_generation.wrapping_add(1);
+        snapshot.thread = ThreadState {
+            thread_generation,
+            thread_viewing_latest: true,
+            thread_jump_to_latest: true,
+            ..ThreadState::default()
+        };
+    }
+}
+
+fn insert_snapshot_post(posts: &mut Vec<Post>, post: Post, max: usize, budget: usize) {
+    if posts.iter().any(|existing| existing.id == post.id) {
+        return;
+    }
+    posts.push(post);
+    posts.sort_by_key(|post| post.create_at);
+    if posts.len() > max {
+        let excess = posts.len() - max;
+        posts.drain(..excess);
+    }
+    crate::state::enforce_text_budget(posts, budget);
 }
 
 fn neighbor_index(old_active_index: Option<usize>, remaining_len: usize) -> Option<usize> {
@@ -1233,38 +1501,42 @@ fn neighbor_index(old_active_index: Option<usize>, remaining_len: usize) -> Opti
 }
 
 fn apply_post_edit_to_snapshot(snapshot: &mut TabSnapshot, post: &Post) {
-    for existing in snapshot
-        .posts
-        .posts
-        .iter_mut()
-        .filter(|existing| existing.id == post.id)
-    {
+    for_each_snapshot_post_copy_mut(snapshot, post.id.as_str(), &mut |existing| {
         apply_edit(existing, post);
+    });
+    if !post.is_pinned {
+        snapshot
+            .pinned
+            .posts
+            .retain(|existing| existing.id != post.id);
     }
-    for existing in snapshot
-        .thread
-        .thread_posts
-        .iter_mut()
-        .filter(|existing| existing.id == post.id)
-    {
-        apply_edit(existing, post);
-    }
-    if let Some(root) = snapshot
-        .thread
-        .thread_root_post
-        .as_mut()
-        .filter(|existing| existing.id == post.id)
-    {
-        apply_edit(root, post);
-    }
-    for existing in snapshot
-        .pinned
-        .posts
-        .iter_mut()
-        .filter(|existing| existing.id == post.id)
-    {
-        apply_edit(existing, post);
-    }
+}
+
+fn reset_snapshot_posts(mut posts: PostsState) -> PostsState {
+    posts.refresh_pending = false;
+    posts.refresh_failed = false;
+    posts.refresh_floor = 0;
+    posts.pending_refresh_posts = None;
+    posts
+}
+
+fn reset_snapshot_thread(mut thread: ThreadState) -> ThreadState {
+    thread.thread_refresh_pending = false;
+    thread.thread_refresh = false;
+    thread.thread_refresh_floor = 0;
+    thread
+}
+
+fn reset_snapshot_pinned(mut pinned: PinnedState) -> PinnedState {
+    pinned.loading = false;
+    pinned.generation = pinned.generation.wrapping_add(1);
+    pinned
+}
+
+fn reset_snapshot_members(mut members: MembersState) -> MembersState {
+    members.loading = false;
+    members.generation = members.generation.wrapping_add(1);
+    members
 }
 
 fn apply_edit(existing: &mut Post, post: &Post) {

@@ -11,6 +11,24 @@ fn custom_status_modal_is_sized_to_720px_and_clamps_only_on_small_screens() {
     let (narrow, short) = custom_status_modal_layout(egui::vec2(600.0, 500.0));
     assert_eq!(narrow, 552.0);
     assert_eq!(short, 468.0);
+    let (minimum, shortest) = custom_status_modal_layout(egui::vec2(320.0, 240.0));
+    assert_eq!(minimum, 272.0);
+    assert_eq!(shortest, 208.0);
+}
+
+#[test]
+fn editing_an_expiring_status_keeps_its_existing_expiry() {
+    let current = CustomStatus {
+        emoji: "palm_tree".to_owned(),
+        text: "On holiday".to_owned(),
+        expires_at: "2999-01-01T00:00:00Z".to_owned(),
+    };
+    let modal = CustomStatusModal::new(Some(&current));
+    assert_eq!(
+        modal.expiry.expires_at().as_deref(),
+        Some("2999-01-01T00:00:00Z")
+    );
+    assert_eq!(modal.expiry.label(), "Keep current expiry");
 }
 
 #[test]

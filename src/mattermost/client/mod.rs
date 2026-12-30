@@ -15,7 +15,7 @@ use crate::mattermost::models::{
     Channel, ChannelMember, ChannelUnread, ChannelUnreadResponse, CustomEmoji, FileAttachment,
     MentionUser, Post, PostList, PostsPage, Preference, PresenceStatus, Reaction, RecentEmoji,
     SharedString, Team, ThreadPage, ThreadsPage, ThreadsResponse, UnreadSnapshot, User,
-    UserProfile, UserStatus, UserThread, count_unread_root_posts, intern_posts, thread_page,
+    UserProfile, UserStatus, UserThread, count_unread_posts, intern_posts, thread_page,
     unread_count,
 };
 use crate::mattermost::realtime::clamp_post_message;
@@ -173,6 +173,11 @@ impl ApiClient {
         if base.scheme() != "https" {
             return Err(ApiError::InvalidUrl(
                 "URL must use https:// (plain http:// is not supported)".to_owned(),
+            ));
+        }
+        if !base.username().is_empty() || base.password().is_some() {
+            return Err(ApiError::InvalidUrl(
+                "URL must not contain credentials".to_owned(),
             ));
         }
         if base.query().is_some() || base.fragment().is_some() {
@@ -383,15 +388,7 @@ impl ApiClient {
         path: &str,
         body: &B,
     ) -> Result<T, ApiError> {
-        self.request_json(
-            |client| {
-                Ok(client
-                    .authorized_json(client.http.post(client.endpoint(path)?))?
-                    .json(body))
-            },
-            false,
-        )
-        .await
+        self.post_json_with_retry(path, body, false).await
     }
 
     async fn post_json_retrying<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
@@ -399,13 +396,22 @@ impl ApiClient {
         path: &str,
         body: &B,
     ) -> Result<T, ApiError> {
+        self.post_json_with_retry(path, body, true).await
+    }
+
+    async fn post_json_with_retry<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+        body: &B,
+        retry: bool,
+    ) -> Result<T, ApiError> {
         self.request_json(
             |client| {
                 Ok(client
                     .authorized_json(client.http.post(client.endpoint(path)?))?
                     .json(body))
             },
-            true,
+            retry,
         )
         .await
     }
@@ -474,6 +480,11 @@ impl ApiClient {
     }
 
     fn endpoint(&self, path: &str) -> Result<Url, ApiError> {
+        if path.split('/').any(is_dot_path_segment) {
+            return Err(ApiError::InvalidUrl(
+                "API endpoint contains a dot path segment".to_owned(),
+            ));
+        }
         let url = self
             .api_base
             .join(path)
@@ -489,6 +500,14 @@ impl ApiClient {
         }
         Ok(url)
     }
+}
+
+fn is_dot_path_segment(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "." | ".." | "%2e" | ".%2e" | "%2e." | "%2e%2e"
+    )
 }
 
 fn has_custom_avatar_etag(value: &str) -> bool {
@@ -512,6 +531,13 @@ pub(crate) fn path_segment(value: &str) -> String {
         }
     }
     out
+}
+
+fn query_refs<'a>(query: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    query
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect()
 }
 
 pub(crate) fn threads_query(per_page: usize, page: usize) -> Vec<(&'static str, String)> {

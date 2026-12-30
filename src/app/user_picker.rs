@@ -98,7 +98,7 @@ pub(super) fn show_user_picker(
         presence,
         load_images,
     } = render;
-    let width = (ctx.content_rect().width() - 48.0).clamp(config.min_width, config.max_width);
+    let width = crate::ui::modal_width(ctx, config.min_width, config.max_width);
     let moved = if config.multi {
         false
     } else {
@@ -224,10 +224,16 @@ pub(super) fn show_user_picker(
                         images,
                         presence,
                     );
-                    if response.clicked() && !disabled && !config.pending {
+                    if response.clicked() && !disabled && !config.pending && !picker.search.loading
+                    {
                         clicked = Some(user.clone());
                     }
-                    if response.double_clicked() && !config.multi && !disabled && !config.pending {
+                    if response.double_clicked()
+                        && !config.multi
+                        && !disabled
+                        && !config.pending
+                        && !picker.search.loading
+                    {
                         double_clicked = Some(user.clone());
                     }
                 }

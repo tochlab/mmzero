@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -8,7 +10,7 @@ const MAX_ACTIVE: usize = 3;
 const COALESCE_WINDOW: Duration = Duration::from_secs(10);
 
 enum Message {
-    Show(PendingNotification),
+    Show(PendingNotification, u64),
     Clear,
     Shutdown,
 }
@@ -22,44 +24,80 @@ struct Active {
 
 pub(super) struct NotificationWorker {
     sender: SyncSender<Message>,
+    epoch: Arc<AtomicU64>,
+    shutdown: Arc<AtomicBool>,
 }
 
 impl NotificationWorker {
     pub(super) fn new() -> Option<Self> {
         let (sender, receiver) = sync_channel(QUEUE_CAPACITY);
+        let epoch = Arc::new(AtomicU64::new(0));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let thread_epoch = Arc::clone(&epoch);
+        let thread_shutdown = Arc::clone(&shutdown);
         std::thread::Builder::new()
             .name("mmzero-notifications".to_owned())
-            .spawn(move || run(receiver))
+            .spawn(move || run(receiver, thread_epoch, thread_shutdown))
             .map_err(|error| {
                 eprintln!("mmzero notification warning: failed to start the worker: {error}");
             })
             .ok()?;
-        Some(Self { sender })
+        Some(Self {
+            sender,
+            epoch,
+            shutdown,
+        })
     }
 
     pub(super) fn send(&self, notification: PendingNotification) {
-        let _ = self.sender.try_send(Message::Show(notification));
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let _ = self.sender.try_send(Message::Show(notification, epoch));
     }
 
     pub(super) fn clear(&self) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
         let _ = self.sender.try_send(Message::Clear);
     }
 }
 
 impl Drop for NotificationWorker {
     fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
         let _ = self.sender.try_send(Message::Shutdown);
     }
 }
 
-fn run(receiver: Receiver<Message>) {
+fn run(receiver: Receiver<Message>, epoch: Arc<AtomicU64>, shutdown: Arc<AtomicBool>) {
     let mut active = Vec::new();
     let mut backend = backend::Backend::new();
-    while let Ok(message) = receiver.recv() {
+    let mut last_epoch = epoch.load(Ordering::Acquire);
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        let Ok(message) = receiver.recv() else {
+            break;
+        };
+        let current_epoch = epoch.load(Ordering::Acquire);
+        if current_epoch != last_epoch {
+            last_epoch = current_epoch;
+            close_all(&mut backend, &mut active);
+        }
         match message {
             Message::Shutdown => break,
-            Message::Clear => close_all(&mut backend, &mut active),
-            Message::Show(mut notification) => show(&mut backend, &mut active, &mut notification),
+            Message::Clear => {
+                last_epoch = epoch.load(Ordering::Acquire);
+                close_all(&mut backend, &mut active);
+            }
+            Message::Show(mut notification, message_epoch) => {
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+                if message_epoch != current_epoch {
+                    continue;
+                }
+                show(&mut backend, &mut active, &mut notification);
+            }
         }
     }
     close_all(&mut backend, &mut active);

@@ -225,20 +225,24 @@ fn prepare_message(text: &str, custom: &CustomEmojiState) -> PreparedMessage {
                 let value = &text[range.clone()];
                 let urls = bare_url_ranges(value);
                 for url in &urls {
+                    let start = range.start + url.start;
+                    if escaped_by_backslash(text, start) {
+                        continue;
+                    }
                     edits.push(Edit::Insert {
-                        at: range.start + url.start,
+                        at: start,
                         text: "<".to_owned(),
                     });
                     edits.push(Edit::Insert {
                         at: range.start + url.end,
                         text: ">".to_owned(),
                     });
-                    push_link(
-                        &mut links,
-                        &text[range.start + url.start..range.start + url.end],
-                    );
+                    push_link(&mut links, &text[start..range.start + url.end]);
                 }
                 for (span, replacement) in emoji_replacements(value, custom, &urls) {
+                    if escaped_by_backslash(text, range.start + span.start) {
+                        continue;
+                    }
                     edits.push(Edit::Replace {
                         range: range.start + span.start..range.start + span.end,
                         text: replacement,
@@ -342,6 +346,21 @@ fn char_len(text: &str, index: usize) -> usize {
         .unwrap_or(1)
 }
 
+fn escaped_by_backslash(text: &str, position: usize) -> bool {
+    if position > text.len() || !text.is_char_boundary(position) {
+        return false;
+    }
+    let mut backslashes = 0usize;
+    for character in text[..position].chars().rev() {
+        if character == '\\' {
+            backslashes += 1;
+        } else {
+            break;
+        }
+    }
+    backslashes % 2 == 1
+}
+
 fn shortcode(text: &str) -> Option<(usize, &str)> {
     let rest = text.strip_prefix(':')?;
     let mut end = 0;
@@ -354,14 +373,28 @@ fn shortcode(text: &str) -> Option<(usize, &str)> {
             return None;
         }
     }
-    if end == 0 || !rest[end..].starts_with(':') {
+    if end == 0 {
+        return None;
+    }
+    const SKIN_TONE_PREFIX: &str = "::skin-tone-";
+    if let Some(after_prefix) = rest[end..].strip_prefix(SKIN_TONE_PREFIX) {
+        let digits = after_prefix.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0
+            && after_prefix[digits..].starts_with(':')
+            && end + SKIN_TONE_PREFIX.len() + digits <= 64
+        {
+            let name_end = end + SKIN_TONE_PREFIX.len() + digits;
+            return Some((name_end + 2, &rest[..name_end]));
+        }
+    }
+    if !rest[end..].starts_with(':') {
         return None;
     }
     Some((end + 2, &rest[..end]))
 }
 
 fn emoji_image_uri(name: &str, custom: &CustomEmojiState) -> Option<String> {
-    if let Some(entry) = emoji::find_exact(name) {
+    if let Some(entry) = emoji::find_display(name) {
         return Some(format!("{}{}", emoji::EMOJI_SCHEME, entry.id()));
     }
     custom

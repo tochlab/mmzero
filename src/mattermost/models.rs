@@ -84,6 +84,7 @@ impl ChannelUnread {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn count_unread_root_posts(posts: &[Post], since: i64, current_user_id: &str) -> i64 {
     posts
         .iter()
@@ -96,10 +97,22 @@ pub(crate) fn count_unread_root_posts(posts: &[Post], since: i64, current_user_i
         .count() as i64
 }
 
+pub(crate) fn count_unread_posts(posts: &[Post], since: i64, current_user_id: &str) -> i64 {
+    posts
+        .iter()
+        .filter(|post| {
+            post.create_at > since
+                && post.user_id != current_user_id
+                && !post.is_membership_system_post()
+        })
+        .count() as i64
+}
+
 #[derive(Debug, Default)]
 pub struct UnreadSnapshot {
     pub states: HashMap<String, ChannelUnread>,
     pub failed: HashSet<String>,
+    pub membership_failed: HashSet<String>,
     pub muted: HashSet<String>,
     pub desktop: HashMap<String, String>,
 
@@ -183,6 +196,10 @@ impl Channel {
 
     pub(crate) fn is_team_channel(&self) -> bool {
         matches!(self.channel_type.as_str(), "O" | "P")
+    }
+
+    pub fn is_direct(&self) -> bool {
+        matches!(self.channel_type.as_str(), "D" | "G")
     }
 
     pub fn trimmed_header(&self) -> Option<&str> {
@@ -277,6 +294,7 @@ pub struct PostMetadata {
 }
 
 const MAX_POST_ATTACHMENTS: usize = 20;
+const MAX_ATTACHMENT_LINK_CHARS: usize = 4096;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PostProps {
@@ -338,20 +356,15 @@ fn deserialize_attachment_ts<'de, D>(deserializer: D) -> Result<Option<f64>, D::
 where
     D: Deserializer<'de>,
 {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Ts {
-        Number(f64),
-        String(String),
-    }
-    Ok(match Option::<Ts>::deserialize(deserializer)? {
-        Some(Ts::Number(value)) => value.is_finite().then_some(value),
-        Some(Ts::String(value)) => value
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(serde_json::Value::Number(value)) => value.as_f64().filter(|value| value.is_finite()),
+        Some(serde_json::Value::String(value)) => value
             .trim()
             .parse::<f64>()
             .ok()
             .filter(|value| value.is_finite()),
-        None => None,
+        _ => None,
     })
 }
 
@@ -368,6 +381,9 @@ const MAX_ATTACHMENT_FIELDS: usize = 20;
 impl PostProps {
     pub(crate) fn clamp(&mut self) {
         for attachment in &mut self.attachments {
+            clamp_plain_text(&mut attachment.color);
+            clamp_plain_text(&mut attachment.author_link);
+            clamp_plain_text(&mut attachment.title_link);
             clamp_attachment_text(&mut attachment.fallback);
             clamp_attachment_text(&mut attachment.pretext);
             clamp_attachment_text(&mut attachment.author_name);
@@ -385,6 +401,12 @@ impl PostProps {
 
 fn clamp_attachment_text(text: &mut SharedString) {
     text.truncate_chars(MAX_POST_MESSAGE_CHARS);
+}
+
+fn clamp_plain_text(text: &mut String) {
+    if text.chars().count() > MAX_ATTACHMENT_LINK_CHARS {
+        *text = text.chars().take(MAX_ATTACHMENT_LINK_CHARS).collect();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -620,6 +642,14 @@ pub(crate) fn intern_posts<'a>(posts: impl IntoIterator<Item = &'a mut Post>) {
 }
 
 impl Post {
+    pub(crate) fn clamp_metadata(&mut self) {
+        const MAX_POST_FILES: usize = 100;
+        const MAX_POST_REACTIONS: usize = 1000;
+        self.file_ids.truncate(MAX_POST_FILES);
+        self.metadata.files.truncate(MAX_POST_FILES);
+        self.metadata.reactions.truncate(MAX_POST_REACTIONS);
+    }
+
     pub fn is_system_post(&self) -> bool {
         self.post_type.starts_with("system_")
     }

@@ -112,14 +112,19 @@ impl App {
     }
 
     pub(super) fn close_create_chat(&mut self) {
+        let direct_modal = matches!(&self.overlays.create_chat, Some(CreateChat::Direct(_)));
         self.overlays.create_chat = None;
         self.cancel_task(TaskKind::CreateChannel);
         self.cancel_task(TaskKind::UserDirectory);
-        self.cancel_task(TaskKind::DirectChat);
-        self.requests.direct_chat = self.requests.direct_chat.wrapping_add(1);
+        self.requests.create_chat = self.requests.create_chat.wrapping_add(1);
+        if direct_modal {
+            self.cancel_task(TaskKind::DirectChat);
+            self.requests.direct_chat = self.requests.direct_chat.wrapping_add(1);
+        }
     }
 
     pub(super) fn recover_create_chat_after_event_overflow(&mut self) {
+        let mut cancel_create_channel = false;
         let mut cancel_direct_chat = false;
         match self.overlays.create_chat.as_mut() {
             Some(CreateChat::Channel(draft)) if draft.submitting => {
@@ -129,6 +134,7 @@ impl App {
                     "The channel creation result was lost; check whether the channel exists before trying again"
                         .to_owned(),
                 );
+                cancel_create_channel = true;
             }
             Some(CreateChat::Direct(picker)) => {
                 if picker.picker.search.loading {
@@ -145,8 +151,13 @@ impl App {
             }
             _ => {}
         }
+        if cancel_create_channel {
+            self.cancel_task(TaskKind::CreateChannel);
+            self.requests.create_chat = self.requests.create_chat.wrapping_add(1);
+        }
         if cancel_direct_chat {
             self.cancel_task(TaskKind::DirectChat);
+            self.requests.direct_chat = self.requests.direct_chat.wrapping_add(1);
         }
     }
 
@@ -282,6 +293,9 @@ impl App {
         team_id: String,
         result: Result<Channel, ApiError>,
     ) {
+        if request_id != self.requests.create_chat {
+            return;
+        }
         let pending = matches!(
             &self.overlays.create_chat,
             Some(CreateChat::Channel(draft)) if draft.request_id == Some(request_id)
@@ -404,7 +418,7 @@ fn channel_modal(
     enter: bool,
 ) -> Option<CreateChatAction> {
     let mut action = None;
-    let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 460.0);
+    let width = ui::modal_width(ctx, 240.0, 460.0);
     let modal = ui::show_modal(
         ctx,
         "create-channel-modal",

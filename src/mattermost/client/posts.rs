@@ -24,7 +24,7 @@ impl ApiClient {
     }
 
     pub async fn posts(&self, channel_id: &str) -> Result<PostsPage, ApiError> {
-        let per_page = PAGE_SIZE.to_string();
+        let per_page = (PAGE_SIZE + 1).to_string();
         let posts = self
             .channel_post_list(
                 channel_id,
@@ -36,9 +36,13 @@ impl ApiClient {
             )
             .await?;
 
-        let has_older = posts.order.len() >= PAGE_SIZE;
+        let mut roots = Self::root_posts(posts);
+        let has_older = roots.len() > PAGE_SIZE;
+        if roots.len() > PAGE_SIZE {
+            roots.truncate(PAGE_SIZE);
+        }
         Ok(PostsPage {
-            posts: self.hydrate_posts(Self::root_posts(posts)).await?,
+            posts: self.hydrate_posts(roots).await?,
             has_older,
         })
     }
@@ -178,27 +182,24 @@ impl ApiClient {
         .await?;
         Ok(())
     }
+    async fn post_thread_list(
+        &self,
+        root_id: &str,
+        query: &[(&'static str, String)],
+    ) -> Result<PostList, ApiError> {
+        let query = query_refs(query);
+        self.get_json(&format!("posts/{}/thread", path_segment(root_id)), &query)
+            .await
+    }
     pub async fn thread_posts(&self, post_id: &str) -> Result<ThreadPage, ApiError> {
         let query = thread_query(PAGE_SIZE + 2);
-        let query = query
-            .iter()
-            .map(|(key, value)| (*key, value.as_str()))
-            .collect::<Vec<_>>();
-        let posts: PostList = self
-            .get_json(&format!("posts/{}/thread", path_segment(post_id)), &query)
-            .await?;
+        let posts = self.post_thread_list(post_id, &query).await?;
         let posts = self.hydrate_posts(posts.ordered_posts()).await?;
         Ok(thread_page(posts, post_id))
     }
     pub async fn latest_thread_reply(&self, root_id: &str) -> Result<Option<Post>, ApiError> {
         let query = thread_query(2);
-        let query = query
-            .iter()
-            .map(|(key, value)| (*key, value.as_str()))
-            .collect::<Vec<_>>();
-        let posts: PostList = self
-            .get_json(&format!("posts/{}/thread", path_segment(root_id)), &query)
-            .await?;
+        let posts = self.post_thread_list(root_id, &query).await?;
         Ok(posts
             .ordered_posts()
             .into_iter()
@@ -212,13 +213,7 @@ impl ApiClient {
         before_create_at: i64,
     ) -> Result<ThreadPage, ApiError> {
         let query = older_thread_query(before, before_create_at);
-        let query = query
-            .iter()
-            .map(|(key, value)| (*key, value.as_str()))
-            .collect::<Vec<_>>();
-        let posts: PostList = self
-            .get_json(&format!("posts/{}/thread", path_segment(root_id)), &query)
-            .await?;
+        let posts = self.post_thread_list(root_id, &query).await?;
         let posts = self.hydrate_posts(posts.ordered_posts()).await?;
         Ok(thread_page(posts, root_id))
     }
@@ -238,6 +233,7 @@ impl ApiClient {
         for post in &mut posts {
             clamp_post_message(&mut post.message);
             post.props.clamp();
+            post.clamp_metadata();
         }
         let user_ids = posts
             .iter()
@@ -280,7 +276,11 @@ impl ApiClient {
                 post.metadata.files = files;
             },
         )
-        .await
+        .await?;
+        for post in posts {
+            post.clamp_metadata();
+        }
+        Ok(())
     }
     pub(super) async fn hydrate_thread_attachments(
         &self,
@@ -293,7 +293,11 @@ impl ApiClient {
                 thread.post.metadata.files = files;
             },
         )
-        .await
+        .await?;
+        for thread in threads {
+            thread.post.clamp_metadata();
+        }
+        Ok(())
     }
     async fn hydrate_missing_files<T>(
         &self,
@@ -424,6 +428,9 @@ impl ApiClient {
                 },
             )
             .await?;
+        clamp_post_message(&mut post.message);
+        post.props.clamp();
+        post.clamp_metadata();
         let username = if !post.username.trim().is_empty() {
             post.username.to_string()
         } else {

@@ -32,6 +32,57 @@ impl PickerChoice {
     }
 }
 
+pub(super) fn initial_picker_choices() -> Vec<PickerChoice> {
+    emoji::search("")
+        .into_iter()
+        .map(PickerChoice::System)
+        .collect()
+}
+
+pub(super) fn picker_choices(
+    query: &str,
+    tab: PickerTab,
+    custom: &CustomEmojiState,
+) -> Vec<PickerChoice> {
+    let mut results = Vec::new();
+    let query = query.trim();
+    if query.is_empty() {
+        match tab {
+            PickerTab::System => {
+                results.extend(emoji::search("").into_iter().map(PickerChoice::System));
+            }
+            PickerTab::Custom => {
+                results.extend(custom.names().iter().cloned().map(PickerChoice::Custom));
+            }
+        }
+    } else {
+        results.extend(emoji::search(query).into_iter().map(PickerChoice::System));
+        if custom.load.loaded {
+            results.extend(
+                custom
+                    .search(query)
+                    .into_iter()
+                    .map(|name| PickerChoice::Custom(name.to_owned())),
+            );
+        }
+    }
+    results
+}
+
+pub(super) fn picker_built_key(
+    query: &str,
+    tab: PickerTab,
+    custom: &CustomEmojiState,
+) -> (String, PickerTab, usize, u64, bool) {
+    (
+        query.to_owned(),
+        tab,
+        custom.len(),
+        custom.load.generation,
+        custom.load.loaded,
+    )
+}
+
 pub(super) struct EmojiPicker {
     post_id: String,
     query: String,
@@ -44,15 +95,11 @@ pub(super) struct EmojiPicker {
 
 impl EmojiPicker {
     pub(super) fn new(post_id: String) -> Self {
-        let results = emoji::search("")
-            .into_iter()
-            .map(PickerChoice::System)
-            .collect();
         Self {
             post_id,
             query: String::new(),
             tab: PickerTab::System,
-            results,
+            results: initial_picker_choices(),
             built: (String::new(), PickerTab::System, 0, 0, false),
             focus: true,
             resized: false,
@@ -60,29 +107,7 @@ impl EmojiPicker {
     }
 
     fn rebuild(&mut self, custom: &CustomEmojiState) {
-        let mut results = Vec::new();
-        let query = self.query.trim();
-        if query.is_empty() {
-            match self.tab {
-                PickerTab::System => {
-                    results.extend(emoji::search("").into_iter().map(PickerChoice::System));
-                }
-                PickerTab::Custom => {
-                    results.extend(custom.names().iter().cloned().map(PickerChoice::Custom));
-                }
-            }
-        } else {
-            results.extend(emoji::search(query).into_iter().map(PickerChoice::System));
-            if custom.load.loaded {
-                results.extend(
-                    custom
-                        .search(query)
-                        .into_iter()
-                        .map(|name| PickerChoice::Custom(name.to_owned())),
-                );
-            }
-        }
-        self.results = results;
+        self.results = picker_choices(&self.query, self.tab, custom);
     }
 }
 
@@ -187,13 +212,7 @@ impl App {
                                 }
                             });
                         }
-                        let key = (
-                            picker.query.clone(),
-                            picker.tab,
-                            custom.len(),
-                            custom.load.generation,
-                            custom.load.loaded,
-                        );
+                        let key = picker_built_key(&picker.query, picker.tab, custom);
                         if picker.built != key {
                             picker.rebuild(custom);
                             picker.built = key;

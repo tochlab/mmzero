@@ -158,7 +158,6 @@ pub enum UiEvent {
     },
     ReadMarkFailed {
         channel_id: String,
-        post_id: String,
         error: ApiError,
     },
     ThreadsLoaded {
@@ -365,9 +364,20 @@ impl AppState {
                             && !self.is_known_channel(&selected)
                         {
                             self.close_thread();
-                            self.posts.posts.clear();
                             self.selected_channel = None;
-                            self.posts.can_load_older = false;
+                            if self.previous_channel.as_deref() == Some(selected.as_str()) {
+                                self.previous_channel = None;
+                            }
+                            self.draft.clear();
+                            self.drafts.remove(&selected);
+                            self.posts = PostsState {
+                                jump_generation: self.posts.jump_generation.wrapping_add(1),
+                                ..PostsState::default()
+                            };
+                            self.data_generation = self.data_generation.wrapping_add(1);
+                            self.refresh_generation = self.refresh_generation.wrapping_add(1);
+                            self.reset_pinned();
+                            self.reset_members();
                         }
                         actions.push(Action::RefreshUnread);
                     }
@@ -380,16 +390,28 @@ impl AppState {
                 }
                 match result {
                     Ok(page) => {
-                        let newest_post = newest_root_post_at(&page.posts);
-                        self.posts.can_load_older = page.has_older;
+                        let PostsPage {
+                            mut posts,
+                            has_older,
+                        } = page;
+                        let deleted = &self.posts.deleted_posts;
+                        posts.retain(|post| !deleted.contains(post.id.as_str()));
+                        for post in &posts {
+                            self.remember_own_thread_post(post);
+                        }
+                        let newest_post = newest_root_post_at(&posts);
+                        self.posts.can_load_older = has_older;
                         self.posts.posts = merge_loaded_posts(
                             std::mem::take(&mut self.posts.posts),
-                            page.posts,
+                            posts,
                             MAX_HISTORY_POSTS,
                             MAX_HISTORY_TEXT_BYTES,
                         );
                         self.posts.latest_loaded = true;
                         self.posts.focus_post_id = None;
+                        self.posts.refresh_failed = false;
+                        self.posts.refresh_floor = 0;
+                        self.posts.refresh_pending = false;
                         if let Some(channel_id) = self.selected_channel.clone() {
                             self.set_channel_latest_root_post_time(&channel_id, newest_post);
                             self.drop_membership_system_posts_from_unread(&channel_id);
@@ -417,15 +439,33 @@ impl AppState {
                 }
                 match result {
                     Ok(page) => {
+                        let PostsPage {
+                            mut posts,
+                            has_older,
+                        } = page;
+                        let deleted = &self.posts.deleted_posts;
+                        posts.retain(|post| !deleted.contains(post.id.as_str()));
+                        for post in &posts {
+                            self.remember_own_thread_post(post);
+                        }
                         self.posts.refresh_pending = false;
+                        self.posts.refresh_failed = false;
                         if let Some(channel_id) = self.selected_channel.clone() {
-                            let has_older = page.has_older;
-                            self.merge_refreshed_posts(&channel_id, page);
+                            self.merge_refreshed_posts(&channel_id, PostsPage { posts, has_older });
                             self.posts.can_load_older = has_older;
                             self.posts.latest_loaded = true;
                         }
+                        self.posts.refresh_floor = 0;
                     }
-                    Err(error) => actions.extend(self.handle_api_error(&error)),
+                    Err(error) => {
+                        let was_pending = self.posts.refresh_pending;
+                        self.posts.refresh_pending = false;
+                        if was_pending {
+                            self.posts.refresh_failed = true;
+                        }
+                        self.posts.refresh_floor = 0;
+                        actions.extend(self.handle_api_error(&error));
+                    }
                 }
             }
             UiEvent::PostSent(result, sent_message, ..) => match result {
@@ -478,11 +518,24 @@ impl AppState {
                 self.thread.thread_refresh = false;
                 match result {
                     Ok(page) => {
+                        let ThreadPage {
+                            mut posts,
+                            has_older,
+                        } = page;
+                        let deleted = &self.posts.deleted_posts;
+                        posts.retain(|post| !deleted.contains(post.id.as_str()));
+                        for post in &posts {
+                            self.remember_own_thread_post(post);
+                        }
                         self.thread.thread_refresh_pending = false;
                         self.thread.thread_loaded = true;
+                        if refresh {
+                            self.retain_refreshed_thread_posts(&posts, has_older);
+                        }
+                        self.thread.thread_refresh_floor = 0;
                         self.thread.thread_posts = merge_loaded_posts(
                             std::mem::take(&mut self.thread.thread_posts),
-                            page.posts,
+                            posts,
                             MAX_THREAD_POSTS,
                             MAX_THREAD_TEXT_BYTES,
                         );
@@ -512,18 +565,17 @@ impl AppState {
                             }
                         }
                         self.thread.can_load_older_thread =
-                            self.thread.can_load_older_thread || page.has_older && refresh;
+                            self.thread.can_load_older_thread || has_older && refresh;
                         if !refresh {
-                            self.thread.can_load_older_thread = page.has_older;
+                            self.thread.can_load_older_thread = has_older;
                             self.thread.thread_viewing_latest = true;
                             self.thread.thread_jump_to_latest = true;
                         }
                         self.clear_status();
                     }
                     Err(error) => {
-                        if !refresh {
-                            self.thread.thread_refresh_pending = false;
-                        }
+                        self.thread.thread_refresh_pending = false;
+                        self.thread.thread_refresh_floor = 0;
                         actions.extend(self.handle_api_error(&error));
                     }
                 }
@@ -673,7 +725,7 @@ impl AppState {
             }
             UiEvent::CustomEmojiLookupFinished { name, result } => match result {
                 Ok(Some(emoji)) => {
-                    self.custom_emoji.lookup_succeeded(emoji);
+                    self.custom_emoji.lookup_succeeded_for(&name, emoji);
                 }
                 Ok(None) => self.custom_emoji.lookup_failed(&name),
                 Err(error) => {
@@ -940,9 +992,7 @@ impl AppState {
                         });
                 let still_viewing_latest = self.selected_channel.as_deref()
                     == Some(channel_id.as_str())
-                    && self.thread.selected_thread.is_none()
-                    && self.posts.latest_loaded
-                    && self.posts.viewing_latest_messages;
+                    && self.viewing_latest_chat();
                 let unread = self.unread.unread.entry(channel_id.clone()).or_default();
                 unread.last_viewed_at = unread.last_viewed_at.max(create_at);
                 if still_viewing_latest && !has_newer_post {
@@ -954,17 +1004,14 @@ impl AppState {
                 }
                 actions.push(Action::RefreshUnread);
             }
-            UiEvent::ReadMarkFailed {
-                channel_id,
-                post_id,
-                error,
-            } => {
+            UiEvent::ReadMarkFailed { channel_id, error } => {
                 self.unread.pending_read_channels.remove(&channel_id);
-
+                self.unread.last_read_post_by_channel.remove(&channel_id);
                 self.unread
-                    .last_read_post_by_channel
-                    .insert(channel_id, post_id);
+                    .last_read_request_at
+                    .insert(channel_id, Instant::now());
                 actions.extend(self.handle_api_error(&error));
+                actions.push(Action::RefreshUnread);
             }
             UiEvent::ThreadsLoaded {
                 generation,
@@ -989,6 +1036,26 @@ impl AppState {
                             })
                             .collect::<HashMap<_, _>>();
                         let mut incoming = response.threads;
+                        let deleted = &self.posts.deleted_posts;
+                        incoming.retain(|thread| {
+                            !deleted.contains(thread.id.as_str())
+                                && !deleted.contains(thread.post.id.as_str())
+                        });
+                        for thread in &mut incoming {
+                            if thread
+                                .last_reply
+                                .as_ref()
+                                .is_some_and(|reply| deleted.contains(reply.id.as_str()))
+                            {
+                                thread.last_reply = None;
+                            }
+                        }
+                        for thread in &incoming {
+                            self.remember_own_thread_post(&thread.post);
+                            if let Some(reply) = &thread.last_reply {
+                                self.remember_own_thread_post(reply);
+                            }
+                        }
 
                         for thread in &mut incoming {
                             let Some((known_at, known_reply)) = previous_replies.get(&thread.id)
@@ -1020,6 +1087,9 @@ impl AppState {
                             self.threads.followed_threads.insert(thread.id.clone());
                         }
                         if reset {
+                            if let Some(selected_team) = self.selected_team.clone() {
+                                self.threads.team_snapshots.remove(&selected_team);
+                            }
                             self.threads.threads = incoming;
                         } else {
                             for thread in incoming {
@@ -1054,8 +1124,17 @@ impl AppState {
                                 .filter(|(_, following)| **following)
                                 .map(|(thread_id, _)| thread_id.clone())
                                 .collect::<HashSet<_>>();
+                            let known_elsewhere = self
+                                .threads
+                                .team_snapshots
+                                .values()
+                                .flat_map(|snapshot| snapshot.threads.iter())
+                                .map(|thread| thread.id.clone())
+                                .collect::<HashSet<_>>();
                             self.threads.followed_threads.retain(|thread_id| {
-                                present.contains(thread_id) || pending.contains(thread_id)
+                                present.contains(thread_id)
+                                    || pending.contains(thread_id)
+                                    || known_elsewhere.contains(thread_id)
                             });
                         }
                         self.threads.threads_loaded = true;
@@ -1098,6 +1177,7 @@ impl AppState {
                     self.thread.thread_last_viewed_at =
                         self.thread.thread_last_viewed_at.max(timestamp);
                 }
+                self.threads.thread_read_suppressed.remove(&thread_id);
                 self.threads
                     .thread_last_read_at
                     .insert(thread_id.clone(), timestamp);
@@ -1131,7 +1211,7 @@ impl AppState {
                 self.threads.pending_thread_reads.remove(&thread_id);
 
                 self.threads
-                    .thread_last_read_at
+                    .thread_read_suppressed
                     .insert(thread_id, timestamp);
                 actions.extend(self.handle_api_error(&error));
             }
@@ -1146,11 +1226,21 @@ impl AppState {
 
     pub(crate) fn set_channels(&mut self, channels: Vec<Channel>) {
         Self::replace_channel_list(&mut self.channels, channels);
+        for channel in &self.channels {
+            if let Some(stored) = self.open_tab_channels.get_mut(&channel.id) {
+                *stored = channel.clone();
+            }
+        }
         self.rebuild_labels_and_sort();
     }
 
     pub(crate) fn set_direct_channels(&mut self, direct_channels: Vec<Channel>) {
         Self::replace_channel_list(&mut self.direct_channels, direct_channels);
+        for channel in &self.direct_channels {
+            if let Some(stored) = self.open_tab_channels.get_mut(&channel.id) {
+                *stored = channel.clone();
+            }
+        }
         self.rebuild_labels_and_sort();
     }
 
@@ -1160,13 +1250,7 @@ impl AppState {
         timestamp: Option<i64>,
     ) {
         let mut order_changed = false;
-        if let Some(channel) = self
-            .channels
-            .iter_mut()
-            .chain(self.direct_channels.iter_mut())
-            .find(|channel| channel.id == channel_id)
-            .or_else(|| self.open_tab_channels.get_mut(channel_id))
-        {
+        self.for_each_channel_copy_mut(channel_id, |channel| {
             let previous_sort_time = channel.root_activity_timestamp();
             if let Some(timestamp) = timestamp
                 && timestamp > channel.latest_root_post_at
@@ -1174,8 +1258,8 @@ impl AppState {
                 channel.latest_root_post_at = timestamp;
             }
             channel.root_post_time_confirmed = true;
-            order_changed = previous_sort_time != channel.root_activity_timestamp();
-        }
+            order_changed |= previous_sort_time != channel.root_activity_timestamp();
+        });
         if order_changed {
             self.resort_channels();
         }

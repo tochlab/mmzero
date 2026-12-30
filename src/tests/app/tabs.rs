@@ -115,6 +115,23 @@ fn thread_tabs_are_separate_and_back_returns_to_the_channel_tab() {
 }
 
 #[test]
+fn closing_a_thread_tab_returns_to_the_channel_tab() {
+    let mut app = test_app();
+    app.open_channel("a".to_owned());
+    app.state.selected_channel = Some("a".to_owned());
+    let channel_tab = app.active_tab.unwrap();
+    app.open_thread_tab("a".to_owned(), "root".to_owned(), None, None);
+    let thread_tab = app.active_tab.unwrap();
+    assert_ne!(channel_tab, thread_tab);
+
+    app.close_thread_tab_to_channel("a".to_owned(), "root".to_owned());
+    assert_eq!(app.tabs.len(), 1);
+    assert_eq!(app.active_tab, Some(channel_tab));
+    assert_eq!(app.state.selected_channel.as_deref(), Some("a"));
+    assert_eq!(app.state.thread.selected_thread, None);
+}
+
+#[test]
 fn leaving_a_channel_removes_its_tabs_without_affecting_the_active_chat() {
     let mut app = test_app();
     app.open_channel("a".to_owned());
@@ -130,6 +147,83 @@ fn leaving_a_channel_removes_its_tabs_without_affecting_the_active_chat() {
     assert!(app.tabs.is_empty());
     assert_eq!(app.active_tab, None);
     assert_eq!(app.state.selected_channel, None);
+}
+
+#[test]
+fn back_to_channel_uses_the_active_thread_tab_team() {
+    let mut app = test_app();
+    app.state.selected_team = Some("team-a".to_owned());
+    app.open_thread_tab("a".to_owned(), "root".to_owned(), None, None);
+    app.state.selected_team = Some("team-b".to_owned());
+    app.go_back_to_channel("a".to_owned());
+    let channel_tab = app
+        .tabs
+        .iter()
+        .find(|tab| matches!(&tab.kind, TabKind::Channel { channel_id } if channel_id == "a"))
+        .unwrap();
+    assert_eq!(channel_tab.team_id.as_deref(), Some("team-a"));
+}
+
+#[test]
+fn deleting_a_post_clears_an_inactive_tab_edit() {
+    let mut app = test_app();
+    app.state.api = Some(
+        crate::mattermost::ApiClient::new("https://chat.example.org")
+            .unwrap()
+            .with_user_id_for_test("me"),
+    );
+    app.open_channel("a".to_owned());
+    app.state.selected_channel = Some("a".to_owned());
+    app.open_edit_post("root".to_owned(), "a".to_owned(), "original".to_owned());
+    app.open_thread_tab("a".to_owned(), "root".to_owned(), None, None);
+    app.handle_post_deleted_across_tabs("root", None);
+    app.go_back_to_channel("a".to_owned());
+    assert!(app.edit_post.is_none());
+}
+
+#[test]
+fn sent_post_is_inserted_into_an_inactive_tab_snapshot() {
+    let mut app = test_app();
+    app.state.api = Some(crate::mattermost::ApiClient::new("https://chat.example.org").unwrap());
+    app.open_channel("a".to_owned());
+    app.state.selected_channel = Some("a".to_owned());
+    app.state.draft = "hello".to_owned();
+    let channel_tab = app.active_tab.unwrap();
+    app.open_channel("b".to_owned());
+    let sent = Post {
+        id: "sent".to_owned().into(),
+        user_id: "me".to_owned().into(),
+        channel_id: "a".to_owned().into(),
+        message: "hello".to_owned().into(),
+        create_at: 100,
+        edit_at: 0,
+        root_id: String::new().into(),
+        reply_count: 0,
+        is_pinned: false,
+        file_ids: Vec::new(),
+        metadata: crate::mattermost::PostMetadata::default(),
+        props: Default::default(),
+        post_type: String::new(),
+        username: "Me".to_owned().into(),
+    };
+    app.handle_post_sent_for_tabs(&sent, "hello");
+    app.activate_tab(channel_tab);
+    assert_eq!(app.state.draft, "");
+    assert!(app.state.posts.posts.iter().any(|post| post.id == "sent"));
+}
+
+#[test]
+fn classic_navigation_keeps_the_draft_from_a_hidden_tab() {
+    let mut app = test_app();
+    app.state.api = Some(crate::mattermost::ApiClient::new("https://chat.example.org").unwrap());
+    app.open_channel("a".to_owned());
+    app.state.selected_channel = Some("a".to_owned());
+    app.state.draft = "draft-a".to_owned();
+    app.set_tabs_mode(false);
+    app.open_channel("b".to_owned());
+    app.state.draft = "draft-b".to_owned();
+    app.open_channel("a".to_owned());
+    assert_eq!(app.state.draft, "draft-a");
 }
 
 #[test]

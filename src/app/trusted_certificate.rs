@@ -46,7 +46,7 @@ impl App {
         };
         let mut open = true;
         let mut accept = false;
-        let width = (ctx.content_rect().width() - 48.0).clamp(260.0, 520.0);
+        let width = ui::modal_width(ctx, 260.0, 520.0);
         let modal = ui::show_modal(
             ctx,
             "untrusted-certificate-modal",
@@ -99,11 +99,11 @@ impl App {
                 );
             },
         );
-        if accept && open && !modal.header_closed && !modal.dismissed {
+        if accept && open && !modal.is_dismissed() {
             self.accept_untrusted_certificate();
             return;
         }
-        if !open || modal.header_closed || modal.dismissed {
+        if !open || modal.is_dismissed() {
             self.reject_untrusted_certificate();
         }
     }

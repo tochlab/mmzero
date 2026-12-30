@@ -78,6 +78,15 @@ fn deleting_a_pasted_image_only_removes_temp_files() {
     assert!(!pasted.exists(), "pasted temp file should be deleted");
     assert!(user_file.exists(), "user file must not be deleted");
 
+    let traversal = pasted_image_dir()
+        .join("..")
+        .join(user_file.file_name().unwrap());
+    delete_pasted_image(&traversal);
+    assert!(
+        user_file.exists(),
+        "lexical traversal must not delete user files"
+    );
+
     std::fs::remove_file(&user_file).unwrap();
     let _ = std::fs::remove_dir_all(pasted_image_dir());
 }

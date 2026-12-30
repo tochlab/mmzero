@@ -131,6 +131,16 @@ pub fn format_timestamp(timestamp: i64) -> String {
 fn sanitize_text(value: &str) -> String {
     value
         .chars()
+        .filter(|ch| {
+            !matches!(
+                ch,
+                '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+        })
         .map(|ch| if ch.is_control() { ' ' } else { ch })
         .take(MAX_NAME_CHARS)
         .collect()
@@ -150,6 +160,93 @@ struct Details {
     issuer: String,
     not_before: i64,
     not_after: i64,
+}
+
+pub(crate) struct SelfSignature<'a> {
+    pub tbs: &'a [u8],
+    pub signature_algorithm: &'a [u8],
+    pub signature: &'a [u8],
+    pub public_key_algorithm: &'a [u8],
+    pub public_key: &'a [u8],
+}
+
+pub(crate) fn self_signature(der: &[u8]) -> Option<SelfSignature<'_>> {
+    let outer = read_tlv(der)?;
+    if outer.tag != 0x30 || !outer.rest.is_empty() {
+        return None;
+    }
+    let tbs = read_tlv(outer.value)?;
+    if tbs.tag != 0x30 {
+        return None;
+    }
+    let tbs_len = outer.value.len().checked_sub(tbs.rest.len())?;
+    let tbs_raw = &outer.value[..tbs_len];
+    let signature_algorithm = read_tlv(tbs.rest)?;
+    if signature_algorithm.tag != 0x30 {
+        return None;
+    }
+    let signature = read_tlv(signature_algorithm.rest)?;
+    if signature.tag != 0x03 || !signature.rest.is_empty() {
+        return None;
+    }
+    if signature.value.first() != Some(&0) || signature.value.len() <= 1 {
+        return None;
+    }
+
+    let mut fields = tbs.value;
+    let first = read_tlv(fields)?;
+    if first.tag == 0xa0 {
+        let version = read_tlv(first.value)?;
+        if version.tag != 0x02 || !version.rest.is_empty() {
+            return None;
+        }
+        fields = first.rest;
+    }
+    let serial = read_tlv(fields)?;
+    if serial.tag != 0x02 {
+        return None;
+    }
+    let tbs_signature_algorithm = read_tlv(serial.rest)?;
+    if tbs_signature_algorithm.tag != 0x30
+        || tbs_signature_algorithm.value != signature_algorithm.value
+    {
+        return None;
+    }
+    let issuer = read_tlv(tbs_signature_algorithm.rest)?;
+    if issuer.tag != 0x30 {
+        return None;
+    }
+    let validity = read_tlv(issuer.rest)?;
+    if validity.tag != 0x30 {
+        return None;
+    }
+    let subject = read_tlv(validity.rest)?;
+    if subject.tag != 0x30 {
+        return None;
+    }
+    let spki = read_tlv(subject.rest)?;
+    if spki.tag != 0x30 {
+        return None;
+    }
+    let public_key_algorithm = read_tlv(spki.value)?;
+    if public_key_algorithm.tag != 0x30 {
+        return None;
+    }
+    let public_key = read_tlv(public_key_algorithm.rest)?;
+    if public_key.tag != 0x03
+        || !public_key.rest.is_empty()
+        || public_key.value.first() != Some(&0)
+        || public_key.value.len() <= 1
+    {
+        return None;
+    }
+    Some(SelfSignature {
+        tbs: tbs_raw,
+        signature_algorithm: signature_algorithm.value,
+        signature: &signature.value[1..],
+        public_key_algorithm: public_key_algorithm.value,
+        public_key: &public_key.value[1..],
+    })
 }
 
 struct Tlv<'a> {

@@ -139,6 +139,7 @@ fn parse_post_data(data: Option<&serde_json::Value>) -> Option<Post> {
     }
     clamp_post_message(&mut post.message);
     post.props.clamp();
+    post.clamp_metadata();
     Some(post)
 }
 

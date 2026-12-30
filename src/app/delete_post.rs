@@ -56,7 +56,7 @@ impl App {
         let error = delete.error.clone();
         let mut open = true;
         let mut confirm = false;
-        let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 420.0);
+        let width = ui::modal_width(ctx, 240.0, 420.0);
         let modal = ui::show_modal(ctx, "delete-post-modal", "Delete message", width, |ui| {
             ui.label("This message will be deleted for everyone. This cannot be undone.");
             if let Some(error) = error.as_deref() {
@@ -85,7 +85,7 @@ impl App {
                 }
             });
         });
-        if !pending && (!open || modal.header_closed || modal.dismissed) {
+        if !pending && (!open || modal.is_dismissed()) {
             self.cancel_delete_post();
             return;
         }
@@ -155,12 +155,17 @@ impl App {
                 }
                 self.state.set_status("Message deleted");
                 let deleted_post_id = post_id.clone();
+                let deleted_root_id = root_id.clone();
                 let actions = self.state.apply_event(UiEvent::PostDeleted {
                     post_id,
                     channel_id,
                     root_id,
                 });
                 if !self.tabs.is_empty() {
+                    self.handle_post_deleted_across_tabs(
+                        &deleted_post_id,
+                        deleted_root_id.as_deref(),
+                    );
                     self.tabs_on_post_deleted(&deleted_post_id);
                 }
                 self.handle_actions(actions);

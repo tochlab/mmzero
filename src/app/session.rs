@@ -8,7 +8,10 @@ use crate::ui;
 
 use super::App;
 use super::chat;
-use super::events::{AppEvent, TaskKind};
+use super::events::{
+    AppEvent, JUMP_POST_TASK_KINDS, POST_VIEW_HISTORY_TASK_KINDS, POST_VIEW_SIDE_PANEL_TASK_KINDS,
+    POST_VIEW_TASK_KINDS, TaskKind,
+};
 
 const THREADS_REFRESH_DEBOUNCE: Duration = Duration::from_millis(750);
 
@@ -23,6 +26,18 @@ const UNREAD_WINDOW_BEFORE: usize = 60;
 const MAX_THREAD_UNREAD_PAGES: usize = 20;
 
 pub(super) const RECENT_EMOJI_RETRY_DELAY: Duration = Duration::from_secs(10);
+
+enum LoginOutcome {
+    Result(Box<Result<LoginData, ApiError>>),
+    Certificate(Box<crate::certificates::UntrustedCertificate>),
+}
+
+fn login_failure(client: &ApiClient, error: ApiError) -> LoginOutcome {
+    match client.take_untrusted_certificate() {
+        Some(certificate) => LoginOutcome::Certificate(Box::new(certificate)),
+        None => LoginOutcome::Result(Box::new(Err(error))),
+    }
+}
 
 impl App {
     pub(super) fn prepare_mention_channel(&mut self, channel_id: Option<&str>) {
@@ -166,11 +181,6 @@ impl App {
         let generation = self.state.begin_login();
         let events = self.sender();
         self.spawn_task(TaskKind::Login, async move {
-            enum LoginOutcome {
-                Result(Box<Result<LoginData, ApiError>>),
-                Certificate(Box<crate::certificates::UntrustedCertificate>),
-            }
-
             let outcome = async {
                 let mut client =
                     match ApiClient::new_with_trusted_certificates(&url, &trusted_certificates) {
@@ -178,29 +188,16 @@ impl App {
                         Err(error) => return LoginOutcome::Result(Box::new(Err(error))),
                     };
                 if let Err(error) = client.login(&username, password.as_str()).await {
-                    if let Some(certificate) = client.take_untrusted_certificate() {
-                        return LoginOutcome::Certificate(Box::new(certificate));
-                    }
-                    return LoginOutcome::Result(Box::new(Err(error)));
+                    return login_failure(&client, error);
                 }
                 events.send_app(AppEvent::CredentialsAccepted);
                 let teams = match client.teams().await {
                     Ok(teams) => teams,
-                    Err(error) => {
-                        if let Some(certificate) = client.take_untrusted_certificate() {
-                            return LoginOutcome::Certificate(Box::new(certificate));
-                        }
-                        return LoginOutcome::Result(Box::new(Err(error)));
-                    }
+                    Err(error) => return login_failure(&client, error),
                 };
                 let direct_channels = match client.direct_channels().await {
                     Ok(channels) => channels,
-                    Err(error) => {
-                        if let Some(certificate) = client.take_untrusted_certificate() {
-                            return LoginOutcome::Certificate(Box::new(certificate));
-                        }
-                        return LoginOutcome::Result(Box::new(Err(error)));
-                    }
+                    Err(error) => return login_failure(&client, error),
                 };
                 LoginOutcome::Result(Box::new(Ok(LoginData {
                     api: client,
@@ -244,6 +241,10 @@ impl App {
         self.cancel_delete_post();
         self.clear_attachments();
         let generation = self.state.prepare_load_channels(team_id.clone());
+        self.spawn_channels_load(api, team_id, generation);
+    }
+
+    pub(super) fn spawn_channels_load(&mut self, api: ApiClient, team_id: String, generation: u64) {
         self.state.preferred_team_id = team_id.clone();
         self.settings.team_id = team_id.clone();
         let events = self.sender();
@@ -298,17 +299,10 @@ impl App {
         self.cancel_edit_post();
         self.cancel_delete_post();
         self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
-        for kind in [
-            TaskKind::Posts,
-            TaskKind::OlderPosts,
-            TaskKind::Thread,
-            TaskKind::ThreadRoot,
-            TaskKind::JumpPost,
-            TaskKind::RefreshPosts,
-            TaskKind::UnreadWindow,
-        ] {
+        for kind in POST_VIEW_TASK_KINDS {
             self.cancel_task(kind);
         }
+        self.requests.permalink = self.requests.permalink.wrapping_add(1);
         let channel_changed = self.state.selected_channel.as_deref() != Some(channel_id.as_str());
         if channel_changed {
             self.cancel_task(TaskKind::Members);
@@ -396,6 +390,7 @@ impl App {
         self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
         let request_id = self.requests.unread_window;
         self.cancel_task(TaskKind::UnreadWindow);
+        self.cancel_task(TaskKind::RefreshPosts);
         self.state.begin_unread_window();
         let before = if marker > 0 { UNREAD_WINDOW_BEFORE } else { 0 };
         let events = self.sender();
@@ -452,7 +447,9 @@ impl App {
         if !self.state.thread.thread_open_at_unread || self.state.thread_loading() {
             return;
         }
-        if self.pending_thread_focus.is_some() {
+        if self.pending_thread_focus.as_ref().is_some_and(|pending| {
+            self.state.thread.selected_thread.as_deref() == Some(pending.root_id.as_str())
+        }) {
             self.state.thread.thread_open_at_unread = false;
             return;
         }
@@ -499,6 +496,8 @@ impl App {
     pub(super) fn refresh_posts(&mut self, channel_id: String) {
         if self.state.selected_channel.as_deref() != Some(channel_id.as_str())
             || !self.state.posts.latest_loaded
+            || self.active_tab_is_thread()
+            || (self.state.thread.selected_thread.is_some() && self.state.posts.posts.is_empty())
         {
             return;
         }
@@ -521,10 +520,16 @@ impl App {
         let Some(api) = self.state.api.clone() else {
             return;
         };
-        self.cancel_edit_post();
-        self.cancel_delete_post();
-        self.cancel_task(TaskKind::Thread);
         let newly_opened = self.state.thread.selected_thread.as_deref() != Some(root_id.as_str());
+        let refresh = !newly_opened && self.state.thread.thread_loaded;
+        if refresh {
+            self.state.thread.thread_refresh_pending = true;
+            self.state.thread.thread_refresh = true;
+        } else {
+            self.cancel_edit_post();
+            self.cancel_delete_post();
+        }
+        self.cancel_task(TaskKind::Thread);
         if newly_opened {
             self.focus_composer = true;
         }
@@ -615,15 +620,29 @@ impl App {
     }
 
     pub(super) fn set_thread_following(&mut self, thread_id: String, following: bool) {
+        let team_id = self.active_tab_team_id();
+        self.set_thread_following_in_team(thread_id, following, team_id);
+    }
+
+    pub(super) fn set_thread_following_in_team(
+        &mut self,
+        thread_id: String,
+        following: bool,
+        team_id: Option<String>,
+    ) {
         let Some(api) = self.state.api.clone() else {
             return;
         };
-        let Some(team_id) = self.active_tab_team_id() else {
+        let Some(team_id) = team_id.or_else(|| self.active_tab_team_id()) else {
             return;
         };
         if !self.state.begin_thread_follow(&thread_id, following) {
             return;
         }
+        self.state
+            .threads
+            .pending_follow_teams
+            .insert(thread_id.clone(), team_id.clone());
         let events = self.sender();
         self.spawn_tracked_task(TaskKind::ThreadFollow, async move {
             let result = api
@@ -706,17 +725,10 @@ impl App {
             self.prepare_mention_channel(None);
         }
         if was_selected {
-            for kind in [
-                TaskKind::Posts,
-                TaskKind::OlderPosts,
-                TaskKind::Thread,
-                TaskKind::ThreadRoot,
-                TaskKind::JumpPost,
-                TaskKind::RefreshPosts,
-                TaskKind::UnreadWindow,
-                TaskKind::Pinned,
-                TaskKind::Members,
-            ] {
+            for kind in POST_VIEW_HISTORY_TASK_KINDS
+                .into_iter()
+                .chain(POST_VIEW_SIDE_PANEL_TASK_KINDS)
+            {
                 self.cancel_task(kind);
             }
             self.requests.unread_window = self.requests.unread_window.wrapping_add(1);
@@ -841,15 +853,14 @@ impl App {
             return;
         };
         let added = !own;
-        self.state.apply_reaction(
-            &Reaction {
-                user_id: user_id.into(),
-                post_id: post_id.clone().into(),
-                emoji_name: emoji_name.clone(),
-                create_at: 0,
-            },
-            added,
-        );
+        let reaction = Reaction {
+            user_id: user_id.into(),
+            post_id: post_id.clone().into(),
+            emoji_name: emoji_name.clone(),
+            create_at: 0,
+        };
+        self.state.apply_reaction(&reaction, added);
+        self.handle_reaction_across_tabs(&reaction, added);
         let events = self.sender();
         self.spawn_tracked_task(TaskKind::Reaction, async move {
             let result = if added {
@@ -916,7 +927,7 @@ impl App {
     }
 
     pub(super) fn save_recent_emoji(&mut self) {
-        if !self.state.recent_emoji.dirty {
+        if !self.state.recent_emoji.dirty || self.recent_emoji_save_snapshot.is_some() {
             return;
         }
         let Some(api) = self.state.api.clone() else {
@@ -926,7 +937,7 @@ impl App {
             return;
         };
         let value = self.state.recent_emoji.value();
-        self.state.recent_emoji.mark_saved();
+        self.recent_emoji_save_snapshot = Some(value.clone());
         let events = self.sender();
         self.spawn_task(TaskKind::RecentEmojiSave, async move {
             let result = api.save_recent_emoji(&user_id, &value).await;
@@ -961,6 +972,10 @@ impl App {
 
     pub(super) fn jump_to_post(&mut self, channel_id: String, post_id: String) {
         self.cancel_unread_window(false);
+        for kind in JUMP_POST_TASK_KINDS {
+            self.cancel_task(kind);
+        }
+        self.state.posts.refresh_pending = false;
         if self.state.focus_loaded_post(&channel_id, &post_id) {
             return;
         }
@@ -971,15 +986,6 @@ impl App {
         else {
             return;
         };
-        self.state.posts.refresh_pending = false;
-        for kind in [
-            TaskKind::JumpPost,
-            TaskKind::Posts,
-            TaskKind::OlderPosts,
-            TaskKind::RefreshPosts,
-        ] {
-            self.cancel_task(kind);
-        }
         let events = self.sender();
         self.spawn_task(TaskKind::JumpPost, async move {
             let result: Result<(String, Option<PostWindow>), ApiError> = async {
@@ -1205,7 +1211,10 @@ impl App {
             return;
         }
         if self.state.selected_channel.as_deref() != Some(channel_id.as_str()) {
+            self.preserve_hidden_tab_before_classic_navigation();
             self.load_posts(channel_id);
+        } else {
+            self.preserve_active_tab_in_place();
         }
         self.state.select_thread(thread);
         self.load_thread(root_id);
@@ -1244,11 +1253,7 @@ impl App {
                     post_id,
                     create_at,
                 }),
-                Err(error) => events.send(UiEvent::ReadMarkFailed {
-                    channel_id,
-                    post_id,
-                    error,
-                }),
+                Err(error) => events.send(UiEvent::ReadMarkFailed { channel_id, error }),
             }
         });
 
@@ -1413,6 +1418,7 @@ impl App {
         self.threads_refresh_due = None;
         self.last_threads_refresh = None;
         self.recent_emoji_save_due = None;
+        self.recent_emoji_save_snapshot = None;
         self.clear_tabs();
     }
 

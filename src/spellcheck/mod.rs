@@ -525,8 +525,18 @@ pub fn extract_words(text: &str) -> Vec<Word> {
         if line_start {
             let line_end = line_end(&chars, index);
             let mut cursor = index;
-            while cursor < line_end && matches!(chars[cursor].1, ' ' | '\t' | '\r') {
-                cursor += 1;
+            loop {
+                while cursor < line_end && matches!(chars[cursor].1, ' ' | '\t' | '\r') {
+                    cursor += 1;
+                }
+                if cursor < line_end && chars[cursor].1 == '>' {
+                    cursor += 1;
+                    if cursor < line_end && chars[cursor].1 == ' ' {
+                        cursor += 1;
+                    }
+                } else {
+                    break;
+                }
             }
             if cursor < line_end && matches!(chars[cursor].1, '`' | '~') {
                 let mark = chars[cursor].1;
@@ -663,7 +673,13 @@ fn find_backtick_run(chars: &[(usize, char)], from: usize, run_len: usize) -> Op
     let mut index = from;
     while index < chars.len() {
         if chars[index].1 == '\n' {
-            return None;
+            let mut next = index + 1;
+            while next < chars.len() && matches!(chars[next].1, ' ' | '\t' | '\r') {
+                next += 1;
+            }
+            if next < chars.len() && chars[next].1 == '\n' {
+                return None;
+            }
         }
         if chars[index].1 == '`' {
             let start = index;
@@ -706,15 +722,22 @@ fn is_url_start(chars: &[(usize, char)], index: usize) -> bool {
 
 fn skip_url(chars: &[(usize, char)], from: usize) -> usize {
     let mut index = from;
+    let mut paren_depth = 0usize;
     while index < chars.len() {
         let character = chars[index].1;
-        if character.is_whitespace()
-            || matches!(
-                character,
-                '<' | '>' | '"' | '\'' | ',' | ';' | ')' | ']' | '}'
-            )
-        {
-            break;
+        match character {
+            '(' => paren_depth += 1,
+            ')' if paren_depth > 0 => paren_depth -= 1,
+            character
+                if character.is_whitespace()
+                    || matches!(
+                        character,
+                        '<' | '>' | '"' | '\'' | ',' | ';' | ')' | ']' | '}'
+                    ) =>
+            {
+                break;
+            }
+            _ => {}
         }
         index += 1;
     }

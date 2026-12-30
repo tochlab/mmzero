@@ -19,6 +19,7 @@ impl AppState {
         self.pinned.loading = false;
         match result {
             Ok(mut posts) => {
+                posts.retain(|post| !self.posts.deleted_posts.contains(post.id.as_str()));
                 posts.sort_by_key(|post| Reverse(post.create_at));
                 posts.truncate(MAX_PINNED_POSTS);
                 self.pinned.posts = posts;
@@ -58,8 +59,13 @@ impl AppState {
         match result {
             Ok(window) => {
                 let target_id = window.target.id.to_string();
+                if self.posts.deleted_posts.contains(target_id.as_str()) {
+                    return Vec::new();
+                }
                 let mut newer = window.newer;
-                newer.retain(|post| post.id != target_id);
+                newer.retain(|post| {
+                    post.id != target_id && !self.posts.deleted_posts.contains(post.id.as_str())
+                });
                 enforce_text_budget(&mut newer, MAX_HISTORY_TEXT_BYTES);
                 let mut posts = Vec::with_capacity(newer.len() + 1);
                 posts.push(window.target);

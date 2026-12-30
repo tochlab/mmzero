@@ -1,5 +1,8 @@
 use super::*;
 
+const POSTS_SINCE_PAGE_SIZE: usize = 200;
+const POSTS_SINCE_MAX_PAGES: usize = 10;
+
 impl ApiClient {
     pub async fn create_channel(
         &self,
@@ -248,7 +251,11 @@ impl ApiClient {
                     }
                 }
                 Err(error) if error.is_unauthorized() => return Err(error),
-                Err(_) => {}
+                Err(_) => {
+                    snapshot.states.remove(&channel_id);
+                    snapshot.failed.insert(channel_id.clone());
+                    snapshot.membership_failed.insert(channel_id);
+                }
             }
         }
         self.exclude_membership_system_posts(&mut snapshot, channels, &current_user_id)
@@ -305,35 +312,62 @@ impl ApiClient {
         .await;
         for (channel_id, since, result) in results {
             match result {
-                Ok(posts) => {
-                    if posts.len() >= MAX_POSTS_SINCE {
-                        continue;
-                    }
-                    let count = count_unread_root_posts(&posts, since, current_user_id);
+                Ok(Some(posts)) => {
+                    let count = count_unread_posts(&posts, since, current_user_id);
                     if let Some(unread) = snapshot.states.get_mut(&channel_id) {
                         unread.msg_count = count;
                         unread.membership_filtered = true;
                     }
                 }
+                Ok(None) => {}
                 Err(error) if error.is_unauthorized() => return Err(error),
                 Err(_) => {}
             }
         }
         Ok(())
     }
-    async fn posts_since(&self, channel_id: &str, since: i64) -> Result<Vec<Post>, ApiError> {
+    async fn posts_since(
+        &self,
+        channel_id: &str,
+        since: i64,
+    ) -> Result<Option<Vec<Post>>, ApiError> {
         let since = since.to_string();
-        let posts = self
-            .channel_post_list(
-                channel_id,
-                &[
-                    ("since", since.as_str()),
-                    ("collapsedThreads", "true"),
-                    ("skipFetchThreads", "true"),
-                ],
-            )
-            .await?;
-        Ok(posts.ordered_posts())
+        let per_page = POSTS_SINCE_PAGE_SIZE.to_string();
+        let mut seen = HashSet::new();
+        let mut all = Vec::new();
+        for page in 0..POSTS_SINCE_MAX_PAGES {
+            let page = page.to_string();
+            let posts = self
+                .channel_post_list(
+                    channel_id,
+                    &[
+                        ("since", since.as_str()),
+                        ("page", page.as_str()),
+                        ("per_page", per_page.as_str()),
+                        ("collapsedThreads", "true"),
+                        ("skipFetchThreads", "true"),
+                    ],
+                )
+                .await?;
+            let batch = posts.ordered_posts();
+            if batch.is_empty() {
+                return Ok(Some(all));
+            }
+            let mut added = 0usize;
+            for post in batch {
+                if seen.insert(post.id.clone()) {
+                    all.push(post);
+                    added += 1;
+                }
+            }
+            if all.len() >= MAX_POSTS_SINCE {
+                return Ok(None);
+            }
+            if added == 0 {
+                return Ok(None);
+            }
+        }
+        Ok(None)
     }
     pub async fn has_unread_threads(
         &self,
@@ -374,29 +408,30 @@ impl ApiClient {
                     );
                 }
 
+                let mut seen = HashSet::new();
                 for page_number in 0..TRAY_THREADS_MAX_PAGES {
                     let mut query = threads_query(TRAY_THREADS_PAGE_SIZE, page_number);
                     query.push(("unread", "true".to_owned()));
-                    let query = query
-                        .iter()
-                        .map(|(key, value)| (*key, value.as_str()))
-                        .collect::<Vec<_>>();
+                    let query = query_refs(&query);
                     let page: ThreadsResponse = client.get_json(&threads_path, &query).await?;
-                    if page
-                        .threads
-                        .iter()
-                        .any(|thread| thread.is_unread_for(&muted_channels))
-                    {
-                        return Ok::<bool, ApiError>(true);
+                    if page.threads.is_empty() {
+                        return Ok::<bool, ApiError>(false);
                     }
-                    if page.threads.len() < TRAY_THREADS_PAGE_SIZE
-                        || (page.total > 0
-                            && (page_number + 1) * TRAY_THREADS_PAGE_SIZE >= page.total as usize)
-                    {
+                    let mut added = 0usize;
+                    for thread in page.threads {
+                        if !seen.insert(thread.id.clone()) {
+                            continue;
+                        }
+                        added += 1;
+                        if thread.is_unread_for(&muted_channels) {
+                            return Ok::<bool, ApiError>(true);
+                        }
+                    }
+                    if added == 0 || (page.total > 0 && seen.len() >= page.total as usize) {
                         return Ok::<bool, ApiError>(false);
                     }
                 }
-                Ok::<bool, ApiError>(true)
+                Ok::<bool, ApiError>(false)
             }
         }))
         .buffer_unordered(4)

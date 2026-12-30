@@ -11,6 +11,7 @@ struct BatchEntry<V> {
 struct BatchRequest {
     id: u64,
     user_ids: Vec<String>,
+    started_at: Instant,
 }
 
 pub(super) struct BatchCache<V> {
@@ -80,7 +81,7 @@ impl<V> BatchCache<V> {
             .filter(|user_id| {
                 self.entries.get(user_id).is_none_or(|entry| {
                     now.duration_since(entry.fetched_at) >= self.ttl
-                        || stale_before.is_some_and(|mark| entry.fetched_at < mark)
+                        || stale_before.is_some_and(|mark| entry.fetched_at <= mark)
                 })
             })
             .collect::<Vec<_>>();
@@ -98,6 +99,7 @@ impl<V> BatchCache<V> {
         self.in_flight = Some(BatchRequest {
             id,
             user_ids: user_ids.clone(),
+            started_at: now,
         });
         Some((id, user_ids))
     }
@@ -121,12 +123,16 @@ impl<V> BatchCache<V> {
         match result {
             Ok(values) => {
                 self.retry_after = None;
+                let invalidated = self
+                    .stale_before
+                    .is_some_and(|mark| request.started_at <= mark);
+                let fetched_at = if invalidated { request.started_at } else { now };
                 let requested = request.user_ids.into_iter().collect::<HashSet<_>>();
                 let mut updated = HashSet::new();
                 for (user_id, value) in values {
                     if requested.contains(user_id) {
                         updated.insert(user_id.clone());
-                        self.insert(user_id, value.clone(), now);
+                        self.store_response(user_id, value.clone(), fetched_at, request.started_at);
                     }
                 }
                 for user_id in requested {
@@ -136,7 +142,7 @@ impl<V> BatchCache<V> {
                             .get(&user_id)
                             .map(|entry| missing(Some(&entry.value)))
                             .unwrap_or_else(|| missing(None));
-                        self.insert(&user_id, value, now);
+                        self.store_response(&user_id, value, fetched_at, request.started_at);
                     }
                 }
             }
@@ -147,10 +153,32 @@ impl<V> BatchCache<V> {
         true
     }
 
+    fn store_response(
+        &mut self,
+        user_id: &str,
+        value: V,
+        fetched_at: Instant,
+        started_at: Instant,
+    ) {
+        if let Some(entry) = self.entries.get_mut(user_id) {
+            if entry.fetched_at > started_at {
+                return;
+            }
+            entry.value = value;
+            entry.fetched_at = fetched_at;
+            return;
+        }
+        self.insert_at(user_id, value, fetched_at);
+    }
+
     pub(super) fn insert(&mut self, user_id: &str, value: V, now: Instant) {
+        self.insert_at(user_id, value, now);
+    }
+
+    fn insert_at(&mut self, user_id: &str, value: V, at: Instant) {
         if let Some(entry) = self.entries.get_mut(user_id) {
             entry.value = value;
-            entry.fetched_at = now;
+            entry.fetched_at = at;
             return;
         }
         while self.entries.len() >= self.max_entries {
@@ -164,7 +192,7 @@ impl<V> BatchCache<V> {
             user_id.to_owned(),
             BatchEntry {
                 value,
-                fetched_at: now,
+                fetched_at: at,
             },
         );
     }

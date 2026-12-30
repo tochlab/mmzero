@@ -22,4 +22,6 @@ fn endpoint_rejects_paths_escaping_api_base() {
     assert!(client.endpoint("posts/abc?injected=1").is_err());
     assert!(client.endpoint("posts/abc#frag").is_err());
     assert!(client.endpoint(&FileVariant::Preview.path("../me")).is_ok());
+    assert!(client.endpoint(&FileVariant::Preview.path(".")).is_err());
+    assert!(client.endpoint(&FileVariant::Preview.path("..")).is_err());
 }

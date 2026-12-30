@@ -7,6 +7,8 @@ fn parses_xkb_rules_names() {
     assert_eq!(parsed, vec!["us".to_owned(), "ru".to_owned()]);
     assert_eq!(layout_to_language("us"), Some("en-US"));
     assert_eq!(layout_to_language("ru"), Some("ru-RU"));
+    assert_eq!(layout_to_language("by"), Some("be-BY"));
+    assert_eq!(layout_to_language("be"), None);
     assert_eq!(layout_to_language("unknown"), None);
 }
 

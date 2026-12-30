@@ -192,7 +192,15 @@ pub fn sanitize_file_name(name: &str) -> String {
         let stem = if stem.is_empty() { "file" } else { stem };
         cleaned = match extension {
             Some(extension) => format!("{stem}.{extension}"),
-            None => cleaned[..cleaned.floor_char_boundary(MAX_FILE_NAME_BYTES)].to_owned(),
+            None => {
+                let truncated = &cleaned[..cleaned.floor_char_boundary(MAX_FILE_NAME_BYTES)];
+                let trimmed = truncated.trim_end_matches([' ', '.']);
+                if trimmed.is_empty() {
+                    "file".to_owned()
+                } else {
+                    trimmed.to_owned()
+                }
+            }
         };
     }
     if is_reserved_windows_name(&cleaned) {

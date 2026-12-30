@@ -17,6 +17,8 @@ pub const MAX_PENDING_IMAGES: usize = 16;
 const MAX_IMAGE_ENTRIES: usize = 512;
 const MAX_CUSTOM_EMOJI_TEXTURES: usize = 256;
 const MAX_CUSTOM_EMOJI_TEXTURE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_AVATAR_TEXTURES: usize = 128;
+const MAX_AVATAR_TEXTURE_BYTES: usize = 32 * 1024 * 1024;
 const FAILED_RETRY: Duration = Duration::from_secs(30);
 
 const ATTACHMENT_MAX_WIDTH: f32 = 480.0;
@@ -148,11 +150,7 @@ impl ImageCache {
             return false;
         }
 
-        if matches!(
-            key.variant,
-            FileVariant::Preview | FileVariant::UserAvatar | FileVariant::CustomEmoji
-        ) && self.pending() >= MAX_PENDING_IMAGES
-        {
+        if self.pending() >= MAX_PENDING_IMAGES {
             return false;
         }
         self.entries.insert(
@@ -212,8 +210,21 @@ impl ImageCache {
                 last_used: self.tick,
             },
         );
-        self.trim_textures();
-        self.trim_custom_emoji();
+        self.trim_variant_textures(
+            FileVariant::Preview,
+            MAX_PREVIEW_TEXTURES,
+            MAX_PREVIEW_TEXTURE_BYTES,
+        );
+        self.trim_variant_textures(
+            FileVariant::CustomEmoji,
+            MAX_CUSTOM_EMOJI_TEXTURES,
+            MAX_CUSTOM_EMOJI_TEXTURE_BYTES,
+        );
+        self.trim_variant_textures(
+            FileVariant::UserAvatar,
+            MAX_AVATAR_TEXTURES,
+            MAX_AVATAR_TEXTURE_BYTES,
+        );
         self.trim_entries();
     }
 
@@ -279,56 +290,29 @@ impl ImageCache {
             .count()
     }
 
-    fn trim_textures(&mut self) {
+    fn trim_variant_textures(
+        &mut self,
+        variant: FileVariant,
+        max_textures: usize,
+        max_bytes: usize,
+    ) {
         loop {
-            let (textures, preview_bytes) = self
+            let (count, bytes) = self
                 .entries
                 .iter()
-                .filter(|(key, _)| key.variant == FileVariant::Preview)
+                .filter(|(key, _)| key.variant == variant)
                 .fold((0, 0), |(count, bytes), (_, entry)| match &entry.state {
                     ImageState::Ready(texture) => (count + 1, bytes + texture.byte_size()),
                     _ => (count, bytes),
                 });
-            if textures <= MAX_PREVIEW_TEXTURES && preview_bytes <= MAX_PREVIEW_TEXTURE_BYTES {
+            if count <= max_textures && bytes <= max_bytes {
                 break;
             }
             let Some(oldest) = self
                 .entries
                 .iter()
                 .filter(|(key, entry)| {
-                    key.variant == FileVariant::Preview
-                        && matches!(entry.state, ImageState::Ready(_))
-                })
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| key.clone())
-            else {
-                break;
-            };
-            self.entries.remove(&oldest);
-        }
-    }
-
-    fn trim_custom_emoji(&mut self) {
-        loop {
-            let mut count = 0;
-            let mut bytes = 0;
-            for (key, entry) in &self.entries {
-                if key.variant == FileVariant::CustomEmoji
-                    && let ImageState::Ready(texture) = &entry.state
-                {
-                    count += 1;
-                    bytes += texture.byte_size();
-                }
-            }
-            if count <= MAX_CUSTOM_EMOJI_TEXTURES && bytes <= MAX_CUSTOM_EMOJI_TEXTURE_BYTES {
-                break;
-            }
-            let Some(oldest) = self
-                .entries
-                .iter()
-                .filter(|(key, entry)| {
-                    key.variant == FileVariant::CustomEmoji
-                        && matches!(entry.state, ImageState::Ready(_))
+                    key.variant == variant && matches!(entry.state, ImageState::Ready(_))
                 })
                 .min_by_key(|(_, entry)| entry.last_used)
                 .map(|(key, _)| key.clone())

@@ -19,6 +19,11 @@ fn status_text_combines_the_shortcode_and_text() {
         "🌴 On holiday"
     );
     assert_eq!(status_text(&custom("palm_tree", "", "")), ":palm_tree:");
+    assert_eq!(status_text(&custom("+1", "", "")), ":+1:");
+    assert_eq!(
+        status_text(&custom("thumbsup::skin-tone-2", "", "")),
+        ":thumbsup::skin-tone-2:"
+    );
     assert_eq!(status_text(&custom("", "Busy", "")), "Busy");
 }
 
@@ -57,6 +62,13 @@ fn display_resolves_known_emojis_and_keeps_raw_ones() {
     assert!(!known.tooltip.contains(":palm_tree:"));
     assert!(known.tooltip.contains("Until "));
     assert!(known.remaining.is_some());
+
+    let plus = CustomStatusDisplay::new(&custom("+1", "", ""), &emoji_state).unwrap();
+    assert!(matches!(
+        plus.emoji,
+        Some(CustomStatusEmoji::Image(ref uri))
+            if uri.starts_with(emoji::EMOJI_SCHEME)
+    ));
 
     let raw = CustomStatusDisplay::new(&custom("🌴", "On holiday", ""), &emoji_state).unwrap();
     assert_eq!(raw.emoji, Some(CustomStatusEmoji::Text("🌴".to_owned())));

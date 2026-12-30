@@ -551,6 +551,24 @@ fn shortcodes_become_images_but_code_stays() {
 }
 
 #[test]
+fn escaped_backslash_does_not_break_emoji_or_url_markup() {
+    let shortcode = prepare(r"\:smile:");
+    assert!(!shortcode.text.contains("![](emoji:"));
+    let unicode = prepare("C:\\😀");
+    assert!(!unicode.text.contains("![]("));
+    let url = prepare(r"\https://example.com");
+    assert!(!url.text.contains("<https://"));
+}
+
+#[test]
+fn skin_tone_shortcodes_use_the_base_images() {
+    let prepared = prepare(":thumbsup_dark_skin_tone: :thumbsup::skin-tone-4:");
+    assert_eq!(prepared.text.matches("![](emoji:").count(), 2);
+    assert!(!prepared.text.contains("skin-tone"));
+    assert!(!prepared.text.contains("thumbsup"));
+}
+
+#[test]
 fn unknown_shortcodes_stay_literal() {
     let prepared = prepare(":definitely_not_an_emoji:");
     assert_eq!(prepared.text, ":definitely_not_an_emoji:");

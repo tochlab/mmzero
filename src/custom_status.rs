@@ -89,21 +89,25 @@ pub fn expiry_label(custom: &CustomStatus) -> Option<String> {
 }
 
 pub fn status_text(custom: &CustomStatus) -> String {
-    let emoji = custom.emoji.trim();
-    let emoji = if !emoji.is_empty()
-        && emoji.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == '-'
-        }) {
-        format!(":{emoji}:")
-    } else {
-        emoji.to_owned()
-    };
+    let raw = custom.emoji.trim();
+    let emoji = shortcode_name(raw)
+        .map(|name| format!(":{name}:"))
+        .unwrap_or_else(|| raw.to_owned());
     match (emoji.is_empty(), custom.text.trim().is_empty()) {
         (true, true) => String::new(),
         (true, false) => custom.text.trim().to_owned(),
         (false, true) => emoji,
         (false, false) => format!("{emoji} {}", custom.text.trim()),
     }
+}
+
+fn shortcode_name(raw: &str) -> Option<&str> {
+    let name = raw.trim_matches(':');
+    (!name.is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || ":_-+".contains(character)))
+    .then_some(name)
 }
 
 fn resolve_emoji(
@@ -114,12 +118,7 @@ fn resolve_emoji(
     if raw.is_empty() {
         return None;
     }
-    let name = raw.trim_matches(':');
-    let shortcode = !name.is_empty()
-        && raw
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || ":_-".contains(character));
-    if shortcode {
+    if let Some(name) = shortcode_name(raw) {
         if let Some(entry) = emoji::find_display(name) {
             return Some(CustomStatusEmoji::Image(format!(
                 "{}{}",
@@ -134,13 +133,9 @@ fn resolve_emoji(
                 custom.id.as_str()
             )));
         }
+        return Some(CustomStatusEmoji::Text(format!(":{name}:")));
     }
-    let text = if shortcode {
-        format!(":{name}:")
-    } else {
-        raw.to_owned()
-    };
-    Some(CustomStatusEmoji::Text(text))
+    Some(CustomStatusEmoji::Text(raw.to_owned()))
 }
 
 #[cfg(test)]

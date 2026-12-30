@@ -9,7 +9,7 @@ impl App {
         if !self.overlays.about_open {
             return;
         }
-        let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 480.0);
+        let width = ui::modal_width(ctx, 240.0, 480.0);
         let modal = ui::show_modal(ctx, "about-modal", "About mmzero", width, |ui| {
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(8.0);
@@ -23,7 +23,7 @@ impl App {
             ui.add_space(8.0);
             ui.small("The window and tray icons are original designs, not the Mattermost logo.");
         });
-        if modal.header_closed || modal.dismissed {
+        if modal.is_dismissed() {
             self.overlays.about_open = false;
         }
     }

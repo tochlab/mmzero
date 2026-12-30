@@ -168,6 +168,11 @@ fn unresolved_file_ids_still_mark_the_post_as_an_attachment() {
 }
 
 #[test]
+fn first_line_skips_leading_blank_lines() {
+    assert_eq!(first_line("\n\n  hello world\nsecond", 160), "hello world");
+}
+
+#[test]
 fn preview_truncates_long_messages() {
     let mut cache = PreviewCache::default();
     let mut post = regular_post("post", 10);

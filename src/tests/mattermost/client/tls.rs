@@ -172,6 +172,19 @@ fn self_signed_ca_certificate_is_also_captured_for_confirmation() {
 }
 
 #[test]
+fn self_signed_certificate_with_an_invalid_signature_is_not_offered() {
+    let mut der = test_ca_cert_der().to_vec();
+    *der.last_mut().unwrap() ^= 1;
+    let der = CertificateDer::from(der);
+    let verifier = verifier_for("https://selfsigned.example.org", None);
+    assert!(matches!(
+        verify_der(&verifier, &der, "selfsigned.example.org", NOW),
+        Err(Error::InvalidCertificate(CertificateError::BadSignature))
+    ));
+    assert!(lock_unpoisoned(&verifier.captured).is_none());
+}
+
+#[test]
 fn expired_wrong_name_and_malformed_certificates_are_not_offered() {
     let verifier = verifier_for("https://chat.example.org", None);
     assert!(matches!(

@@ -23,12 +23,7 @@ impl RecentEmojiState {
         let mut entries = sanitize(incoming);
         if self.dirty {
             for local in &self.entries {
-                match entries.iter_mut().find(|entry| entry.name == local.name) {
-                    Some(existing) => {
-                        existing.usage_count = existing.usage_count.max(local.usage_count);
-                    }
-                    None => entries.push(local.clone()),
-                }
+                merge_entry(&mut entries, local.name.clone(), local.usage_count);
             }
         }
         normalize(&mut entries);
@@ -90,13 +85,16 @@ fn sanitize(incoming: Vec<RecentEmoji>) -> Vec<RecentEmoji> {
         if name.is_empty() {
             continue;
         }
-        let usage_count = entry.usage_count.max(0);
-        match entries.iter_mut().find(|existing| existing.name == name) {
-            Some(existing) => existing.usage_count = existing.usage_count.max(usage_count),
-            None => entries.push(RecentEmoji { name, usage_count }),
-        }
+        merge_entry(&mut entries, name, entry.usage_count.max(0));
     }
     entries
+}
+
+fn merge_entry(entries: &mut Vec<RecentEmoji>, name: String, usage_count: i64) {
+    match entries.iter_mut().find(|existing| existing.name == name) {
+        Some(existing) => existing.usage_count = existing.usage_count.max(usage_count),
+        None => entries.push(RecentEmoji { name, usage_count }),
+    }
 }
 
 fn normalize(entries: &mut Vec<RecentEmoji>) {

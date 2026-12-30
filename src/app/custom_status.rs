@@ -1,5 +1,4 @@
 use crate::custom_status::{CustomStatusDisplay, is_active};
-use crate::emoji;
 use crate::mattermost::CustomStatus;
 use crate::state::CustomEmojiState;
 use crate::status::{DND_DURATION_MINUTES, MAX_CUSTOM_STATUS_TEXT_CHARS, duration_label};
@@ -9,12 +8,16 @@ const CUSTOM_STATUS_MODAL_HEIGHT: f32 = 720.0;
 
 use super::App;
 use super::events::{AppEvent, TaskKind};
-use super::reaction_picker::{CELL, PickerChoice, PickerTab, emoji_cell};
+use super::reaction_picker::{
+    CELL, PickerChoice, PickerTab, emoji_cell, initial_picker_choices, picker_built_key,
+    picker_choices,
+};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum CustomStatusExpiry {
     Never,
     Minutes(u32),
+    Existing(String),
 }
 
 fn show_custom_status_emoji_row(
@@ -46,30 +49,60 @@ fn show_custom_status_emoji_row(
 }
 
 fn custom_status_modal_layout(screen: egui::Vec2) -> (f32, f32) {
-    let width = (screen.x - 48.0).clamp(360.0, 720.0);
-    let height = CUSTOM_STATUS_MODAL_HEIGHT.min((screen.y - 32.0).max(240.0));
+    let width = ui::modal_width_for_screen(screen, 240.0, 720.0);
+    let height = CUSTOM_STATUS_MODAL_HEIGHT.min((screen.y - 32.0).max(200.0));
     (width, height)
 }
 
 impl CustomStatusExpiry {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Never => "Never",
-            Self::Minutes(minutes) => duration_label(minutes),
+    fn from_status(current: Option<&CustomStatus>) -> Self {
+        match current
+            .map(|custom| custom.expires_at.trim())
+            .filter(|expires_at| !expires_at.is_empty())
+        {
+            Some(expires_at) => Self::Existing(expires_at.to_owned()),
+            None => Self::Never,
         }
     }
 
-    fn expires_at(self) -> Option<String> {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Never => "Never",
+            Self::Minutes(minutes) => duration_label(*minutes),
+            Self::Existing(_) => "Keep current expiry",
+        }
+    }
+
+    fn expires_at(&self) -> Option<String> {
         match self {
             Self::Never => None,
             Self::Minutes(minutes) => {
                 let expires_at = jiff::Timestamp::now()
-                    .checked_add(jiff::Span::new().minutes(i64::from(minutes)))
+                    .checked_add(jiff::Span::new().minutes(i64::from(*minutes)))
                     .ok()?;
                 Some(expires_at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
             }
+            Self::Existing(expires_at) => Some(expires_at.clone()),
         }
     }
+}
+
+fn status_form_values(
+    current: Option<&CustomStatus>,
+) -> (String, String, Option<String>, CustomStatusExpiry) {
+    let current = current.filter(|custom| is_active(custom));
+    let emoji = current
+        .map(|custom| custom.emoji.trim().to_owned())
+        .unwrap_or_default();
+    let text = current
+        .map(|custom| custom.text.trim().to_owned())
+        .unwrap_or_default();
+    let existing_expiry = current
+        .map(|custom| custom.expires_at.trim())
+        .filter(|expires_at| !expires_at.is_empty())
+        .map(str::to_owned);
+    let expiry = CustomStatusExpiry::from_status(current);
+    (emoji, text, existing_expiry, expiry)
 }
 
 enum CustomStatusAction {
@@ -85,6 +118,7 @@ pub(super) struct CustomStatusModal {
     emoji: String,
     text: String,
     expiry: CustomStatusExpiry,
+    existing_expiry: Option<String>,
     emoji_query: String,
     tab: PickerTab,
     results: Vec<PickerChoice>,
@@ -95,21 +129,15 @@ pub(super) struct CustomStatusModal {
 
 impl CustomStatusModal {
     fn new(current: Option<&CustomStatus>) -> Self {
-        let current = current.filter(|custom| is_active(custom));
+        let (emoji, text, existing_expiry, expiry) = status_form_values(current);
         Self {
-            emoji: current
-                .map(|custom| custom.emoji.trim().to_owned())
-                .unwrap_or_default(),
-            text: current
-                .map(|custom| custom.text.trim().to_owned())
-                .unwrap_or_default(),
-            expiry: CustomStatusExpiry::Never,
+            emoji,
+            text,
+            expiry,
+            existing_expiry,
             emoji_query: String::new(),
             tab: PickerTab::System,
-            results: emoji::search("")
-                .into_iter()
-                .map(PickerChoice::System)
-                .collect(),
+            results: initial_picker_choices(),
             built: (String::new(), PickerTab::System, 0, 0, false),
             edited: false,
             error: None,
@@ -124,50 +152,21 @@ impl CustomStatusModal {
         if self.edited {
             return;
         }
-        let current = current.filter(|custom| is_active(custom));
-        self.emoji = current
-            .map(|custom| custom.emoji.trim().to_owned())
-            .unwrap_or_default();
-        self.text = current
-            .map(|custom| custom.text.trim().to_owned())
-            .unwrap_or_default();
+        let (emoji, text, existing_expiry, expiry) = status_form_values(current);
+        self.emoji = emoji;
+        self.text = text;
+        self.existing_expiry = existing_expiry;
+        self.expiry = expiry;
     }
 
     fn rebuild_results(&mut self, custom: &CustomEmojiState) {
-        let mut results = Vec::new();
-        let query = self.emoji_query.trim();
-        if query.is_empty() {
-            match self.tab {
-                PickerTab::System => {
-                    results.extend(emoji::search("").into_iter().map(PickerChoice::System));
-                }
-                PickerTab::Custom => {
-                    results.extend(custom.names().iter().cloned().map(PickerChoice::Custom));
-                }
-            }
-        } else {
-            results.extend(emoji::search(query).into_iter().map(PickerChoice::System));
-            if custom.load.loaded {
-                results.extend(
-                    custom
-                        .search(query)
-                        .into_iter()
-                        .map(|name| PickerChoice::Custom(name.to_owned())),
-                );
-            }
-        }
-        self.results = results;
+        self.results = picker_choices(&self.emoji_query, self.tab, custom);
     }
 }
 
 impl App {
     pub(super) fn open_custom_status(&mut self) {
-        if self
-            .overlays
-            .delete_post
-            .as_ref()
-            .is_some_and(|delete| delete.is_pending())
-        {
+        if self.overlays.delete_post_pending() {
             return;
         }
         self.close_transient_menus();
@@ -240,7 +239,6 @@ impl App {
                                 .hint_text("Search emoji")
                                 .desired_width(f32::INFINITY),
                         );
-                        let search_focused = search_response.has_focus();
                         if modal.emoji_query.trim().is_empty() {
                             ui.horizontal(|ui| {
                                 if ui
@@ -262,22 +260,14 @@ impl App {
                                 }
                             });
                         }
-                        let key = (
-                            modal.emoji_query.clone(),
-                            modal.tab,
-                            custom.len(),
-                            custom.load.generation,
-                            custom.load.loaded,
-                        );
+                        let key = picker_built_key(&modal.emoji_query, modal.tab, custom);
                         if modal.built != key {
                             modal.rebuild_results(custom);
                             modal.built = key;
                         }
-                        let enter = search_focused
-                            && !modal.emoji_query.trim().is_empty()
-                            && ui.input_mut(|input| {
-                                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                            });
+                        let enter = !modal.emoji_query.trim().is_empty()
+                            && search_response.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
                         if modal.results.is_empty() {
                             let message = match (modal.emoji_query.trim().is_empty(), modal.tab) {
                                 (true, PickerTab::Custom)
@@ -358,10 +348,21 @@ impl App {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label("Clear after");
-                            let previous_expiry = modal.expiry;
+                            let previous_expiry = modal.expiry.clone();
+                            let existing_expiry = modal
+                                .existing_expiry
+                                .as_ref()
+                                .map(|expires_at| CustomStatusExpiry::Existing(expires_at.clone()));
                             egui::ComboBox::from_id_salt("custom-status-expiry")
                                 .selected_text(modal.expiry.label())
                                 .show_ui(ui, |ui| {
+                                    if let Some(existing) = existing_expiry {
+                                        ui.selectable_value(
+                                            &mut modal.expiry,
+                                            existing,
+                                            "Keep current expiry",
+                                        );
+                                    }
                                     ui.selectable_value(
                                         &mut modal.expiry,
                                         CustomStatusExpiry::Never,
@@ -436,7 +437,7 @@ impl App {
             self.overlays.custom_status = Some(modal);
             return;
         }
-        if modal_response.header_closed || modal_response.dismissed {
+        if modal_response.is_dismissed() {
             return;
         }
         self.overlays.custom_status = Some(modal);

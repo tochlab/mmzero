@@ -5,6 +5,7 @@ use crate::ui;
 use super::App;
 use super::events::{AppEvent, TaskKind};
 
+#[derive(Clone)]
 pub(super) struct EditPost {
     post_id: String,
     channel_id: String,
@@ -164,7 +165,9 @@ impl App {
         if !edit.can_save() {
             return;
         }
-        let request_id = edit.request_id;
+        self.requests.edit_post = self.requests.edit_post.wrapping_add(1);
+        let request_id = self.requests.edit_post;
+        edit.request_id = request_id;
         let post_id = edit.post_id.clone();
         let message = edit.draft.clone();
         edit.pending = true;
@@ -195,10 +198,16 @@ impl App {
             .edit_post
             .as_ref()
             .is_some_and(|edit| edit.request_id == request_id && edit.post_id == post_id);
+        if self.state.is_post_deleted(&post_id) {
+            if matches {
+                self.discard_edit_post();
+            }
+            return;
+        }
         match result {
             Ok(post) => {
                 self.state.apply_post_edit(&post);
-                if self.settings.tabs_mode {
+                if !self.tabs.is_empty() {
                     self.handle_post_edit_across_tabs(&post);
                 }
                 self.cache_preview(&post.channel_id, &post);
@@ -264,6 +273,7 @@ impl App {
 
     pub(super) fn cancel_edit_post(&mut self) {
         self.cancel_task(TaskKind::EditPost);
+        self.requests.edit_post = self.requests.edit_post.wrapping_add(1);
         self.discard_edit_post();
     }
 

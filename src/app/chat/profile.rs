@@ -11,12 +11,10 @@ pub(crate) fn show_profile_card(app: &mut App, ctx: &egui::Context) {
     else {
         return;
     };
-    if app.profiles.get(&user_id).is_none() {
-        app.load_user_profile(user_id);
-    }
+    app.load_user_profile(user_id);
     let esc = !app.has_modal()
         && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    if esc {
+    if esc || context_secondary_click(ctx).is_some() {
         app.overlays.profile_card = None;
         return;
     }

@@ -22,6 +22,15 @@ fn keeps_a_reasonable_extension_when_truncating() {
 }
 
 #[test]
+fn truncating_an_extensionless_name_trims_trailing_dots_and_spaces() {
+    let name = format!("{}.{}", "a".repeat(179), "b".repeat(40));
+    let sanitized = sanitize_file_name(&name);
+    assert!(sanitized.len() <= MAX_FILE_NAME_BYTES);
+    assert!(!sanitized.ends_with(['.', ' ']));
+    assert_eq!(sanitized, "a".repeat(179));
+}
+
+#[test]
 fn strips_bidi_override_characters() {
     assert_eq!(
         sanitize_file_name("invoice\u{202E}gpj.exe"),

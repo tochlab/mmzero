@@ -1,9 +1,5 @@
 use super::*;
 
-fn is_direct_conversation(channel: &Channel) -> bool {
-    matches!(channel.channel_type.as_str(), "D" | "G")
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TrayStatus {
     pub badge_count: usize,
@@ -86,7 +82,7 @@ impl AppState {
             all_muted &= self.is_channel_muted(&channel.id);
             status.conversations += 1;
             status.mentions += unread.mention_count.max(0) as usize;
-            if is_direct_conversation(channel) {
+            if channel.is_direct() {
                 status.badge_count += unread.msg_count.max(unread.mention_count).max(0) as usize;
             } else {
                 status.badge_count += unread.mention_count.max(0) as usize;
@@ -97,7 +93,12 @@ impl AppState {
         }
 
         if !matches!(self.threads.tray_signal, TraySignal::Read) {
-            for thread in &self.threads.threads {
+            for thread in self.threads.threads.iter().chain(
+                self.threads
+                    .team_snapshots
+                    .values()
+                    .flat_map(|snapshot| snapshot.threads.iter()),
+            ) {
                 if !self.is_thread_unread_visible(thread) {
                     continue;
                 }
@@ -150,7 +151,7 @@ impl AppState {
 
     pub fn unread_counts(&self) -> (usize, usize, usize) {
         let channels = self.count_unread(self.channels.iter(), |_| true);
-        let direct = self.count_unread(self.direct_channels.iter(), is_direct_conversation);
+        let direct = self.count_unread(self.direct_channels.iter(), Channel::is_direct);
         let threads = self
             .threads
             .threads
@@ -165,7 +166,7 @@ impl AppState {
             self.is_favorite_channel(&channel.id)
         });
         let direct = self.count_unread(self.direct_channels.iter(), |channel| {
-            is_direct_conversation(channel) && self.is_favorite_channel(&channel.id)
+            channel.is_direct() && self.is_favorite_channel(&channel.id)
         });
         channels + direct
     }
@@ -181,21 +182,34 @@ impl AppState {
         self.mark_current_channel_read_at(marker)
     }
 
+    pub(super) fn viewing_latest_chat(&self) -> bool {
+        self.posts.viewing_latest_messages
+            && self.posts.latest_loaded
+            && !self.posts.open_at_unread
+            && !self.posts.refresh_pending
+            && !self.posts.refresh_failed
+            && self.thread.selected_thread.is_none()
+    }
+
+    fn channel_seen_at_latest(&self, channel_id: &str, marker: i64) -> bool {
+        let unread_is_unread = self
+            .unread
+            .unread
+            .get(channel_id)
+            .is_some_and(|unread| unread.is_unread());
+        match self.last_unread_root_id(channel_id, marker) {
+            Some(target) => self.posts.seen_unread_id.as_deref() == Some(target.as_str()),
+            None => !unread_is_unread,
+        }
+    }
+
     pub fn mark_current_channel_read_at(&mut self, marker: i64) -> Option<Action> {
         let channel_id = self.selected_channel.clone()?;
         let latest = self.posts.posts.last()?;
         let now = Instant::now();
-        if let Some(target) = self.last_unread_root_id(&channel_id, marker)
-            && self.posts.seen_unread_id.as_deref() != Some(target.as_str())
-        {
-            return None;
-        }
-        if !self.posts.viewing_latest_messages
-            || !self.posts.latest_loaded
-            || self.posts.open_at_unread
-            || self.posts.refresh_pending
+        if !self.channel_seen_at_latest(&channel_id, marker)
             || !self.window_active
-            || self.thread.selected_thread.is_some()
+            || !self.viewing_latest_chat()
             || self
                 .unread
                 .last_read_post_by_channel
@@ -265,6 +279,11 @@ impl AppState {
                 .thread_last_read_at
                 .get(&thread_id)
                 .is_some_and(|timestamp| *timestamp >= latest)
+            || self
+                .threads
+                .thread_read_suppressed
+                .get(&thread_id)
+                .is_some_and(|timestamp| *timestamp >= latest)
         {
             return None;
         }
@@ -283,47 +302,87 @@ impl AppState {
             .chain(self.open_tab_channels.values())
             .map(|channel| channel.id.as_str())
             .collect::<HashSet<_>>();
-        self.unread.muted = snapshot
-            .muted
+        let previous = self.unread.unread.clone();
+        let previous_muted = self.unread.muted.clone();
+        let local_deltas = std::mem::take(&mut self.unread.local_unread);
+        let UnreadSnapshot {
+            states,
+            failed,
+            membership_failed,
+            muted,
+            desktop,
+            thread_unread: _,
+        } = snapshot;
+        self.unread.muted = muted
             .into_iter()
             .filter(|channel_id| known.contains(channel_id.as_str()))
             .collect();
+        for channel_id in membership_failed {
+            if previous_muted.contains(&channel_id) {
+                self.unread.muted.insert(channel_id);
+            }
+        }
         self.unread
             .notification_levels
             .retain(|channel_id, _| known.contains(channel_id.as_str()));
-        for (channel_id, desktop) in snapshot.desktop {
+        for (channel_id, desktop) in desktop {
             if known.contains(channel_id.as_str()) {
                 self.unread
                     .notification_levels
                     .insert(channel_id, NotificationLevel::from_desktop(&desktop));
             }
         }
-        let previous = self.unread.unread.clone();
         self.unread
             .unread
             .retain(|channel_id, _| known.contains(channel_id.as_str()));
-        for (channel_id, state) in snapshot.states {
-            if known.contains(channel_id.as_str()) {
-                self.unread.unread.insert(channel_id, state);
+        for (channel_id, mut state) in states {
+            if !known.contains(channel_id.as_str()) {
+                continue;
             }
+            if let Some(delta) = local_deltas.get(&channel_id) {
+                state.msg_count = state
+                    .msg_count
+                    .max(0)
+                    .saturating_add(delta.msg_count.max(0));
+                state.mention_count = state
+                    .mention_count
+                    .max(0)
+                    .saturating_add(delta.mention_count.max(0));
+                state.membership_filtered = false;
+            }
+            self.unread.unread.insert(channel_id, state);
         }
-
-        for channel_id in snapshot.failed {
+        for channel_id in failed {
             if let Some(state) = previous.get(&channel_id) {
                 self.unread.unread.insert(channel_id, *state);
             }
         }
+        for (channel_id, delta) in &local_deltas {
+            if known.contains(channel_id.as_str()) && !self.unread.unread.contains_key(channel_id) {
+                let last_viewed_at = previous
+                    .get(channel_id)
+                    .map(|unread| unread.last_viewed_at)
+                    .unwrap_or(0);
+                self.unread.unread.insert(
+                    channel_id.clone(),
+                    ChannelUnread {
+                        msg_count: delta.msg_count.max(0),
+                        mention_count: delta.mention_count.max(0),
+                        last_viewed_at,
+                        membership_filtered: false,
+                    },
+                );
+            }
+        }
         for channel_id in &self.unread.pending_read_channels {
-            if self.selected_channel.as_deref() != Some(channel_id.as_str()) {
+            if self.selected_channel.as_deref() != Some(channel_id.as_str())
+                && !local_deltas.contains_key(channel_id)
+            {
                 self.unread.unread.remove(channel_id);
             }
         }
         if self.window_active
-            && self.posts.viewing_latest_messages
-            && self.posts.latest_loaded
-            && !self.posts.open_at_unread
-            && !self.posts.refresh_pending
-            && self.thread.selected_thread.is_none()
+            && self.viewing_latest_chat()
             && let Some(channel_id) = self.selected_channel.clone()
         {
             let marker = self
@@ -332,11 +391,7 @@ impl AppState {
                 .get(&channel_id)
                 .map(|unread| unread.last_viewed_at)
                 .unwrap_or(0);
-            let seen = match self.last_unread_root_id(&channel_id, marker) {
-                Some(target) => self.posts.seen_unread_id.as_deref() == Some(target.as_str()),
-                None => true,
-            };
-            if seen {
+            if self.channel_seen_at_latest(&channel_id, marker) {
                 self.unread.unread.remove(&channel_id);
             }
         }
@@ -377,6 +432,17 @@ impl AppState {
         if mentions_me {
             entry.mention_count = entry.mention_count.saturating_add(1);
         }
+        let delta = self
+            .unread
+            .local_unread
+            .entry(channel_id.to_owned())
+            .or_default();
+        if !muted {
+            delta.msg_count = delta.msg_count.saturating_add(1);
+        }
+        if mentions_me {
+            delta.mention_count = delta.mention_count.saturating_add(1);
+        }
     }
 
     pub fn last_unread_root_id(&self, channel_id: &str, marker: i64) -> Option<String> {
@@ -385,58 +451,33 @@ impl AppState {
             return None;
         }
         let current_user_id = self.current_user_id().unwrap_or("");
-        self.posts
-            .posts
-            .iter()
-            .rev()
-            .find(|post| {
-                post.root_id.is_empty()
-                    && post.create_at > marker
-                    && post.user_id.as_str() != current_user_id
-                    && !post.is_membership_system_post()
-            })
-            .map(|post| post.id.to_string())
+        last_unread_post_id(&self.posts.posts, marker, current_user_id, true)
     }
 
     pub fn last_unread_reply_id(&self) -> Option<String> {
         let marker = self.thread.thread_last_viewed_at;
         let current_user_id = self.current_user_id().unwrap_or("");
-        self.thread
-            .thread_posts
-            .iter()
-            .rev()
-            .find(|post| {
-                post.create_at > marker
-                    && post.user_id.as_str() != current_user_id
-                    && !post.is_membership_system_post()
-            })
-            .map(|post| post.id.to_string())
+        last_unread_post_id(&self.thread.thread_posts, marker, current_user_id, false)
     }
 
     pub fn channel_unread_target(&self, marker: i64, hide_join_leave: bool) -> UnreadScrollTarget {
-        let posts = &self.posts.posts;
-        let Some(first) = posts.first() else {
-            return UnreadScrollTarget::None;
-        };
-        if first.create_at > marker && self.posts.can_load_older {
-            return UnreadScrollTarget::OlderHistory;
-        }
-        first_unread_post_id(posts, marker, true, hide_join_leave)
-            .map(UnreadScrollTarget::Post)
-            .unwrap_or(UnreadScrollTarget::None)
+        unread_scroll_target(
+            &self.posts.posts,
+            self.posts.can_load_older,
+            marker,
+            true,
+            hide_join_leave,
+        )
     }
 
     pub fn thread_unread_target(&self, marker: i64, hide_join_leave: bool) -> UnreadScrollTarget {
-        let posts = &self.thread.thread_posts;
-        let Some(first) = posts.first() else {
-            return UnreadScrollTarget::None;
-        };
-        if first.create_at > marker && self.thread.can_load_older_thread {
-            return UnreadScrollTarget::OlderHistory;
-        }
-        first_unread_post_id(posts, marker, false, hide_join_leave)
-            .map(UnreadScrollTarget::Post)
-            .unwrap_or(UnreadScrollTarget::None)
+        unread_scroll_target(
+            &self.thread.thread_posts,
+            self.thread.can_load_older_thread,
+            marker,
+            false,
+            hide_join_leave,
+        )
     }
 
     pub(crate) fn open_posts_at_unread(&mut self, post_id: String) {
@@ -451,6 +492,10 @@ impl AppState {
     }
 
     pub(crate) fn begin_unread_window(&mut self) {
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        self.posts.refresh_pending = false;
+        self.posts.refresh_failed = false;
+        self.posts.refresh_floor = 0;
         self.posts.unread_window_loading = true;
         self.posts.unread_window_latest_at = self
             .posts
@@ -533,6 +578,42 @@ fn first_unread_post_id(
                 && !(hide_join_leave && post.is_membership_system_post())
         })
         .map(|post| post.id.to_string())
+}
+
+fn last_unread_post_id(
+    posts: &[Post],
+    marker: i64,
+    current_user_id: &str,
+    root_only: bool,
+) -> Option<String> {
+    posts
+        .iter()
+        .rev()
+        .find(|post| {
+            (!root_only || post.root_id.is_empty())
+                && post.create_at > marker
+                && post.user_id.as_str() != current_user_id
+                && !post.is_membership_system_post()
+        })
+        .map(|post| post.id.to_string())
+}
+
+fn unread_scroll_target(
+    posts: &[Post],
+    can_load_older: bool,
+    marker: i64,
+    root_only: bool,
+    hide_join_leave: bool,
+) -> UnreadScrollTarget {
+    let Some(first) = posts.first() else {
+        return UnreadScrollTarget::None;
+    };
+    if first.create_at > marker && can_load_older {
+        return UnreadScrollTarget::OlderHistory;
+    }
+    first_unread_post_id(posts, marker, root_only, hide_join_leave)
+        .map(UnreadScrollTarget::Post)
+        .unwrap_or(UnreadScrollTarget::None)
 }
 
 pub(crate) fn merge_navigation_times(existing: &[Channel], incoming: &mut [Channel]) {

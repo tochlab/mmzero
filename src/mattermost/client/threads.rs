@@ -19,10 +19,7 @@ impl ApiClient {
     ) -> Result<ThreadsPage, ApiError> {
         let user_id = self.current_user_id()?;
         let query = threads_query(per_page, page);
-        let query = query
-            .iter()
-            .map(|(key, value)| (*key, value.as_str()))
-            .collect::<Vec<_>>();
+        let query = query_refs(&query);
         let response: ThreadsResponse = self
             .get_json(
                 &format!(

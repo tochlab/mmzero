@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::task::AbortHandle;
 
 use crate::mattermost::{
-    ApiError, Channel, CustomStatus, MentionUser, OwnStatus, Post, UserProfile,
+    ApiError, Channel, CustomStatus, MentionUser, OwnStatus, Post, Reaction, UserProfile,
 };
 use crate::state::{Action, OperationKind, UiEvent};
 use crate::status::StatusChoice;
@@ -115,6 +115,37 @@ pub(super) enum IncomingEvent {
     Domain(UiEvent),
     App(AppEvent),
 }
+
+pub(super) const POST_VIEW_HISTORY_TASK_KINDS: [TaskKind; 7] = [
+    TaskKind::Posts,
+    TaskKind::OlderPosts,
+    TaskKind::Thread,
+    TaskKind::ThreadRoot,
+    TaskKind::JumpPost,
+    TaskKind::RefreshPosts,
+    TaskKind::UnreadWindow,
+];
+
+pub(super) const POST_VIEW_TASK_KINDS: [TaskKind; 8] = [
+    TaskKind::Posts,
+    TaskKind::OlderPosts,
+    TaskKind::Thread,
+    TaskKind::ThreadRoot,
+    TaskKind::JumpPost,
+    TaskKind::RefreshPosts,
+    TaskKind::UnreadWindow,
+    TaskKind::Permalink,
+];
+
+pub(super) const POST_VIEW_SIDE_PANEL_TASK_KINDS: [TaskKind; 2] =
+    [TaskKind::Pinned, TaskKind::Members];
+
+pub(super) const JUMP_POST_TASK_KINDS: [TaskKind; 4] = [
+    TaskKind::JumpPost,
+    TaskKind::Posts,
+    TaskKind::OlderPosts,
+    TaskKind::RefreshPosts,
+];
 
 #[derive(Clone)]
 pub(super) struct EventSender {
@@ -438,10 +469,20 @@ impl App {
         }
         self.cancel_task(TaskKind::Mentions);
         self.mention_loading = false;
-        self.mention_error = Some("Could not load chat members".to_owned());
+        self.mention_error = self
+            .mention_users
+            .is_none()
+            .then(|| "Could not load chat members".to_owned());
         self.mention_error_at = None;
         self.requests.mention = self.requests.mention.wrapping_add(1);
+        self.cancel_task(TaskKind::RecentEmojiSave);
+        if self.recent_emoji_save_snapshot.take().is_some() {
+            self.recent_emoji_save_due = None;
+            self.state.recent_emoji.dirty = true;
+            self.schedule_recent_emoji_save_in(RECENT_EMOJI_RETRY_DELAY);
+        }
         self.state.clear_pending_requests();
+        self.clear_pinned_pending_across_tabs();
         self.pending_permalink = None;
         self.pending_thread_focus = None;
         self.state.set_error_status(
@@ -605,7 +646,9 @@ impl App {
                     }
                 }
                 UiEvent::WebSocketPost { post, .. } | UiEvent::PostSent(Ok(post), _, _, _) => {
-                    self.cache_preview(&post.channel_id, post);
+                    if !self.state.is_post_deleted(post.id.as_str()) {
+                        self.cache_preview(&post.channel_id, post);
+                    }
                 }
                 UiEvent::PostDeleted {
                     post_id,
@@ -672,6 +715,10 @@ impl App {
                 } => true,
                 _ => false,
             };
+            let recent_emoji_save_result = match &event {
+                UiEvent::RecentEmojiSaved { result } => Some(result.is_ok()),
+                _ => None,
+            };
             let recent_emoji_used = match &event {
                 UiEvent::ReactionToggled {
                     post_id,
@@ -704,16 +751,62 @@ impl App {
                 )),
                 _ => None,
             };
-            let deleted_post_id = match &event {
-                UiEvent::PostDeleted { post_id, .. } => Some(post_id.clone()),
+            let deleted_post = match &event {
+                UiEvent::PostDeleted {
+                    post_id, root_id, ..
+                } => Some((post_id.clone(), root_id.clone())),
                 _ => None,
             };
-            let sent_post = match &event {
-                UiEvent::PostSent(Ok(post), sent, ..) => Some((
-                    post.channel_id.to_string(),
-                    post.root_id.to_string(),
-                    sent.clone(),
+            let edited_post = match &event {
+                UiEvent::WebSocketPost { post, edited: true } => Some(post.clone()),
+                _ => None,
+            };
+            let reaction_change = match &event {
+                UiEvent::ReactionChanged { reaction, added } => Some((reaction.clone(), *added)),
+                UiEvent::ReactionToggled {
+                    post_id,
+                    emoji_name,
+                    added,
+                    result: Err(_),
+                } if self.state.is_reaction_pending(post_id, emoji_name) => {
+                    let user_id = self.state.current_user_id().unwrap_or_default().to_owned();
+                    Some((
+                        Reaction {
+                            user_id: user_id.into(),
+                            post_id: post_id.clone().into(),
+                            emoji_name: emoji_name.clone(),
+                            create_at: 0,
+                        },
+                        !*added,
+                    ))
+                }
+                _ => None,
+            };
+            let pin_update = match &event {
+                UiEvent::PostPinUpdated {
+                    post_id,
+                    pinned,
+                    result,
+                    ..
+                } => Some((
+                    post_id.clone(),
+                    *pinned,
+                    result.is_ok(),
+                    result
+                        .as_ref()
+                        .err()
+                        .map(|error| (error.is_unauthorized(), error.to_string())),
                 )),
+                _ => None,
+            };
+            let pin_pending_active = pin_update
+                .as_ref()
+                .is_some_and(|(post_id, ..)| self.state.pinned.pending.contains(post_id));
+            let pin_pending_tabs = pin_update
+                .as_ref()
+                .is_some_and(|(post_id, ..)| self.tab_has_pending_pin(post_id));
+            let sent_post = match &event {
+                UiEvent::PostSent(Ok(post), sent, ..) => Some((post.clone(), sent.clone())),
                 _ => None,
             };
             let actions = self.state.apply_event(event);
@@ -728,14 +821,44 @@ impl App {
                     self.after_channel_left(&channel_id, was_selected, had_open_thread);
                 }
             }
-            if let Some((channel_id, root_id, sent)) = sent_post
+            if let Some(post) = edited_post
                 && !self.tabs.is_empty()
             {
-                self.handle_post_sent_for_tabs(&channel_id, &root_id, &sent);
+                self.handle_post_edit_across_tabs(&post);
             }
-            if let Some(post_id) = deleted_post_id
+            if let Some((reaction, added)) = reaction_change
                 && !self.tabs.is_empty()
             {
+                self.handle_reaction_across_tabs(&reaction, added);
+            }
+            if let Some((post_id, pinned, ok, error)) = pin_update {
+                if !self.tabs.is_empty() {
+                    if ok {
+                        self.handle_post_pin_across_tabs(&post_id, pinned);
+                    } else {
+                        self.clear_post_pin_pending_across_tabs(&post_id);
+                    }
+                }
+                if !pin_pending_active
+                    && pin_pending_tabs
+                    && let Some((unauthorized, message)) = error
+                {
+                    if unauthorized {
+                        self.end_session(SessionEnd::Expired);
+                    } else {
+                        self.state.set_error_status(message);
+                    }
+                }
+            }
+            if let Some((post, sent)) = sent_post
+                && !self.tabs.is_empty()
+            {
+                self.handle_post_sent_for_tabs(&post, &sent);
+            }
+            if let Some((post_id, root_id)) = deleted_post
+                && !self.tabs.is_empty()
+            {
+                self.handle_post_deleted_across_tabs(&post_id, root_id.as_deref());
                 self.tabs_on_post_deleted(&post_id);
             }
             if (channels_loaded || navigation_loaded) && !self.tabs.is_empty() {
@@ -756,6 +879,17 @@ impl App {
             if let Some(emoji_name) = recent_emoji_used {
                 self.state.recent_emoji.increment(&emoji_name);
                 self.schedule_recent_emoji_save();
+            }
+            if let Some(saved_ok) = recent_emoji_save_result
+                && let Some(saved) = self.recent_emoji_save_snapshot.take()
+                && saved_ok
+            {
+                if self.state.recent_emoji.value() == saved {
+                    self.state.recent_emoji.mark_saved();
+                } else {
+                    self.state.recent_emoji.dirty = true;
+                    self.schedule_recent_emoji_save();
+                }
             }
             if self.state.recent_emoji.dirty && self.recent_emoji_save_due.is_none() {
                 self.schedule_recent_emoji_save_in(RECENT_EMOJI_RETRY_DELAY);
@@ -825,7 +959,19 @@ impl App {
                 }
                 match result {
                     Ok(root) => {
-                        self.state.thread.thread_root_post = Some(root);
+                        if self.state.is_post_deleted(&root_id) {
+                            return;
+                        }
+                        self.state.remember_own_thread_post(&root);
+                        let keep_existing = self
+                            .state
+                            .thread
+                            .thread_root_post
+                            .as_ref()
+                            .is_some_and(|existing| existing.edit_at > root.edit_at);
+                        if !keep_existing {
+                            self.state.thread.thread_root_post = Some(root);
+                        }
                     }
                     Err(error) if error.is_unauthorized() => {
                         self.end_session(SessionEnd::Expired);
@@ -957,6 +1103,7 @@ impl App {
                 {
                     return;
                 }
+                self.preserve_active_tab_in_place();
                 self.focus_thread_reply(root_id, reply_id);
             }
             AppEvent::UnreadWindowLoaded {

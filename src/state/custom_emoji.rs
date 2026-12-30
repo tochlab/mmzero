@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use crate::mattermost::{CUSTOM_EMOJI_CATALOG_LIMIT, CustomEmoji};
 
@@ -8,6 +9,7 @@ use super::load::LoadState;
 const MAX_PENDING_LOOKUPS: usize = 32;
 const MAX_FAILED_LOOKUPS: usize = 512;
 const MAX_LOOKUP_NAME_CHARS: usize = 64;
+const LOOKUP_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub struct CustomEmojiState {
@@ -17,7 +19,7 @@ pub struct CustomEmojiState {
     catalog_truncated: bool,
     lookup_requests: RefCell<VecDeque<String>>,
     lookup_claimed: RefCell<HashSet<String>>,
-    lookup_failed: RefCell<HashSet<String>>,
+    lookup_failed: RefCell<HashMap<String, Instant>>,
 }
 
 impl CustomEmojiState {
@@ -79,9 +81,19 @@ impl CustomEmojiState {
         self.lookup_requests.borrow_mut().drain(..).collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn lookup_succeeded(&mut self, emoji: CustomEmoji) -> bool {
+        let name = emoji.name.clone();
+        self.lookup_succeeded_for(&name, emoji)
+    }
+
+    pub(crate) fn lookup_succeeded_for(&mut self, requested: &str, emoji: CustomEmoji) -> bool {
+        self.lookup_claimed.borrow_mut().remove(requested);
+        self.lookup_failed.borrow_mut().remove(requested);
         let valid = !emoji.name.is_empty();
+        let name = emoji.name.clone();
         self.add(emoji);
+        self.lookup_claimed.borrow_mut().remove(&name);
         valid
     }
 
@@ -92,11 +104,14 @@ impl CustomEmojiState {
         }
         let mut failed = self.lookup_failed.borrow_mut();
         if failed.len() >= MAX_FAILED_LOOKUPS
-            && let Some(stale) = failed.iter().next().cloned()
+            && let Some(stale) = failed
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(name, _)| name.clone())
         {
             failed.remove(&stale);
         }
-        failed.insert(name.to_owned());
+        failed.insert(name.to_owned(), Instant::now());
     }
 
     pub(crate) fn clear_pending_lookups(&mut self) {
@@ -135,11 +150,18 @@ impl CustomEmojiState {
         if !self.catalog_truncated && (self.load.loaded || self.load.loading) {
             return;
         }
-        if !valid_lookup_name(name)
-            || self.by_name.contains_key(name)
-            || self.lookup_failed.borrow().contains(name)
-        {
+        if !valid_lookup_name(name) || self.by_name.contains_key(name) {
             return;
+        }
+        {
+            let mut failed = self.lookup_failed.borrow_mut();
+            if failed
+                .get(name)
+                .is_some_and(|at| at.elapsed() < LOOKUP_RETRY_COOLDOWN)
+            {
+                return;
+            }
+            failed.remove(name);
         }
         let mut claimed = self.lookup_claimed.borrow_mut();
         if claimed.contains(name) {

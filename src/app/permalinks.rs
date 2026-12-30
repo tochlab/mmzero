@@ -15,7 +15,7 @@ pub(super) struct PendingPermalink {
 
 #[derive(Debug, Clone)]
 pub(super) struct PendingThreadFocus {
-    root_id: String,
+    pub(super) root_id: String,
     post_id: String,
     pages_remaining: usize,
 }
@@ -99,7 +99,9 @@ impl App {
         self.cancel_unread_window(false);
         self.pending_permalink = None;
         self.pending_thread_focus = None;
-        if let Some(channel_id) = self.state.selected_channel.clone()
+        let in_thread_tab = self.active_tab_is_thread();
+        if !in_thread_tab
+            && let Some(channel_id) = self.state.selected_channel.clone()
             && self
                 .state
                 .posts
@@ -107,7 +109,9 @@ impl App {
                 .iter()
                 .any(|post| post.id == target.post_id)
         {
-            self.close_thread_view();
+            if self.state.thread.selected_thread.is_some() {
+                self.close_thread_view();
+            }
             self.state.focus_loaded_post(&channel_id, &target.post_id);
             self.focus_composer = false;
             return;
@@ -279,6 +283,8 @@ impl App {
         if channel_changed {
             self.preserve_hidden_tab_before_classic_navigation();
             self.load_posts(channel_id.clone());
+        } else {
+            self.preserve_active_tab_in_place();
         }
         self.cancel_unread_window(false);
         match root_id {
@@ -298,10 +304,10 @@ impl App {
         let Some(mut pending) = self.pending_thread_focus.take() else {
             return;
         };
-        self.state.thread.thread_open_at_unread = false;
         if self.state.thread.selected_thread.as_deref() != Some(pending.root_id.as_str()) {
             return;
         }
+        self.state.thread.thread_open_at_unread = false;
         let target_present = self
             .state
             .thread

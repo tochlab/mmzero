@@ -310,12 +310,7 @@ impl App {
 
                 ui.horizontal(|ui| {
                     let menu_outcome = self.show_menu_button(ui);
-                    if let Some(action) = menu_outcome.action {
-                        self.pending_menu_action = Some(action);
-                    }
-                    if menu_outcome.refresh_status {
-                        self.pending_status_refresh = true;
-                    }
+                    self.apply_menu_outcome(menu_outcome);
                     if teams.len() > 1 {
                         let selected_label = selected_team
                             .as_deref()
@@ -623,10 +618,8 @@ impl App {
                     self.handle_action(Action::LeaveChannel { channel_id });
                 }
                 ConversationMenuChoice::UnfollowThread { thread_id } => {
-                    self.handle_action(Action::SetThreadFollowing {
-                        thread_id,
-                        following: false,
-                    });
+                    let team_id = self.state.selected_team.clone();
+                    self.set_thread_following_in_team(thread_id, false, team_id);
                 }
             }
         }

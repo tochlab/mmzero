@@ -98,6 +98,14 @@ struct Overlays {
     about_open: bool,
 }
 
+impl Overlays {
+    fn delete_post_pending(&self) -> bool {
+        self.delete_post
+            .as_ref()
+            .is_some_and(|delete| delete.is_pending())
+    }
+}
+
 pub struct App {
     state: AppState,
     rx: tokio::sync::mpsc::Receiver<(u64, events::IncomingEvent)>,
@@ -158,6 +166,7 @@ pub struct App {
     emoji_textures: crate::emoji::EmojiTextures,
     emoji_loader: std::sync::Arc<emoji_loader::EmojiImageLoader>,
     recent_emoji_save_due: Option<std::time::Instant>,
+    recent_emoji_save_snapshot: Option<String>,
     last_window_width: f32,
     last_threads_refresh: Option<std::time::Instant>,
     threads_refresh_due: Option<std::time::Instant>,
@@ -276,6 +285,7 @@ impl App {
             emoji_textures: crate::emoji::EmojiTextures::default(),
             emoji_loader,
             recent_emoji_save_due: None,
+            recent_emoji_save_snapshot: None,
             last_window_width: 0.0,
             last_threads_refresh: None,
             threads_refresh_due: None,
@@ -551,6 +561,9 @@ impl App {
             block_disallowed_open_urls(&ctx);
             return;
         }
+        self.state.presence.discard_visible();
+        self.state.custom_statuses.discard_visible();
+        self.state.reactor_names.discard_visible();
 
         if self
             .image_viewer

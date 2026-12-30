@@ -776,6 +776,14 @@ impl ksni::Tray for LinuxTray {
         self.view.status.tooltip()
     }
 
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip {
+            title: self.view.status.tooltip(),
+            description: String::new(),
+            ..Default::default()
+        }
+    }
+
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         let rgba = icon_rgba(self.view.status, self.view.theme, self.view.dark);
         let data = rgba

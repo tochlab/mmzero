@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MembersState {
     pub open: bool,
     pub channel_id: Option<String>,

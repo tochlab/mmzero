@@ -60,6 +60,7 @@ pub(crate) struct NotificationCandidate {
     summary: String,
     is_root: bool,
     mentions_me: bool,
+    own_thread: bool,
 }
 
 impl AppState {
@@ -101,6 +102,7 @@ impl AppState {
         );
         let root_id = post.root_id.as_str();
         let mentions_me = self.post_mentions_me(post, root_id);
+        let own_thread = !is_root && self.post_replies_to_own_thread(root_id);
         NotificationCandidate {
             channel_id,
             root_id: post.root_id.to_string(),
@@ -109,6 +111,7 @@ impl AppState {
             summary,
             is_root,
             mentions_me,
+            own_thread,
         }
     }
 
@@ -129,6 +132,7 @@ impl AppState {
         }
         if !candidate.is_root
             && !candidate.mentions_me
+            && !candidate.own_thread
             && !self.is_thread_followed(&candidate.root_id)
         {
             return;
@@ -139,7 +143,7 @@ impl AppState {
             match level {
                 NotificationLevel::None => return,
                 NotificationLevel::Mention => {
-                    if !direct && !candidate.mentions_me {
+                    if !direct && !candidate.mentions_me && !candidate.own_thread {
                         return;
                     }
                 }
@@ -212,30 +216,47 @@ impl AppState {
     }
 
     fn is_direct_channel(&self, channel_id: &str) -> bool {
-        self.direct_channels.iter().any(|channel| {
-            channel.id == channel_id && matches!(channel.channel_type.as_str(), "D" | "G")
-        })
+        self.direct_channels
+            .iter()
+            .any(|channel| channel.id == channel_id && channel.is_direct())
     }
 
-    pub(crate) fn post_mentions_me(&self, post: &Post, root_id: &str) -> bool {
+    pub(crate) fn post_mentions_me(&self, post: &Post, _root_id: &str) -> bool {
         let username = self
             .api
             .as_ref()
             .and_then(ApiClient::username)
             .unwrap_or(&self.username);
-        if message_mentions_me(post.message.as_str(), username)
+        message_mentions_me(post.message.as_str(), username)
             || message_mentions_channel(post.message.as_str())
-        {
-            return true;
-        }
+    }
+
+    fn post_replies_to_own_thread(&self, root_id: &str) -> bool {
         if root_id.is_empty() {
             return false;
+        }
+        if self.own_thread_ids.contains(root_id) {
+            return true;
         }
         let Some(current_user_id) = self.current_user_id() else {
             return false;
         };
         self.post_copy(root_id)
             .is_some_and(|root| root.user_id.as_str() == current_user_id)
+    }
+
+    pub(crate) fn remember_own_thread_post(&mut self, post: &Post) {
+        let Some(current_user_id) = self.current_user_id() else {
+            return;
+        };
+        if post.user_id.as_str() != current_user_id {
+            return;
+        }
+        if post.root_id.is_empty() {
+            self.own_thread_ids.remember(post.id.as_str());
+        } else {
+            self.own_thread_ids.remember(post.root_id.as_str());
+        }
     }
 
     pub(crate) fn thread_notification_timestamp(&self, root_id: &str) -> i64 {

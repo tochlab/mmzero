@@ -24,7 +24,7 @@ impl ApiClient {
         let mut channels: Vec<Channel> = self
             .get_json(&format!("users/{}/channels", path_segment(user_id)), &[])
             .await?;
-        channels.retain(|channel| matches!(channel.channel_type.as_str(), "D" | "G"));
+        channels.retain(Channel::is_direct);
 
         let direct_peers = channels
             .iter()
@@ -136,11 +136,7 @@ impl ApiClient {
                 ],
             )
             .await?;
-        Ok(users
-            .into_iter()
-            .filter(|user| !user.username.trim().is_empty())
-            .map(User::into_mention_user)
-            .collect())
+        Ok(mention_users_from(users))
     }
     pub async fn search_users(
         &self,
@@ -158,11 +154,7 @@ impl ApiClient {
                 },
             )
             .await?;
-        Ok(users
-            .into_iter()
-            .filter(|user| !user.username.trim().is_empty())
-            .map(User::into_mention_user)
-            .collect())
+        Ok(mention_users_from(users))
     }
     pub async fn search_users_by_name(
         &self,
@@ -203,6 +195,7 @@ impl ApiClient {
         } else {
             const MEMBERS_PAGE_SIZE: usize = 200;
             const MAX_MENTION_USERS: usize = 10_000;
+            const MAX_MEMBER_PAGES: usize = MAX_MENTION_USERS / MEMBERS_PAGE_SIZE;
             let mut ids = Vec::new();
             let mut page = 0usize;
             loop {
@@ -218,6 +211,7 @@ impl ApiClient {
                     )
                     .await?;
                 let count = members.len();
+                let before = ids.len();
                 let remaining = MAX_MENTION_USERS.saturating_sub(ids.len());
                 ids.extend(
                     members
@@ -226,7 +220,11 @@ impl ApiClient {
                         .filter(|id| !id.is_empty())
                         .take(remaining),
                 );
-                if count < MEMBERS_PAGE_SIZE || ids.len() >= MAX_MENTION_USERS {
+                if count < MEMBERS_PAGE_SIZE
+                    || ids.len() >= MAX_MENTION_USERS
+                    || ids.len() == before
+                    || page + 1 >= MAX_MEMBER_PAGES
+                {
                     break;
                 }
                 page += 1;
@@ -281,13 +279,7 @@ impl ApiClient {
         &self,
         user_ids: &[String],
     ) -> Result<Vec<(String, Option<CustomStatus>)>, ApiError> {
-        let user_ids = user_ids
-            .iter()
-            .filter(|user_id| !user_id.is_empty())
-            .cloned()
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
+        let user_ids = unique_nonempty_ids(user_ids);
         if user_ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -305,13 +297,7 @@ impl ApiClient {
         &self,
         user_ids: &[String],
     ) -> Result<Vec<(String, PresenceStatus)>, ApiError> {
-        let user_ids = user_ids
-            .iter()
-            .filter(|user_id| !user_id.is_empty())
-            .cloned()
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
+        let user_ids = unique_nonempty_ids(user_ids);
         if user_ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -334,6 +320,14 @@ impl ApiClient {
             self.get_json::<UserStatus>(&status_path, &[]),
             self.get_json::<User>(&user_path, &[])
         );
+        let status = match status {
+            Err(error) if error.is_unauthorized() => return Err(error),
+            result => result,
+        };
+        let user = match user {
+            Err(error) if error.is_unauthorized() => return Err(error),
+            result => result,
+        };
         let status = status?;
         let user = user?;
         Ok(OwnStatus {
@@ -419,13 +413,12 @@ impl ApiClient {
             self.get_json::<User>(&profile_path, &[]),
             self.get_json::<UserStatus>(&status_path, &[])
         );
-        let profile = profile?;
-
         let status = match status {
             Ok(status) => Some(status),
             Err(error) if error.is_unauthorized() => return Err(error),
             Err(_) => None,
         };
+        let profile = profile?;
         Ok(profile.into_user_profile(status))
     }
     pub(crate) async fn resolve_users(&self, user_ids: &HashSet<String>) -> Result<(), ApiError> {
@@ -544,4 +537,22 @@ impl ApiClient {
             .insert(user_id.to_owned(), (name, Instant::now()));
         trim_user_names(&mut names.message);
     }
+}
+
+fn mention_users_from(users: Vec<User>) -> Vec<MentionUser> {
+    users
+        .into_iter()
+        .filter(|user| !user.username.trim().is_empty())
+        .map(User::into_mention_user)
+        .collect()
+}
+
+fn unique_nonempty_ids(user_ids: &[String]) -> Vec<String> {
+    user_ids
+        .iter()
+        .filter(|user_id| !user_id.is_empty())
+        .cloned()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect()
 }

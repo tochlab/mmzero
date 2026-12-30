@@ -82,6 +82,41 @@ fn reconnect_marks_cached_statuses_for_refresh_but_keeps_them_visible() {
 }
 
 #[test]
+fn realtime_updates_are_not_overwritten_by_slower_batch_responses() {
+    let now = Instant::now();
+    let mut presence = PresenceState::default();
+    presence.mark_visible("a");
+    let (request_id, _) = presence.take_request(now).unwrap();
+    presence.apply_status("a", PresenceStatus::Dnd, now + Duration::from_millis(1));
+    assert!(presence.complete_request(
+        request_id,
+        &Ok(vec![("a".to_owned(), PresenceStatus::Online)]),
+        now + Duration::from_millis(2)
+    ));
+    assert_eq!(presence.status("a"), Some(PresenceStatus::Dnd));
+}
+
+#[test]
+fn invalidating_during_a_request_forces_another_refresh() {
+    let now = Instant::now();
+    let mut presence = PresenceState::default();
+    presence.mark_visible("a");
+    let (request_id, _) = presence.take_request(now).unwrap();
+    presence.invalidate(now + Duration::from_millis(1));
+    assert!(presence.complete_request(
+        request_id,
+        &Ok(vec![("a".to_owned(), PresenceStatus::Online)]),
+        now + Duration::from_millis(2)
+    ));
+    presence.mark_visible("a");
+    assert!(
+        presence
+            .take_request(now + Duration::from_millis(3))
+            .is_some()
+    );
+}
+
+#[test]
 fn entries_are_bounded() {
     let now = Instant::now();
     let mut presence = PresenceState::default();

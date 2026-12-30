@@ -39,18 +39,13 @@ enum AddMembersAction {
 
 impl App {
     pub(super) fn open_add_members(&mut self, channel_id: String) {
-        if self
-            .overlays
-            .delete_post
-            .as_ref()
-            .is_some_and(|delete| delete.is_pending())
-        {
+        if self.overlays.delete_post_pending() {
             return;
         }
         if self.state.is_one_to_one_channel(&channel_id) {
             return;
         }
-        let Some(team_id) = self.state.selected_team.clone() else {
+        let Some(team_id) = self.active_tab_team_id() else {
             self.state
                 .set_error_status("Select a team before adding channel members");
             return;
@@ -77,7 +72,7 @@ impl App {
     }
 
     fn poll_add_members_search(&mut self, ctx: &egui::Context) {
-        let selected_team = self.state.selected_team.clone();
+        let selected_team = self.active_tab_team_id();
         let request = {
             let Some(modal) = self.overlays.add_members.as_mut() else {
                 return;

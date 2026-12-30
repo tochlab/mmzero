@@ -47,6 +47,8 @@ pub fn build_message_permalink(
         .filter(|name| !name.is_empty())
         .unwrap_or("_redirect");
     let mut url = site_base.clone();
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
     {
         let mut segments = url.path_segments_mut().ok()?;
         segments.pop_if_empty();
