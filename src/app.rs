@@ -337,6 +337,33 @@ impl App {
 }
 
 impl App {
+    pub(crate) fn repaint_debug_summary(&self) -> String {
+        let mut operations = self
+            .state
+            .pending_operations
+            .iter()
+            .map(|(kind, count)| format!("{kind:?}={count}"))
+            .collect::<Vec<_>>();
+        operations.sort();
+        let operations = if operations.is_empty() {
+            "none".to_owned()
+        } else {
+            operations.join(",")
+        };
+        format!(
+            "tabs={} pending_operations=[{}] posts_loading={} thread_loading={} channels_loading={} sending={} has_modal={} focus_composer={} window_active={}",
+            self.tabs.len(),
+            operations,
+            self.state.posts_loading(),
+            self.state.thread_loading(),
+            self.state.channels_loading(),
+            self.state.sending(),
+            self.has_modal(),
+            self.focus_composer,
+            self.state.window_active,
+        )
+    }
+
     pub(super) fn has_modal(&self) -> bool {
         self.overlays.create_chat.is_some()
             || self.overlays.add_members.is_some()

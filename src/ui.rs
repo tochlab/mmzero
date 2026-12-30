@@ -418,6 +418,7 @@ fn composer_row_content(ui: &mut egui::Ui, row: ComposerRow<'_>) -> ComposerOutc
             handle_composer_word_shortcuts(ui.ctx(), editor_id, draft);
         }
         let focused = enabled
+            && ui.ctx().input(|input| input.focused)
             && ui.ctx().memory(|memory| memory.has_focus(editor_id))
             && keyboard_available(ui);
 

@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn repaint_debug_flag_accepts_truthy_values() {
+    assert!(repaint_debug_enabled(Some("1")));
+    assert!(repaint_debug_enabled(Some(" true ")));
+    assert!(repaint_debug_enabled(Some("YES")));
+    assert!(repaint_debug_enabled(Some("on")));
+    assert!(!repaint_debug_enabled(None));
+    assert!(!repaint_debug_enabled(Some("")));
+    assert!(!repaint_debug_enabled(Some("0")));
+    assert!(!repaint_debug_enabled(Some("false")));
+    assert!(!repaint_debug_enabled(Some("off")));
+}
+
+#[test]
 fn requested_paste_prefers_clipboard_files() {
     let path = PathBuf::from("/tmp/report.pdf");
     let result = requested_paste(Some(vec![path.clone()]), || {

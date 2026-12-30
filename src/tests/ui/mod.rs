@@ -160,6 +160,60 @@ fn channel_and_thread_composers_share_the_same_panel_state() {
 }
 
 #[test]
+fn unfocused_window_does_not_keep_repainting_the_focused_composer() {
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let mut draft = String::new();
+    let mut draw = |ctx: &egui::Context, focused: bool, request_focus: bool| {
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            focused,
+            ..Default::default()
+        };
+        let output = ctx.run_test_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let mut mention_state = MentionInputState::default();
+                let _ = composer_row_with_mentions(
+                    ui,
+                    ComposerRow {
+                        draft: &mut draft,
+                        mention_state: &mut mention_state,
+                        hint: "Write…",
+                        send_label: "Send",
+                        send_enabled: false,
+                        attach_enabled: false,
+                        enabled: true,
+                        show_attach: true,
+                        editor_id: None,
+                        send_shortcut: SendShortcut::CtrlEnter,
+                        users: &[],
+                        loading: false,
+                        error: None,
+                        request_focus,
+                        secondary_click: None,
+                        spellcheck_ranges: &[],
+                    },
+                );
+            });
+        });
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|viewport| viewport.repaint_delay)
+            .unwrap_or_default()
+    };
+    let _ = ctx.run_test_ui(egui::RawInput::default(), |_| {});
+    let _ = draw(&ctx, true, true);
+    let _ = draw(&ctx, false, false);
+    let delay = draw(&ctx, false, false);
+    assert!(composer_input_has_focus(&ctx));
+    assert!(
+        delay >= std::time::Duration::from_millis(100),
+        "unfocused composer kept requesting repaint: {delay:?}"
+    );
+}
+
+#[test]
 fn composer_focus_request_targets_the_rendered_input() {
     let ctx = egui::Context::default();
     let mut draft = String::new();

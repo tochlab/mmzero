@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -34,6 +35,10 @@ const DEFAULT_HEIGHT: f32 = 760.0;
 const HIDDEN_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
 
 const MISSED_REDRAW_TIMEOUT: Duration = Duration::from_millis(250);
+
+const REPAINT_DEBUG_INTERVAL: Duration = Duration::from_secs(2);
+
+const REPAINT_DEBUG_MIN_FPS: f64 = 20.0;
 
 type ShellResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -135,6 +140,10 @@ struct Runner {
     next_repaint: Option<Instant>,
     redraw_deadline: Option<Instant>,
     pending_deltas: egui::TexturesDelta,
+    repaint_debug: bool,
+    repaint_debug_frames: u64,
+    repaint_debug_started: Instant,
+    repaint_debug_causes: BTreeMap<String, usize>,
 }
 
 pub(crate) fn run(
@@ -173,6 +182,8 @@ pub(crate) fn run(
 
     let geometry = Geometry::from(loaded.values.window);
     let app = App::new(&ctx, runtime, loaded);
+    let repaint_debug =
+        repaint_debug_enabled(std::env::var("MMZERO_REPAINT_DEBUG").ok().as_deref());
     let mut runner = Runner {
         ctx,
         app,
@@ -189,6 +200,10 @@ pub(crate) fn run(
         next_repaint: None,
         redraw_deadline: None,
         pending_deltas: egui::TexturesDelta::default(),
+        repaint_debug,
+        repaint_debug_frames: 0,
+        repaint_debug_started: Instant::now(),
+        repaint_debug_causes: BTreeMap::new(),
     };
     let result = event_loop.run_app(&mut runner);
     if !runner.exited {
@@ -538,6 +553,7 @@ impl Runner {
         let Some(outcome) = self.frame_pass(event_loop) else {
             return;
         };
+        self.log_repaint_debug();
 
         self.viewport_info.events.clear();
         let canceled = outcome.commands.contains(&ViewportCommand::CancelClose);
@@ -547,6 +563,50 @@ impl Runner {
         }
         if self.quitting {
             self.finish(event_loop);
+        }
+    }
+
+    fn log_repaint_debug(&mut self) {
+        if !self.repaint_debug {
+            return;
+        }
+        self.repaint_debug_frames += 1;
+        for cause in self.ctx.repaint_causes() {
+            *self
+                .repaint_debug_causes
+                .entry(cause.to_string())
+                .or_default() += 1;
+        }
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.repaint_debug_started);
+        if elapsed < REPAINT_DEBUG_INTERVAL {
+            return;
+        }
+        let fps = self.repaint_debug_frames as f64 / elapsed.as_secs_f64();
+        self.repaint_debug_frames = 0;
+        self.repaint_debug_started = now;
+        let mut causes = self
+            .repaint_debug_causes
+            .iter()
+            .map(|(cause, count)| (*count, cause.clone()))
+            .collect::<Vec<_>>();
+        causes.sort_by_key(|(count, cause)| (std::cmp::Reverse(*count), cause.clone()));
+        let causes = if causes.is_empty() {
+            "none".to_owned()
+        } else {
+            causes
+                .into_iter()
+                .take(8)
+                .map(|(count, cause)| format!("{cause} x{count}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        self.repaint_debug_causes.clear();
+        if fps >= REPAINT_DEBUG_MIN_FPS {
+            eprintln!(
+                "mmzero repaint debug: {fps:.1} fps; {}; causes: {causes}",
+                self.app.repaint_debug_summary()
+            );
         }
     }
 
@@ -699,6 +759,13 @@ impl Drop for Runner {
         self.destroy_window();
         self.pending_deltas.clear();
     }
+}
+
+fn repaint_debug_enabled(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
 }
 
 impl ApplicationHandler<UserEvent> for Runner {
